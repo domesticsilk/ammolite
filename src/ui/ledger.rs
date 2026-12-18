@@ -17,6 +17,14 @@ const ROW_HEIGHT: f32 = 48.0;
 const COMPOSER_HEIGHT: f32 = 48.0;
 const PLUS_WIDTH: f32 = 44.0;
 const ADD_WIDTH: f32 = 64.0;
+const DELETE_WIDTH: f32 = 44.0;
+
+fn delete_rect(row_rect: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(row_rect.right() - DELETE_WIDTH, row_rect.center().y - 22.0),
+        Vec2::new(DELETE_WIDTH, 44.0),
+    )
+}
 
 pub fn ledger(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let width = ui.available_width().max(0.0);
@@ -345,10 +353,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         Pos2::new(row_rect.left(), row_rect.center().y - 22.0),
         Vec2::new(44.0, 44.0),
     );
-    let del_rect = Rect::from_min_size(
-        Pos2::new(row_rect.right() - 32.0, row_rect.center().y - 22.0),
-        Vec2::new(32.0, 44.0),
-    );
+    let del_rect = delete_rect(row_rect);
     let time_right = del_rect.left() - 6.0;
     let time_galley = if task.logged_secs > 0 {
         Some(painter.layout_no_wrap(
@@ -660,10 +665,7 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         Pos2::new(row_rect.left(), row_rect.center().y - 22.0),
         Vec2::new(44.0, 44.0),
     );
-    let del_rect = Rect::from_min_size(
-        Pos2::new(row_rect.right() - 32.0, row_rect.center().y - 22.0),
-        Vec2::new(32.0, 44.0),
-    );
+    let del_rect = delete_rect(row_rect);
     let time_right = del_rect.left() - 6.0;
     let time_galley = if task.logged_secs > 0 {
         Some(painter.layout_no_wrap(
@@ -802,7 +804,7 @@ fn truncated(
 
 #[cfg(test)]
 mod tests {
-    use super::can_add;
+    use super::*;
 
     #[test]
     fn add_enabled_only_for_non_blank_text() {
@@ -813,5 +815,15 @@ mod tests {
         assert!(can_add("  a  "));
         assert!(can_add("س"));
         assert!(can_add("🦀"));
+    }
+
+    #[test]
+    fn row_delete_target_is_at_least_44_px_square_and_flush_right() {
+        let row = Rect::from_min_size(Pos2::new(20.0, 100.0), Vec2::new(390.0, ROW_HEIGHT));
+        let del = delete_rect(row);
+        assert_eq!(del.width(), 44.0);
+        assert_eq!(del.height(), 44.0);
+        assert_eq!(del.right(), row.right());
+        assert_eq!(del.center().y, row.center().y);
     }
 }
