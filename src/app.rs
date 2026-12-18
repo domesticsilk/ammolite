@@ -1,5 +1,11 @@
+use egui::{Context, Event, Key, Modifiers};
+
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme};
 use crate::timer::{self, Mode, Notice, Status, Timer};
+
+pub(crate) fn quick_add_id() -> egui::Id {
+    egui::Id::unique("ammolite_quick_add")
+}
 
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -41,6 +47,7 @@ pub struct App {
     pub save_error: Option<String>,
     pub notice: Option<Notice>,
     pub edit_focus_pending: bool,
+    pub reveal_pending: bool,
     pub(crate) last_theme: Option<Theme>,
     last_title: String,
 }
@@ -63,6 +70,7 @@ impl App {
             save_error: None,
             notice: None,
             edit_focus_pending: false,
+            reveal_pending: false,
             last_theme: None,
             last_title: String::new(),
         };
@@ -292,12 +300,373 @@ impl App {
             }
         }
     }
+
+    pub fn handle_keys(&mut self, ctx: &Context, now: i64) {
+        if ctx.input(|i| i.pointer.primary_clicked()) {
+            self.focus = Focus::None;
+            self.reveal_pending = false;
+        }
+        let before = self.focus;
+        self.route_keys(ctx, now);
+        if self.focus != before && self.focus != Focus::None {
+            self.reveal_pending = true;
+        }
+    }
+
+    pub fn reveal_focus(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        if self.reveal_pending {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            self.reveal_pending = false;
+        }
+    }
+
+    fn route_keys(&mut self, ctx: &Context, now: i64) {
+        if self.editing.is_some() {
+            let (shift_tab, tab) = consume_tabs(ctx);
+            if shift_tab || tab {
+                self.commit_edit(now);
+                self.move_focus(Focus::Row, if shift_tab { -1 } else { 1 });
+            }
+            return;
+        }
+        if self.focus == Focus::Add {
+            let (shift_tab, tab) = consume_tabs(ctx);
+            if shift_tab || tab {
+                self.move_focus(Focus::Add, if shift_tab { -1 } else { 1 });
+            }
+            return;
+        }
+        // No text field has focus here; drop text input so a shortcut opening one
+        // (A, E) cannot type its own character into the field.
+        ctx.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, Event::Text(_)));
+        });
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            self.focus = Focus::None;
+            return;
+        }
+        self.normalize_focus();
+
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 });
+            return;
+        }
+
+        match self.focus {
+            Focus::None => self.handle_global_keys(ctx, now),
+            Focus::Row => self.handle_row_keys(ctx, now),
+            Focus::DoneFold => {
+                if consume_activate(ctx) {
+                    self.done_open = !self.done_open;
+                }
+            }
+            Focus::Mode => {
+                let left = consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft);
+                let right = consume_exact(ctx, Modifiers::NONE, Key::ArrowRight);
+                let activate = consume_activate(ctx);
+                let delta = match (left, right, activate) {
+                    (true, _, _) => -1,
+                    (_, true, _) | (_, _, true) => 1,
+                    _ => 0,
+                };
+                if delta != 0 && self.state.timer.status == Status::Idle {
+                    let next = adjacent_mode(self.state.timer.mode, delta);
+                    self.set_mode(next);
+                }
+            }
+            Focus::Stepper => {
+                let _ = consume_activate(ctx);
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft) {
+                    self.step_countdown(-1);
+                }
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowRight) {
+                    self.step_countdown(1);
+                }
+            }
+            Focus::Primary => {
+                if consume_activate(ctx) {
+                    self.toggle_primary(now);
+                }
+            }
+            Focus::Secondary => {
+                if consume_activate(ctx) {
+                    self.stop_timer(now);
+                    self.focus = Focus::Primary;
+                }
+            }
+            Focus::Theme => {
+                if consume_activate(ctx) {
+                    self.toggle_theme();
+                }
+            }
+            Focus::Add => {}
+        }
+        self.normalize_focus();
+    }
+
+    fn handle_row_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_activate(ctx) {
+            if let Some(id) = self.selected_open() {
+                self.toggle_done(id, now);
+            }
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+            self.move_selection(-1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+            self.move_selection(1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::E) {
+            if let Some(id) = self.selected_open() {
+                self.start_edit(id);
+            }
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::D) {
+            if let Some(id) = self.selected_open() {
+                self.toggle_done(id, now);
+            }
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
+            if let Some(id) = self.selected_open() {
+                self.delete_task(id, now);
+            }
+        }
+    }
+
+    fn handle_global_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::A) {
+            self.focus = Focus::Add;
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Num1) {
+            self.set_mode(Mode::Pomodoro);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Num2) {
+            self.set_mode(Mode::Flowtime);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Num3) {
+            self.set_mode(Mode::Countdown);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::T) {
+            self.toggle_theme();
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::S) {
+            self.stop_timer(now);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::B) {
+            self.take_break(now);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+            self.move_selection(-1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+            self.move_selection(1);
+        }
+        if consume_activate(ctx) {
+            self.toggle_primary(now);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::E) {
+            if let Some(id) = self.selected_open() {
+                self.start_edit(id);
+                if self.editing.is_some() {
+                    self.focus = Focus::Row;
+                }
+            }
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::D) {
+            if let Some(id) = self.selected_open() {
+                self.toggle_done(id, now);
+            }
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
+            if let Some(id) = self.selected_open() {
+                self.delete_task(id, now);
+            }
+        }
+    }
+
+    pub fn apply_focus(&mut self, ctx: &Context) {
+        if self.editing.is_some() {
+            return;
+        }
+        if self.focus == Focus::Add {
+            let id = quick_add_id();
+            if ctx.memory(|m| m.focused()) != Some(id) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        } else if !ctx.input(|i| i.pointer.primary_clicked()) {
+            // egui's own focus navigation must not re-focus the add field behind our back.
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
+    }
+
+    fn has_open_task(&self) -> bool {
+        self.state.tasks.iter().any(|t| !t.done)
+    }
+
+    fn has_done_task(&self) -> bool {
+        self.state.tasks.iter().any(|t| t.done)
+    }
+
+    fn selected_open(&self) -> Option<u64> {
+        self.selected
+            .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && !t.done))
+    }
+
+    fn focus_cycle(&self) -> Vec<Focus> {
+        let mut cycle = vec![Focus::Add];
+        if self.has_open_task() {
+            cycle.push(Focus::Row);
+        }
+        if self.has_done_task() {
+            cycle.push(Focus::DoneFold);
+        }
+        cycle.push(Focus::Mode);
+        if self.state.timer.status == Status::Idle && self.state.timer.mode == Mode::Countdown {
+            cycle.push(Focus::Stepper);
+        }
+        cycle.push(Focus::Primary);
+        if self.timer_active() {
+            cycle.push(Focus::Secondary);
+        }
+        cycle.push(Focus::Theme);
+        cycle
+    }
+
+    fn move_focus(&mut self, from: Focus, dir: i32) {
+        let cycle = self.focus_cycle();
+        let next = match cycle.iter().position(|f| *f == from) {
+            Some(index) => {
+                let len = cycle.len() as i32;
+                cycle[(index as i32 + dir).rem_euclid(len) as usize]
+            }
+            None if dir >= 0 => cycle[0],
+            None => cycle[cycle.len() - 1],
+        };
+        self.focus = next;
+        if next == Focus::Row {
+            self.ensure_open_selection();
+        }
+    }
+
+    fn normalize_focus(&mut self) {
+        if self.focus == Focus::None {
+            return;
+        }
+        let cycle = self.focus_cycle();
+        if !cycle.contains(&self.focus) {
+            const ORDER: [Focus; 8] = [
+                Focus::Add,
+                Focus::Row,
+                Focus::DoneFold,
+                Focus::Mode,
+                Focus::Stepper,
+                Focus::Primary,
+                Focus::Secondary,
+                Focus::Theme,
+            ];
+            let pos = ORDER.iter().position(|f| *f == self.focus).unwrap_or(0);
+            self.focus = (1..=ORDER.len())
+                .map(|step| ORDER[(pos + step) % ORDER.len()])
+                .find(|f| cycle.contains(f))
+                .unwrap_or(Focus::None);
+        }
+        if self.focus == Focus::Row {
+            self.ensure_open_selection();
+        }
+    }
+
+    fn ensure_open_selection(&mut self) {
+        let valid = self
+            .selected
+            .is_some_and(|id| self.state.tasks.iter().any(|t| t.id == id && !t.done));
+        if !valid {
+            self.selected = self
+                .state
+                .tasks
+                .iter()
+                .find(|t| !t.done)
+                .map(|t| t.id);
+        }
+    }
+
+    fn move_selection(&mut self, delta: i32) {
+        if self.timer_active() {
+            return;
+        }
+        let open: Vec<u64> = self
+            .state
+            .tasks
+            .iter()
+            .filter(|t| !t.done)
+            .map(|t| t.id)
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let index = self.selected.and_then(|id| open.iter().position(|&x| x == id));
+        let next = match index {
+            Some(index) => (index as i32 + delta).clamp(0, open.len() as i32 - 1) as usize,
+            None if delta >= 0 => 0,
+            None => open.len() - 1,
+        };
+        self.selected = Some(open[next]);
+    }
+}
+
+fn adjacent_mode(mode: Mode, delta: i32) -> Mode {
+    let index = match mode {
+        Mode::Pomodoro => 0,
+        Mode::Flowtime => 1,
+        Mode::Countdown => 2,
+    };
+    match (index + delta).rem_euclid(3) {
+        0 => Mode::Pomodoro,
+        1 => Mode::Flowtime,
+        _ => Mode::Countdown,
+    }
+}
+
+fn consume_exact(ctx: &Context, modifiers: Modifiers, key: Key) -> bool {
+    ctx.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                Event::Key {
+                    key: k,
+                    pressed: true,
+                    modifiers: m,
+                    ..
+                } if *k == key && *m == modifiers
+            )
+        });
+        input.events.len() < before
+    })
+}
+
+fn consume_tabs(ctx: &Context) -> (bool, bool) {
+    let shift_tab = consume_exact(ctx, Modifiers::SHIFT, Key::Tab);
+    let tab = consume_exact(ctx, Modifiers::NONE, Key::Tab);
+    (shift_tab, tab)
+}
+
+fn consume_activate(ctx: &Context) -> bool {
+    let enter = consume_exact(ctx, Modifiers::NONE, Key::Enter);
+    let space = consume_exact(ctx, Modifiers::NONE, Key::Space);
+    enter || space
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = unix_now();
         self.tick(now);
+        self.handle_keys(ctx, now);
+        self.apply_focus(ctx);
         let title = window_title(self, now);
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -331,7 +700,9 @@ fn window_title(app: &App, now: i64) -> String {
 mod tests {
     use super::*;
     use crate::model::{today_key, Task, RECOVERY_MESSAGE};
-    use crate::timer::{Mode, Notice, Phase, POMODORO_WORK};
+    use crate::timer::{
+        COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK, FLOW_BREAK_CUE, Mode, Notice, Phase, POMODORO_WORK,
+    };
     use std::path::PathBuf;
 
     const T0: i64 = 1_700_000_000;
@@ -356,6 +727,82 @@ mod tests {
         app.add_text = "Write the core".to_owned();
         app.add_task(T0);
         (app, root)
+    }
+
+    fn app_with_tasks(name: &str) -> (App, PathBuf) {
+        let (store, root) = temp_store(name);
+        let mut app = App::new(store, T0);
+        for title in ["First", "Second", "Third"] {
+            app.add_text = title.to_owned();
+            app.add_task(T0);
+        }
+        (app, root)
+    }
+
+    fn app_with_open_and_done(name: &str) -> (App, PathBuf) {
+        let (store, root) = temp_store(name);
+        let mut app = App::new(store, T0);
+        for (title, done) in [("One", false), ("Two", false), ("Three", true)] {
+            app.add_text = title.to_owned();
+            app.add_task(T0);
+            if done {
+                let id = app.state.tasks[0].id;
+                app.toggle_done(id, T0);
+            }
+        }
+        (app, root)
+    }
+
+    fn press(app: &mut App, key: Key, modifiers: Modifiers, now: i64) -> bool {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            events: vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let mut left_in_input = false;
+        let output = ctx.run_pass(input, |ctx| {
+            app.handle_keys(ctx, now);
+            app.apply_focus(ctx);
+            left_in_input = ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: k,
+                            pressed: true,
+                            ..
+                        } if *k == key
+                    )
+                })
+            });
+        });
+        output.drop_without_applying_deltas();
+        left_in_input
+    }
+
+    fn key(app: &mut App, key: Key, now: i64) {
+        assert!(
+            !press(app, key, Modifiers::NONE, now),
+            "{key:?} should be consumed"
+        );
+    }
+
+    fn press_tab(app: &mut App, shift: bool) {
+        let modifiers = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        assert!(
+            !press(app, Key::Tab, modifiers, T0),
+            "Tab should be consumed"
+        );
     }
 
     #[test]
@@ -725,6 +1172,491 @@ mod tests {
         assert_eq!(app.selected, Some(2));
         assert_eq!(app.state.tasks.len(), 1);
         assert_eq!(app.state.tasks[0].id, 2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn tab_cycle_matches_focus_order_and_filters_conditions() {
+        let (mut app, root) = app_with_open_and_done("cycle");
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            press_tab(&mut app, false);
+            seen.push(app.focus);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Focus::Add,
+                Focus::Row,
+                Focus::DoneFold,
+                Focus::Mode,
+                Focus::Primary,
+                Focus::Theme
+            ]
+        );
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Add);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::Theme);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::Primary);
+
+        app.focus = Focus::None;
+        app.reveal_pending = true;
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::Theme);
+        assert!(app.reveal_pending);
+
+        app.set_mode(Mode::Countdown);
+        app.focus = Focus::None;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            press_tab(&mut app, false);
+            seen.push(app.focus);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Focus::Add,
+                Focus::Row,
+                Focus::DoneFold,
+                Focus::Mode,
+                Focus::Stepper,
+                Focus::Primary,
+                Focus::Theme
+            ]
+        );
+
+        app.focus = Focus::Primary;
+        key(&mut app, Key::Enter, T0 + 10);
+        assert!(app.timer_active());
+        app.focus = Focus::None;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            press_tab(&mut app, false);
+            seen.push(app.focus);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Focus::Add,
+                Focus::Row,
+                Focus::DoneFold,
+                Focus::Mode,
+                Focus::Primary,
+                Focus::Secondary,
+                Focus::Theme
+            ]
+        );
+        cleanup(&root);
+    }
+
+    #[test]
+    fn done_fold_and_row_are_skipped_without_matching_tasks() {
+        let (store, root) = temp_store("cycle-empty");
+        let mut app = App::new(store, T0);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Add);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Mode);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::Add);
+
+        app.add_text = "One".to_owned();
+        app.add_task(T0);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Row);
+        assert_eq!(app.selected, Some(1));
+        key(&mut app, Key::Enter, T0 + 5);
+        assert!(app.state.tasks[0].done);
+        assert_eq!(app.focus, Focus::DoneFold);
+
+        assert!(!app.done_open);
+        key(&mut app, Key::Enter, T0 + 6);
+        assert!(app.done_open);
+        key(&mut app, Key::Space, T0 + 7);
+        assert!(!app.done_open);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn focused_row_navigates_selects_edits_and_deletes() {
+        let (mut app, root) = app_with_tasks("row-keys");
+        app.focus = Focus::Row;
+        assert_eq!(app.selected, Some(1));
+
+        // Visible open order is [3, 2, 1]; arrows clamp at the ends.
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(2));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.selected, Some(2));
+
+        // Enter toggles done on the selected row; selection moves to the next open task.
+        key(&mut app, Key::Enter, T0 + 1);
+        assert!(app.state.tasks.iter().find(|t| t.id == 2).unwrap().done);
+        assert_eq!(app.selected, Some(3));
+        assert_eq!(app.focus, Focus::Row);
+
+        // E starts inline editing; typing keys belong to the field.
+        key(&mut app, Key::E, T0 + 2);
+        assert_eq!(app.focus, Focus::Row);
+        assert_eq!(app.editing.as_ref().map(|e| e.task_id), Some(3));
+        for key_code in [Key::T, Key::D, Key::E, Key::S, Key::Delete, Key::Enter] {
+            assert!(
+                press(&mut app, key_code, Modifiers::NONE, T0 + 3),
+                "{key_code:?} should be left for the inline edit"
+            );
+        }
+        assert!(app.editing.is_some());
+        assert!(!app.state.tasks.iter().find(|t| t.id == 3).unwrap().done);
+        assert_eq!(app.state.settings.theme, Theme::Light);
+        assert_eq!(app.state.timer.status, Status::Idle);
+
+        app.editing.as_mut().unwrap().text = "  Third renamed  ".to_owned();
+        press_tab(&mut app, false);
+        assert!(app.editing.is_none());
+        assert_eq!(
+            app.state.tasks.iter().find(|t| t.id == 3).unwrap().title,
+            "Third renamed"
+        );
+        assert_eq!(app.focus, Focus::DoneFold);
+
+        // Delete removes the selected open task and advances focus when Row disappears.
+        app.focus = Focus::Row;
+        app.selected = Some(3);
+        key(&mut app, Key::Delete, T0 + 4);
+        assert!(app.state.tasks.iter().all(|t| t.id != 3));
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.focus, Focus::Row);
+        key(&mut app, Key::Delete, T0 + 5);
+        assert!(app.state.tasks.iter().all(|t| t.id != 1));
+        assert_eq!(app.selected, None);
+        assert_eq!(app.focus, Focus::DoneFold);
+        assert_eq!(app.state.tasks.len(), 1);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn focused_console_controls_activate_with_keys() {
+        let (mut app, root) = app_with_tasks("controls");
+        app.focus = Focus::Mode;
+        key(&mut app, Key::ArrowRight, T0);
+        assert_eq!(app.state.timer.mode, Mode::Flowtime);
+        key(&mut app, Key::ArrowRight, T0);
+        assert_eq!(app.state.timer.mode, Mode::Countdown);
+        key(&mut app, Key::Enter, T0);
+        assert_eq!(app.state.timer.mode, Mode::Pomodoro);
+        key(&mut app, Key::Space, T0);
+        assert_eq!(app.state.timer.mode, Mode::Flowtime);
+        key(&mut app, Key::ArrowLeft, T0);
+        assert_eq!(app.state.timer.mode, Mode::Pomodoro);
+        key(&mut app, Key::ArrowLeft, T0);
+        assert_eq!(app.state.timer.mode, Mode::Countdown);
+
+        app.focus = Focus::Stepper;
+        key(&mut app, Key::ArrowRight, T0);
+        assert_eq!(app.state.settings.countdown_secs, 1800);
+        key(&mut app, Key::ArrowLeft, T0);
+        assert_eq!(app.state.settings.countdown_secs, 1500);
+        for _ in 0..10 {
+            key(&mut app, Key::ArrowLeft, T0);
+        }
+        assert_eq!(app.state.settings.countdown_secs, COUNTDOWN_MIN);
+        for _ in 0..50 {
+            key(&mut app, Key::ArrowRight, T0);
+        }
+        assert_eq!(app.state.settings.countdown_secs, COUNTDOWN_MAX);
+
+        app.focus = Focus::Primary;
+        key(&mut app, Key::Enter, T0 + 10);
+        assert_eq!(app.state.timer.status, Status::Running);
+        key(&mut app, Key::Enter, T0 + 20);
+        assert_eq!(app.state.timer.status, Status::Paused);
+        key(&mut app, Key::Space, T0 + 30);
+        assert_eq!(app.state.timer.status, Status::Running);
+
+        app.focus = Focus::Mode;
+        key(&mut app, Key::ArrowLeft, T0 + 31);
+        assert_eq!(app.state.timer.mode, Mode::Countdown);
+
+        // Stepper is not in the cycle while active, so focus normalizes forward.
+        app.focus = Focus::Stepper;
+        assert!(press(&mut app, Key::ArrowLeft, Modifiers::NONE, T0 + 32));
+        assert_eq!(app.focus, Focus::Primary);
+        assert_eq!(app.state.settings.countdown_secs, COUNTDOWN_MAX);
+
+        app.focus = Focus::Primary;
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Secondary);
+        key(&mut app, Key::Enter, T0 + 100);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.focus, Focus::Primary);
+        assert!(app.state.tasks.iter().find(|t| t.id == 1).unwrap().logged_secs > 0);
+
+        app.focus = Focus::Theme;
+        let theme = app.state.settings.theme;
+        key(&mut app, Key::Enter, T0 + 110);
+        assert_ne!(app.state.settings.theme, theme);
+        key(&mut app, Key::Space, T0 + 111);
+        assert_eq!(app.state.settings.theme, theme);
+        key(&mut app, Key::Escape, T0 + 112);
+        assert_eq!(app.focus, Focus::None);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn global_shortcuts_work_from_neutral_focus_only_when_applicable() {
+        let (mut app, root) = app_with_tasks("global-keys");
+        key(&mut app, Key::A, T0);
+        assert_eq!(app.focus, Focus::Add);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Row);
+        key(&mut app, Key::Escape, T0);
+        assert_eq!(app.focus, Focus::None);
+        assert_eq!(app.selected, Some(1));
+
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(2));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.selected, Some(2));
+
+        key(&mut app, Key::E, T0);
+        assert_eq!(app.focus, Focus::Row);
+        assert_eq!(app.editing.as_ref().map(|e| e.task_id), Some(2));
+        app.editing.as_mut().unwrap().text = "Second edited".to_owned();
+        assert!(press(&mut app, Key::Enter, Modifiers::NONE, T0));
+        assert!(app.editing.is_some());
+        press_tab(&mut app, false);
+        assert!(app.editing.is_none());
+        assert_eq!(
+            app.state.tasks.iter().find(|t| t.id == 2).unwrap().title,
+            "Second edited"
+        );
+        assert_eq!(app.focus, Focus::Mode);
+
+        key(&mut app, Key::Escape, T0);
+        assert_eq!(app.focus, Focus::None);
+        key(&mut app, Key::D, T0);
+        assert!(app.state.tasks.iter().find(|t| t.id == 2).unwrap().done);
+        assert_eq!(app.selected, Some(3));
+
+        key(&mut app, Key::Enter, T0 + 10);
+        assert_eq!(app.state.timer.status, Status::Running);
+        key(&mut app, Key::Space, T0 + 20);
+        assert_eq!(app.state.timer.status, Status::Paused);
+        key(&mut app, Key::Space, T0 + 30);
+        assert_eq!(app.state.timer.status, Status::Running);
+
+        key(&mut app, Key::ArrowDown, T0 + 31);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::Num1, T0 + 31);
+        assert_eq!(app.state.timer.mode, Mode::Pomodoro);
+        let theme = app.state.settings.theme;
+        key(&mut app, Key::T, T0 + 31);
+        assert_ne!(app.state.settings.theme, theme);
+        key(&mut app, Key::D, T0 + 32);
+        assert!(!app.state.tasks.iter().find(|t| t.id == 3).unwrap().done);
+        key(&mut app, Key::E, T0 + 32);
+        assert!(app.editing.is_none());
+        key(&mut app, Key::S, T0 + 60);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(
+            app.state.tasks.iter().find(|t| t.id == 3).unwrap().logged_secs,
+            40
+        );
+
+        key(&mut app, Key::Delete, T0 + 61);
+        assert_eq!(app.state.tasks.len(), 2);
+        assert_eq!(app.selected, Some(1));
+        key(&mut app, Key::Num3, T0 + 62);
+        assert_eq!(app.state.timer.mode, Mode::Countdown);
+        key(&mut app, Key::Num2, T0 + 63);
+        assert_eq!(app.state.timer.mode, Mode::Flowtime);
+        key(&mut app, Key::B, T0 + 64);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn global_keys_require_exact_modifiers() {
+        let (mut app, root) = app_with_tasks("modifiers");
+        assert!(press(&mut app, Key::D, Modifiers::ALT, T0));
+        assert!(app.state.tasks.iter().all(|t| !t.done));
+        assert!(press(&mut app, Key::A, Modifiers::SHIFT, T0));
+        assert_eq!(app.focus, Focus::None);
+        assert!(press(&mut app, Key::Delete, Modifiers::CTRL, T0));
+        assert_eq!(app.state.tasks.len(), 3);
+        key(&mut app, Key::A, T0);
+        assert_eq!(app.focus, Focus::Add);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn global_b_takes_due_flowtime_break_and_s_skips_break() {
+        let (store, root) = temp_store("flow-break");
+        let mut app = App::new(store, T0);
+        app.add_text = "Deep work".to_owned();
+        app.add_task(T0);
+        app.set_mode(Mode::Flowtime);
+        key(&mut app, Key::Enter, T0 + 5);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.timer.task_id, Some(1));
+        key(&mut app, Key::B, T0 + 5 + FLOW_BREAK_CUE as i64 - 1);
+        assert_eq!(app.state.timer.phase, Phase::Focus);
+        assert_eq!(app.state.timer.status, Status::Running);
+        key(&mut app, Key::B, T0 + 5 + FLOW_BREAK_CUE as i64);
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.state.timer.target_secs, FLOW_BREAK);
+        assert_eq!(app.state.tasks[0].logged_secs, FLOW_BREAK_CUE);
+        key(&mut app, Key::S, T0 + 5 + FLOW_BREAK_CUE as i64 + 10);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.state.timer.phase, Phase::Focus);
+        assert_eq!(app.state.tasks[0].logged_secs, FLOW_BREAK_CUE);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn delete_bound_active_task_from_neutral_focus_stops_timer() {
+        let (mut app, root) = app_with_tasks("delete-active-key");
+        key(&mut app, Key::Enter, T0 + 10);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.state.timer.task_id, Some(1));
+        key(&mut app, Key::Delete, T0 + 50);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.state.timer.task_id, None);
+        assert!(app.state.tasks.iter().all(|t| t.id != 1));
+        assert_eq!(app.selected, Some(3));
+        assert_eq!(app.focus, Focus::None);
+        assert!(app.state.tasks.iter().all(|t| t.logged_secs == 0));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn text_field_focus_leaves_typing_keys_to_the_field() {
+        let (mut app, root) = app_with_tasks("typing");
+        key(&mut app, Key::A, T0);
+        assert_eq!(app.focus, Focus::Add);
+        for key_code in [
+            Key::T,
+            Key::D,
+            Key::E,
+            Key::S,
+            Key::B,
+            Key::Num1,
+            Key::Enter,
+            Key::Escape,
+            Key::Delete,
+            Key::Space,
+        ] {
+            assert!(
+                press(&mut app, key_code, Modifiers::NONE, T0),
+                "{key_code:?} should be left to the add field"
+            );
+            assert_eq!(app.focus, Focus::Add);
+        }
+        assert_eq!(app.state.settings.theme, Theme::Light);
+        assert!(app.state.tasks.iter().all(|t| !t.done));
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.state.tasks.len(), 3);
+
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::Theme);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn shortcut_opening_text_field_drops_its_text_event() {
+        let (mut app, root) = app_with_tasks("text-event");
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            events: vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Text("a".to_owned()),
+            ],
+            ..Default::default()
+        };
+        let output = ctx.run_pass(input, |ctx| {
+            app.handle_keys(ctx, T0);
+            let text_events = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter(|event| matches!(event, Event::Text(_)))
+                    .count()
+            });
+            assert_eq!(text_events, 0);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(app.focus, Focus::Add);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn pointer_click_clears_focus_and_reveal() {
+        let (mut app, root) = app_with_task("click-clear");
+        app.focus = Focus::Row;
+        app.reveal_pending = true;
+        let ctx = Context::default();
+        let pos = egui::pos2(10.0, 10.0);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![button(true), button(false)],
+            ..Default::default()
+        };
+        let output = ctx.run_pass(input, |ctx| {
+            app.handle_keys(ctx, T0);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(app.focus, Focus::None);
+        assert!(!app.reveal_pending);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn apply_focus_drives_egui_focus_for_add_and_clears_otherwise() {
+        let (mut app, root) = app_with_task("apply-focus");
+        let ctx = Context::default();
+        app.focus = Focus::Add;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.apply_focus(ctx);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(quick_add_id()));
+        });
+        output.drop_without_applying_deltas();
+        app.focus = Focus::Row;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.apply_focus(ctx);
+            assert_eq!(ctx.memory(|m| m.focused()), None);
+        });
+        output.drop_without_applying_deltas();
+        app.editing = Some(Edit {
+            task_id: 1,
+            text: "Write the core".to_owned(),
+        });
+        let inline_id = egui::Id::unique(("ammolite_inline_edit", 1u64));
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            ctx.memory_mut(|m| m.request_focus(inline_id));
+            app.apply_focus(ctx);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(inline_id));
+        });
+        output.drop_without_applying_deltas();
         cleanup(&root);
     }
 }

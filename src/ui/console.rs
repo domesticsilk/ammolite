@@ -106,6 +106,7 @@ fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     );
     if app.focus == Focus::Mode {
         widgets::focus_ring(painter, track_rect.shrink(1.0), 6, p);
+        app.reveal_focus(ui, track_rect);
     }
     let inner = track_rect.shrink(2.0);
     let cell_width = inner.width() / 3.0;
@@ -212,6 +213,7 @@ fn countdown_row(ui: &mut Ui, app: &mut App, p: &Palette) {
     if app.focus == Focus::Stepper {
         let group = Rect::from_min_max(minus.rect.left_top(), plus.rect.right_bottom());
         widgets::focus_ring(ui.painter(), group, 6, p);
+        app.reveal_focus(ui, group);
     }
     if minus.clicked() && can_decrease {
         app.step_countdown(-1);
@@ -323,6 +325,7 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     } else {
         primary.on_disabled_hover_text("Select a task first")
     };
+    let primary_rect = primary.rect;
     if primary.clicked() {
         app.toggle_primary(now);
         app.focus = Focus::Primary;
@@ -341,10 +344,17 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             true,
             p,
         );
+        let secondary_rect = secondary.rect;
         if secondary.clicked() {
             app.stop_timer(now);
             app.focus = Focus::Primary;
         }
+        if app.focus == Focus::Secondary {
+            app.reveal_focus(ui, secondary_rect);
+        }
+    }
+    if app.focus == Focus::Primary {
+        app.reveal_focus(ui, primary_rect);
     }
 }
 

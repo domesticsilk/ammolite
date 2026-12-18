@@ -104,7 +104,7 @@ fn empty_state(ui: &mut Ui, p: &Palette) {
 }
 
 fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
-    let id = Id::unique("ammolite_quick_add");
+    let id = crate::app::quick_add_id();
     let had_focus = ui.memory(|m| m.has_focus(id));
     let output = TextEdit::singleline(&mut app.add_text)
         .id(id)
@@ -129,7 +129,10 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
 
-    if response.clicked() || response.has_focus() {
+    if response.clicked() {
+        app.commit_edit(now);
+        app.focus = Focus::Add;
+    } else if response.has_focus() {
         app.focus = Focus::Add;
     }
     if escape && (app.focus == Focus::Add || had_focus || response.has_focus()) {
@@ -143,6 +146,7 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     }
     if app.focus == Focus::Add || response.has_focus() {
         widgets::focus_ring(ui.painter(), response.rect, 2, p);
+        app.reveal_focus(ui, response.rect);
     }
 }
 
@@ -171,6 +175,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     }
     if selected && app.focus == Focus::Row && !editing_this {
         widgets::focus_ring(painter, row_rect.shrink(1.0), 2, p);
+        app.reveal_focus(ui, row_rect);
     }
     let separator_y = row_rect.bottom() - 0.5;
     painter.line_segment(
@@ -353,10 +358,13 @@ fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
     };
     if pending {
         app.edit_focus_pending = false;
+        app.reveal_focus(ui, rect);
     }
     if escape {
         app.cancel_edit();
     } else if enter {
+        app.commit_edit(now);
+    } else if response.lost_focus() {
         app.commit_edit(now);
     } else if response.has_focus() {
         widgets::focus_ring(ui.painter(), response.rect, 2, p);
@@ -394,6 +402,7 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
     );
     if app.focus == Focus::DoneFold {
         widgets::focus_ring(ui.painter(), rect.shrink(1.0), 2, p);
+        app.reveal_focus(ui, rect);
     }
     let state = if app.done_open { "expanded" } else { "collapsed" };
     let label = format!("Done ({done_count}), {state}");
