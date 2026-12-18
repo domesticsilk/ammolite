@@ -1,12 +1,13 @@
 pub mod console;
 pub mod dial;
 pub mod ledger;
+pub mod settings;
 pub mod top_strip;
 pub mod widgets;
 
 use egui::{Align, Context, Frame, Margin, ScrollArea, Sense, Ui, Vec2};
 
-use crate::app::App;
+use crate::app::{App, View};
 use crate::model::today_key;
 use crate::motion;
 use crate::theme::{self, Palette};
@@ -19,6 +20,10 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     sync_style(&ctx, app);
     let p = theme::palette(app.state.settings.theme);
     let window_width = ui.available_width();
+
+    if app.view != View::Settings {
+        settings::clear_entry(&ctx);
+    }
 
     top_strip(ui, app, now, &p);
 
@@ -33,7 +38,9 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
         .show(ui, |ui| {
             banners(ui, app, &p);
             let w = ui.available_width();
-            if window_width >= BREAKPOINT {
+            if app.view == View::Settings {
+                settings::settings(ui, app, now, w, window_width, &p);
+            } else if window_width >= BREAKPOINT {
                 wide(ui, app, now, w, &p);
             } else {
                 narrow(ui, app, now, &p);
