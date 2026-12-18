@@ -3,6 +3,7 @@ use egui::{
     StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
+use crate::motion;
 use crate::theme::{font, Palette, Weight};
 
 pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> (Rect, Response) {
@@ -20,6 +21,88 @@ pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> 
 pub enum Kind {
     Primary,
     Secondary,
+}
+
+fn state_times(ctx: &egui::Context, id: egui::Id, hovered: bool, pressed: bool) -> (f32, f32) {
+    let reduced = motion::reduced(ctx);
+    (
+        motion::ease(ctx, id.with("hover"), hovered, motion::FAST, reduced),
+        motion::ease(ctx, id.with("press"), pressed, motion::PRESS, reduced),
+    )
+}
+
+fn overlay(color: Color32, t: f32) -> Color32 {
+    let a = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
+}
+
+fn primary_colors(hover_t: f32, press_t: f32, p: &Palette) -> (Color32, Color32) {
+    let fill = motion::mix_state(
+        p.accent,
+        mix(p.accent, p.ink, 0.10),
+        mix(p.accent, p.ink, 0.18),
+        hover_t,
+        press_t,
+    );
+    (fill, p.on_accent)
+}
+
+fn secondary_colors(hover_t: f32, press_t: f32, p: &Palette) -> (Color32, Color32, Color32) {
+    let fill = mix(p.bg, p.surface, hover_t.max(press_t));
+    let stroke = motion::mix_state(p.line, p.ink_muted, p.ink, hover_t, press_t);
+    (fill, stroke, p.ink)
+}
+
+fn segment_colors(
+    active: bool,
+    hover_t: f32,
+    press_t: f32,
+    enabled: bool,
+    p: &Palette,
+) -> (Color32, Color32) {
+    if active {
+        let fill = if enabled {
+            motion::mix_state(
+                p.ink,
+                mix(p.ink, p.bg, 0.08),
+                mix(p.ink, p.bg, 0.18),
+                hover_t,
+                press_t,
+            )
+        } else {
+            p.ink
+        };
+        (fill, p.bg)
+    } else if !enabled {
+        (p.bg, p.ink_muted)
+    } else {
+        let fill = mix(p.bg, p.surface, hover_t.max(press_t));
+        let text = motion::mix_state(p.ink_muted, p.ink, p.ink, hover_t, press_t);
+        (fill, text)
+    }
+}
+
+fn checkbox_colors(
+    checked: bool,
+    enabled: bool,
+    hover_t: f32,
+    press_t: f32,
+    p: &Palette,
+) -> (Color32, Color32) {
+    if checked {
+        if enabled {
+            primary_colors(hover_t, press_t, p)
+        } else {
+            (p.ink_muted, p.on_accent)
+        }
+    } else if enabled {
+        (
+            mix(p.bg, p.surface, hover_t.max(press_t)),
+            motion::mix_state(p.ink_muted, p.ink, p.ink, hover_t, press_t),
+        )
+    } else {
+        (p.bg, p.line)
+    }
 }
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -63,48 +146,48 @@ pub fn button(
     };
     let width = (galley.size().x + 36.0).max(min_width);
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
-    let painter = ui.painter();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
+    let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
 
+    let radius = CornerRadius::same(6);
     let (fill, stroke, text_color) = match kind {
         Kind::Primary => {
-            if !enabled {
-                (p.surface, Stroke::new(1.0, p.line), p.ink_muted)
+            if enabled {
+                let (fill, text) = primary_colors(hover_t, press_t, p);
+                (fill, Stroke::NONE, text)
             } else {
-                let fill = if pressed {
-                    mix(p.accent, p.ink, 0.18)
-                } else if hovered {
-                    mix(p.accent, p.ink, 0.10)
-                } else {
-                    p.accent
-                };
-                (fill, Stroke::NONE, p.on_accent)
+                (p.surface, Stroke::new(1.0, p.line), p.ink_muted)
             }
         }
         Kind::Secondary => {
-            let text = if enabled { p.ink } else { p.ink_muted };
-            if !enabled {
-                (Color32::TRANSPARENT, Stroke::new(1.0, p.line), text)
-            } else if pressed {
-                (p.surface, Stroke::new(1.0, p.ink), text)
-            } else if hovered {
-                (p.surface, Stroke::new(1.0, p.ink_muted), text)
+            if enabled {
+                let (_, stroke_color, text) = secondary_colors(hover_t, press_t, p);
+                (Color32::TRANSPARENT, Stroke::new(1.0, stroke_color), text)
             } else {
-                (Color32::TRANSPARENT, Stroke::new(1.0, p.line), text)
+                (Color32::TRANSPARENT, Stroke::new(1.0, p.line), p.ink_muted)
             }
         }
     };
 
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    if kind == Kind::Secondary && enabled {
+        let t = hover_t.max(press_t);
+        if t > 0.0 {
+            painter.rect_filled(rect, radius, overlay(p.surface, t));
+        }
+    } else {
+        painter.rect_filled(rect, radius, fill);
+    }
     if stroke.width > 0.0 {
-        painter.rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Inside);
+        painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
     }
     if focused {
         focus_ring(painter, rect, 6, p);
     }
+    let shift = if pressed { 1.0 } else { 0.0 };
     painter.text(
-        rect.center(),
+        rect.center() + Vec2::new(0.0, shift),
         Align2::CENTER_CENTER,
         label,
         font(Weight::Semibold, 14.0),
@@ -133,48 +216,27 @@ pub fn checkbox(
     };
     let (rect, response) = allocate(ui, Vec2::new(44.0, 44.0), sense, enabled);
     let box_rect = Rect::from_center_size(rect.center(), Vec2::new(18.0, 18.0));
-    let painter = ui.painter();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
+    let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
     let radius = CornerRadius::same(2);
+    let (fill, mark) = checkbox_colors(checked, enabled, hover_t, press_t, p);
 
     if checked {
-        let fill = if !enabled {
-            p.ink_muted
-        } else if pressed {
-            mix(p.accent, p.ink, 0.18)
-        } else if hovered {
-            mix(p.accent, p.ink, 0.10)
-        } else {
-            p.accent
-        };
         painter.rect_filled(box_rect, radius, fill);
-        let stroke = Stroke::new(2.0, p.on_accent);
+        let stroke = Stroke::new(2.0, mark);
         let a = Pos2::new(box_rect.left() + 4.5, box_rect.center().y);
         let b = Pos2::new(box_rect.left() + 7.8, box_rect.bottom() - 4.5);
         let c = Pos2::new(box_rect.right() - 4.0, box_rect.top() + 4.8);
         painter.line_segment([a, b], stroke);
         painter.line_segment([b, c], stroke);
     } else {
-        let stroke_color = if !enabled {
-            p.line
-        } else if hovered {
-            p.ink
-        } else {
-            p.ink_muted
-        };
-        let fill = if hovered && enabled {
-            p.surface
-        } else {
-            Color32::TRANSPARENT
-        };
-        painter.rect_filled(box_rect, radius, fill);
-        painter.rect_stroke(
-            box_rect,
-            radius,
-            Stroke::new(1.5, stroke_color),
-            StrokeKind::Inside,
-        );
+        let t = hover_t.max(press_t);
+        if enabled && t > 0.0 {
+            painter.rect_filled(box_rect, radius, overlay(p.surface, t));
+        }
+        painter.rect_stroke(box_rect, radius, Stroke::new(1.5, mark), StrokeKind::Inside);
     }
 
     if focused {
@@ -219,35 +281,20 @@ pub fn segment_sized(
     };
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let inner = rect.shrink(2.0);
-    let painter = ui.painter();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
+    let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let (fill, text_color) = segment_colors(active, hover_t, press_t, enabled, p);
 
-    let fill = if active {
-        if enabled && pressed {
-            mix(p.ink, p.bg, 0.18)
-        } else if enabled && hovered {
-            mix(p.ink, p.bg, 0.08)
-        } else {
-            p.ink
-        }
-    } else if hovered {
-        p.surface
-    } else {
-        Color32::TRANSPARENT
-    };
-    if fill != Color32::TRANSPARENT {
+    if active {
         painter.rect_filled(inner, CornerRadius::same(4), fill);
+    } else if enabled {
+        let t = hover_t.max(press_t);
+        if t > 0.0 {
+            painter.rect_filled(inner, CornerRadius::same(4), overlay(p.surface, t));
+        }
     }
-    let text_color = if active {
-        p.bg
-    } else if !enabled {
-        p.ink_muted
-    } else if hovered {
-        p.ink
-    } else {
-        p.ink_muted
-    };
     let weight = if active {
         Weight::Semibold
     } else {
@@ -274,7 +321,7 @@ pub fn segment_sized(
 pub fn text_button_width(ui: &Ui, label: &str) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
-        font(Weight::Semibold, 12.5),
+        font(Weight::Semibold, 14.0),
         Color32::PLACEHOLDER,
     );
     (galley.size().x + 12.0).max(44.0)
@@ -295,24 +342,29 @@ pub fn text_button(
         Sense::hover()
     };
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
-    let painter = ui.painter();
-    let color = if enabled { color } else { p.ink_muted };
     let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let base = if enabled { color } else { p.ink_muted };
+    let hover_color = mix(base, p.ink, 0.12);
+    let press_color = mix(base, p.ink, 0.24);
+    let text_color = motion::mix_state(base, hover_color, press_color, hover_t, press_t);
     let text_rect = painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        font(Weight::Semibold, 12.5),
-        color,
+        font(Weight::Semibold, 14.0),
+        text_color,
     );
-    if hovered {
+    if enabled && hover_t > 0.0 {
         let y = text_rect.bottom() + 2.0;
         painter.line_segment(
             [
                 Pos2::new(text_rect.left(), y),
                 Pos2::new(text_rect.right(), y),
             ],
-            Stroke::new(1.0, color),
+            Stroke::new(1.0, overlay(text_color, hover_t)),
         );
     }
     if focused {
@@ -331,6 +383,60 @@ mod tests {
     use super::*;
     use crate::model::Theme;
     use crate::theme::{contrast, palette};
+
+    const SAMPLES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    #[test]
+    fn sampled_widget_state_colors_meet_wcag_aa() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let p = palette(theme);
+            for hover_t in SAMPLES {
+                for press_t in SAMPLES {
+                    let (fill, text) = primary_colors(hover_t, press_t, &p);
+                    let ratio = contrast(text, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?} primary {hover_t}/{press_t}: {ratio:.2}"
+                    );
+                    let (fill, stroke, text) = secondary_colors(hover_t, press_t, &p);
+                    let ratio = contrast(text, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?} secondary text {hover_t}/{press_t}: {ratio:.2}"
+                    );
+                    if hover_t > 0.0 || press_t > 0.0 {
+                        assert_ne!(stroke, p.line);
+                    }
+                    let (fill, text) = segment_colors(true, hover_t, press_t, true, &p);
+                    let ratio = contrast(text, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?} segment active {hover_t}/{press_t}: {ratio:.2}"
+                    );
+                    let (fill, text) = segment_colors(false, hover_t, press_t, true, &p);
+                    let ratio = contrast(text, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?} segment inactive {hover_t}/{press_t}: {ratio:.2}"
+                    );
+                    let (fill, mark) = checkbox_colors(true, true, hover_t, press_t, &p);
+                    let ratio = contrast(mark, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?} checkbox checked {hover_t}/{press_t}: {ratio:.2}"
+                    );
+                }
+            }
+            for (label, fg, bg) in [
+                ("secondary disabled text", p.ink_muted, p.bg),
+                ("segment disabled inactive", p.ink_muted, p.bg),
+                ("checkbox disabled checked", p.on_accent, p.ink_muted),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2}");
+            }
+        }
+    }
 
     #[test]
     fn interactive_text_states_meet_wcag_aa() {
