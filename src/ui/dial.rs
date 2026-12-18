@@ -1,12 +1,18 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use egui::{
-    Align2, Color32, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
+    Align2, Color32, Id, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
 };
 
 use crate::model::StateFile;
-use crate::theme::{font, Palette, Weight};
+use crate::motion;
+use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::{fmt_clock, Mode, Phase, Status, Timer};
+use crate::ui::widgets;
+
+fn phase_fill_color(t: f32, p: &Palette) -> Color32 {
+    widgets::mix(p.accent, p.rest, t)
+}
 
 pub fn ring_diameter(column_width: f32) -> f32 {
     (column_width - 136.0).clamp(200.0, 280.0)
@@ -37,11 +43,30 @@ pub(crate) fn dial_with_line(
     let thickness = (diameter * 0.075).clamp(10.0, 18.0);
     let radius_inner = radius_outer - thickness;
     let filled = filled_blocks(&state.timer, now);
-    let filled_color = if state.timer.phase == Phase::Break {
-        p.rest
-    } else {
-        p.accent
-    };
+    let reduced = motion::reduced(ui.ctx());
+    let break_t = motion::ease(
+        ui.ctx(),
+        Id::unique("ammolite_dial_phase_break"),
+        state.timer.phase == Phase::Break,
+        motion::SLOW,
+        reduced,
+    );
+    let filled_color = phase_fill_color(break_t, p);
+    let anim_now = ui.input(|i| i.time);
+    let ring_id = Id::unique("ammolite_dial_ring_transition");
+    let prev = ui
+        .ctx()
+        .data(|data| data.get_temp::<motion::RingTransition>(ring_id));
+    let transition = motion::update_ring(prev, filled, anim_now);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(ring_id, transition));
+    let fade_t = motion::ring_progress(transition, anim_now, reduced);
+    let fading = transition.fade_count > 0 && fade_t < 1.0;
+    if fading {
+        ui.ctx().request_repaint();
+    }
+    let growing = fading && filled > transition.prev_filled;
+    let shrinking = fading && filled < transition.prev_filled;
     let slot_angle = TAU / 60.0;
     let block_angle = 4.4_f32.to_radians();
     let empty_stroke = Stroke::new(1.0, p.line);
@@ -58,7 +83,17 @@ pub(crate) fn dial_with_line(
             center + dir0 * radius_inner,
         ];
         let (fill, stroke) = if index < filled {
-            (filled_color, Stroke::NONE)
+            if growing && index >= transition.prev_filled {
+                if fade_t <= 0.001 {
+                    (Color32::TRANSPARENT, empty_stroke)
+                } else {
+                    (widgets::mix(p.line, filled_color, fade_t), Stroke::NONE)
+                }
+            } else {
+                (filled_color, Stroke::NONE)
+            }
+        } else if shrinking && index < transition.prev_filled {
+            (widgets::mix(filled_color, p.bg, fade_t), Stroke::NONE)
         } else {
             (Color32::TRANSPARENT, empty_stroke)
         };
@@ -74,10 +109,10 @@ pub(crate) fn dial_with_line(
     let clock = fmt_clock(clock_secs);
     let max_text_width = (2.0 * (radius_outer - thickness - 12.0)).max(24.0);
     let mut size = 72.0_f32;
-    let mut galley = painter.layout_no_wrap(clock.clone(), font(Weight::Bold, size), p.ink);
+    let mut galley = painter.layout_no_wrap(clock.clone(), mono(Weight::Bold, size), p.ink);
     while galley.size().x > max_text_width && size > 20.0 {
         size = (size - 4.0).max(20.0);
-        galley = painter.layout_no_wrap(clock.clone(), font(Weight::Bold, size), p.ink);
+        galley = painter.layout_no_wrap(clock.clone(), mono(Weight::Bold, size), p.ink);
     }
     let digit_center = Pos2::new(center.x, center.y - 8.0);
     let digit_rect = Align2::CENTER_CENTER.anchor_size(digit_center, galley.size());
@@ -133,6 +168,18 @@ mod tests {
         });
         s.next_id = 2;
         s
+    }
+
+    #[test]
+    fn phase_fill_crossfades_between_accent_and_rest() {
+        for theme in [crate::model::Theme::Light, crate::model::Theme::Dark] {
+            let p = crate::theme::palette(theme);
+            assert_eq!(phase_fill_color(0.0, &p), p.accent);
+            assert_eq!(phase_fill_color(1.0, &p), p.rest);
+            let mid = phase_fill_color(0.5, &p);
+            assert_ne!(mid, p.accent);
+            assert_ne!(mid, p.rest);
+        }
     }
 
     #[test]

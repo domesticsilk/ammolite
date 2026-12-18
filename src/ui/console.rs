@@ -1,10 +1,11 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Label, Layout, Pos2, Rect, Response,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Id, Label, Layout, Pos2, Rect, Response,
     RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::app::{App, Focus};
-use crate::theme::{font, Palette, Weight};
+use crate::motion;
+use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::{
     Mode, Notice, Phase, Status, COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK_CUE, POMODORO_CYCLE,
     POMODORO_LONG_BREAK,
@@ -14,6 +15,15 @@ use crate::ui::{dial, widgets};
 const ROW_HEIGHT: f32 = 44.0;
 const MODE_TRACK_HEIGHT: f32 = 48.0;
 const STEPPER_VALUE_WIDTH: f32 = 76.0;
+const MODE_TRACK_GAP: f32 = 8.0;
+
+pub(crate) fn mode_track_target(status: Status) -> bool {
+    status == Status::Idle
+}
+
+pub(crate) fn mode_track_visible_height(t: f32) -> f32 {
+    (MODE_TRACK_HEIGHT + MODE_TRACK_GAP * 2.0) * t.clamp(0.0, 1.0)
+}
 
 pub fn console(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
     if column_width <= 0.0 {
@@ -32,9 +42,7 @@ fn console_body(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Pal
     let diameter = dial::ring_diameter(column_width);
     dial::dial_with_line(ui, diameter, &app.state, now, dial_line(app, p), p);
 
-    ui.add_space(8.0);
     mode_track(ui, app, column_width, p);
-    ui.add_space(8.0);
     mode_row(ui, app, now, column_width, p);
     ui.add_space(8.0);
     controls(ui, app, now, column_width, p);
@@ -69,7 +77,7 @@ fn context_line(ui: &mut Ui, app: &App, p: &Palette) {
     ui.add(
         Label::new(
             RichText::new(title)
-                .font(font(Weight::Semibold, 20.0))
+                .font(font(Weight::Semibold, 22.0))
                 .color(color),
         )
         .wrap(),
@@ -93,19 +101,43 @@ fn context_line(ui: &mut Ui, app: &App, p: &Palette) {
 }
 
 fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
-    let idle = app.state.timer.status == Status::Idle;
-    let (track_rect, _) =
-        ui.allocate_exact_size(Vec2::new(width, MODE_TRACK_HEIGHT), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_stroke(
-        track_rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, p.line),
-        StrokeKind::Inside,
+    let idle = mode_track_target(app.state.timer.status);
+    let reduced = motion::reduced(ui.ctx());
+    let t = motion::expand(
+        ui.ctx(),
+        Id::unique("ammolite_mode_track_visible"),
+        idle,
+        motion::STANDARD,
+        reduced,
     );
-    if app.focus == Focus::Mode {
-        widgets::focus_ring(painter, track_rect.shrink(1.0), 6, p);
-        app.reveal_focus(ui, track_rect);
+    let visible_height = mode_track_visible_height(t);
+    if visible_height <= 0.001 {
+        return;
+    }
+    let (block_rect, _) = ui.allocate_exact_size(Vec2::new(width, visible_height), Sense::hover());
+    let top_gap = MODE_TRACK_GAP * t;
+    let track_rect = Rect::from_min_size(
+        Pos2::new(block_rect.left(), block_rect.top() + top_gap),
+        Vec2::new(width, MODE_TRACK_HEIGHT * t),
+    );
+    let mut track_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(track_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    track_ui.multiply_opacity(t);
+    track_ui.shrink_clip_rect(track_rect);
+    {
+        let painter = track_ui.painter();
+        painter.rect_stroke(
+            track_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+        if idle && app.focus == Focus::Mode {
+            widgets::focus_ring(painter, track_rect.shrink(1.0), 6, p);
+        }
     }
     let inner = track_rect.shrink(2.0);
     let cell_width = inner.width() / 3.0;
@@ -117,11 +149,12 @@ fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     .into_iter()
     .enumerate()
     {
-        let cell_rect = Rect::from_min_size(
-            Pos2::new(inner.left() + cell_width * index as f32, inner.top()),
-            Vec2::new(cell_width, ROW_HEIGHT),
+        let cell_center = Pos2::new(
+            inner.left() + cell_width * (index as f32 + 0.5),
+            track_rect.center().y,
         );
-        let mut cell_ui = ui.new_child(
+        let cell_rect = Rect::from_center_size(cell_center, Vec2::new(cell_width, ROW_HEIGHT));
+        let mut cell_ui = track_ui.new_child(
             UiBuilder::new()
                 .max_rect(cell_rect)
                 .layout(Layout::left_to_right(Align::Center)),
@@ -129,10 +162,13 @@ fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
         let active = app.state.timer.mode == mode;
         let response =
             widgets::segment_sized(&mut cell_ui, label, cell_width, active, false, idle, p);
-        if response.clicked() {
+        if idle && response.clicked() {
             app.set_mode(mode);
             app.focus = Focus::Mode;
         }
+    }
+    if idle && app.focus == Focus::Mode {
+        app.reveal_focus(ui, track_rect);
     }
 }
 
@@ -204,7 +240,7 @@ fn countdown_row(ui: &mut Ui, app: &mut App, p: &Palette) {
         value_rect.center(),
         Align2::CENTER_CENTER,
         format!("{} min", target / 60),
-        font(Weight::Semibold, 14.0),
+        mono(Weight::Semibold, 14.0),
         value_color,
     );
     let plus = step_button(ui, "+", can_increase, "Increase countdown", p);
@@ -227,26 +263,34 @@ fn countdown_row(ui: &mut Ui, app: &mut App, p: &Palette) {
 fn step_button(ui: &mut Ui, glyph: &str, enabled: bool, label: &str, p: &Palette) -> Response {
     let sense = Sense::click();
     let (rect, response) = widgets::allocate(ui, Vec2::splat(ROW_HEIGHT), sense, enabled);
-    let painter = ui.painter();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let (fill, stroke, color) = if !enabled {
-        (Color32::TRANSPARENT, Stroke::new(1.0, p.line), p.ink_muted)
-    } else if pressed {
-        (p.surface, Stroke::new(1.0, p.ink), p.ink)
-    } else if hovered {
-        (p.surface, Stroke::new(1.0, p.ink_muted), p.ink)
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    let stroke_color = if enabled {
+        motion::mix_state(p.line, p.ink_muted, p.ink, hover_t, press_t)
     } else {
-        (Color32::TRANSPARENT, Stroke::new(1.0, p.line), p.ink)
+        p.line
     };
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
-    painter.rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Inside);
+    if enabled {
+        let t = hover_t.max(press_t);
+        if t > 0.0 {
+            painter.rect_filled(rect, radius, widgets::overlay(p.surface, t));
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, stroke_color),
+        StrokeKind::Inside,
+    );
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         glyph,
         font(Weight::Semibold, 16.0),
-        color,
+        if enabled { p.ink } else { p.ink_muted },
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     if enabled {
@@ -451,6 +495,18 @@ mod tests {
         assert_eq!(mode_label(Mode::Countdown), "Countdown");
         assert_eq!(phase_label(Phase::Focus), "Focus");
         assert_eq!(phase_label(Phase::Break), "Break");
+    }
+
+    #[test]
+    fn mode_track_collapses_only_for_idle_status() {
+        assert!(mode_track_target(Status::Idle));
+        assert!(!mode_track_target(Status::Running));
+        assert!(!mode_track_target(Status::Paused));
+        assert_eq!(mode_track_visible_height(0.0), 0.0);
+        assert_eq!(mode_track_visible_height(1.0), 64.0);
+        assert!((mode_track_visible_height(0.5) - 32.0).abs() < 0.001);
+        assert_eq!(mode_track_visible_height(2.0), 64.0);
+        assert_eq!(mode_track_visible_height(-1.0), 0.0);
     }
 
     #[test]
