@@ -124,14 +124,14 @@ Type scale (logical px):
 | Logged task time, focus-today duration, countdown value | Spline Sans Mono | 12.5 (countdown value 14) | Medium / SemiBold | ink_muted / ink |
 | Save path | Spline Sans Mono | 12.5 | Medium | ink |
 
-Rules: no uppercase tracked labels; clock and all numeric time values use the mono family so digits stay fixed-width; body line heights stay egui defaults with spacing adjusted per block; contrast ratios are rechecked for every new text pairing in both themes.
+Rules: no uppercase tracked labels; clock and standalone numeric time readouts use the mono family so digits stay fixed-width. Mono applies to the dial clock, task logged time, the duration in the `Focus today` line, the whole countdown value (`25 min`), and the save path. Prose lines that happen to contain numbers (`1 of 4 work sessions · next long break 15m`, flowtime hints, `You have been at it 25m.`) stay entirely in Instrument Sans. This avoids mixed-font sentences and keeps widths predictable. Body line heights stay egui defaults with spacing adjusted per block; contrast ratios are rechecked for every new text pairing in both themes.
 
 ## Quick-add composer
 
 Location: top of the ledger, below the `Tasks` heading.
 
 - Full-width outer track, 48 px tall, radius 6, 1 px `line` border, `surface` fill. Hover (when enabled) moves the border toward `ink_muted`; focus paints a 2 px `accent` focus ring around the track with the existing offset style.
-- Left 40 px hit area holds a painted plus mark (two 1.5 px strokes, 12 px long, `ink_muted`, shifting to `ink` on hover). Clicking it focuses the text field.
+- Left 44 px hit area holds a painted plus mark (two 1.5 px strokes, 12 px long, `ink_muted`, shifting to `ink` on hover). Clicking it focuses the text field.
 - Center: borderless `TextEdit::singleline` with hint `Add a task…` at 15 px Medium `ink_muted` and typed text at 15 px Medium `ink`; selection uses `accent`. The composer remains enabled while a timer is active.
 - Right: inline `Add` button, 44 px tall, 64 px wide, inset 2 px, radius 4. When trimmed text is empty it is disabled (`surface` fill, `line` border, `ink_muted` text). When text exists it is enabled (`accent` fill, `on_accent` text) with the same hover/pressed color mixes as the primary button. It shows a pointing-hand cursor only when enabled.
 - Behavior: Enter in the field and clicking Add both call the same add path (trim, ignore blank, 120-char cap, clear, keep focus in the field for the next entry). Escape clears and leaves the field. Clicking the field commits any pending inline row edit first, matching current behavior.
@@ -151,7 +151,7 @@ Location: top of the ledger, below the `Tasks` heading.
 
 New `src/motion.rs` helper:
 
-- Durations: `FAST = 0.12 s` for hover and press color changes, `STANDARD = 0.18 s` for the mode track and block fills, `SLOW = 0.22 s` for phase color and settings entry.
+- Durations: `FAST = 0.12 s` for hover color changes, `PRESS = 0.08 s` for press color changes, `STANDARD = 0.18 s` for the mode track and block fills, `FADE = 0.16 s` for done rows, `SLOW = 0.22 s` for phase color and settings entry. These constants are authoritative; no inline durations elsewhere.
 - `duration(app, secs)` returns 0.0 when `settings.reduced_motion` is true, otherwise the given duration.
 - Wrapper functions around `animate_bool_with_time_and_easing` / `animate_bool_with_time` using cubic-out for expansion/fade and ease-in-out for color changes.
 - `theme::apply` takes the reduced-motion flag and sets egui's `style.animation_time` to 0.0 when reduced, so built-in egui animations also become instant.
@@ -179,7 +179,7 @@ State and persistence:
 
 - `Settings` gains `reduced_motion: bool` (default `false`). `#[serde(default)]` on `Settings` means existing state files without the field load normally; `STATE_VERSION` stays 1.
 - `App` gains a non-persisted `view: View` with `Main` (default) and `Settings`.
-- Screen layout: the title strip and banners stay as they are. When the view is Settings, the central area renders a single scrollable settings column instead of console and ledger; max content width 560 px centered on wide windows, full width on narrow windows.
+- Screen layout: the title strip and banners stay as they are. When the view is Settings, the central area renders a single scrollable settings column instead of console and ledger; at the existing 780 px content breakpoint and wider the column is capped at 560 px and centered, below 780 px it uses the full width. The 600 px title-strip breakpoint is independent.
 - Header row: `Settings` title (24 px SemiBold) on the left and a `Back` text button (44 px target) on the right, hairline rule below.
 - Sections, separated by hairline rules, each using a small `section` helper so future rows are easy to add:
   1. **Appearance**: label `Theme`, description `Warm paper for daylight, dim room for night.`, and a two-segment recessed track `Light` / `Dark` (44 px cells, same visual language as the mode track). Selecting applies the theme immediately and saves.
@@ -207,7 +207,7 @@ Title strip layout:
 
 - Height 88 px for window widths below 600 px: row 1 is a 44 px title bar with wordmark and window buttons; row 2 is a 44 px utility row with `Focus today` and the Settings button. Height 44 px at 600 px and wider: wordmark and `Focus today` on the left, Settings button and window buttons on the right. A 1 px bottom hairline stays. The old 420 px one-row threshold is replaced by 600 px.
 - Wordmark `Ammolite` in 17 px SemiBold. `Focus today` uses muted sans label plus monospace duration.
-- Drag area: empty title-bar space plus the wordmark region, excluding interactive buttons. Dragging calls `ViewportCommand::StartDrag`; double-clicking toggles `ViewportCommand::Maximized`. Cursor stays default. Dragging does not trigger task/focus actions beyond the standard click-clears-focus behavior.
+- Drag area: all title-strip space not covered by the Settings button or a window button, across both rows in the two-row layout and across the single row otherwise. That includes the wordmark and the `Focus today` text. Dragging calls `ViewportCommand::StartDrag`; double-clicking toggles `ViewportCommand::Maximized`. Cursor stays default. Dragging does not trigger task/focus actions beyond the standard click-clears-focus behavior.
 - Window buttons on the right: Minimize, Maximize/Restore, Close, each 44×44 px, flush to the right edge with square corners. Glyphs are painted geometric marks: 10 px horizontal line for minimize; 10 px square outline for maximize and overlapping squares when maximized; 1.5 px diagonal cross for close. Rest and hover: glyph `ink`, hover fill `surface`; Close hover fills `danger` with `on_accent` glyph. Pressed mixes darker like other controls and shifts the glyph 1 px down. Each registers `Role::Button` with labels `Minimize`, `Maximize` or `Restore`, and `Close window`; buttons show a pointing-hand cursor. They are pointer and AccessKit controls and are not in the app Tab ring; keyboard users use the operating system's window shortcuts.
 - Commands: Minimize sends `ViewportCommand::Minimized(true)`, Maximize/Restore sends `ViewportCommand::Maximized(!maximized)` using the viewport's current maximized state, Close sends `ViewportCommand::Close`. All state is already saved on change, so closing needs no extra prompt.
 - Resize edges: 5 px invisible hit strips along all four window edges and 10 px corner squares, placed above content so they win pointer hits, with matching resize cursors (`ResizeHorizontal`, `ResizeVertical`, `ResizeNwSe`, `ResizeNeSw`). Pressing the primary button on a strip sends `ViewportCommand::BeginResize(direction)`. Edge hit zones are disabled while the window is maximized. No visible resize grip is added to keep the surface quiet.
@@ -246,6 +246,16 @@ Title strip layout:
 - Manual/live under Xvfb with isolated `AMMOLITE_DATA_DIR`: screenshots of composer idle/hover/focused/typing/Add enabled, active timer with collapsed mode track, settings view both themes, reduced motion, narrow and wide layouts, and window buttons. Borderless confirmed by running without OS decorations and exercising buttons where the Xvfb window manager allows; note that Xvfb has no window manager, so real drag/maximize/resize behavior needs a desktop check.
 - Commands: `cargo fmt --check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`, `cargo check --target x86_64-pc-windows-gnu`; grep to confirm no em dash in README, DESIGN.md, docs, src.
 - Refresh the changed screenshots in `docs/screenshots/` and add a Settings screenshot; update `docs/verification.md` click-through tables and the Antislop Delivery Gate report before delivery.
+
+## Builder check resolutions (author calls)
+
+A fresh builder review raised five ambiguities. All were minor and settled here without changing the agreed direction:
+
+1. Motion constants are authoritative: `FAST` 0.12 for hover, `PRESS` 0.08 for press, `STANDARD` 0.18 for mode track and block fills, `FADE` 0.16 for done rows, `SLOW` 0.22 for phase color and settings entry. Tests use these values.
+2. The composer plus hit area is 44 px, matching the 44 px minimum target rule. The field loses 4 px of width to it.
+3. Mono is used for standalone instrument readouts only: dial clock, logged task time, the duration in `Focus today`, the whole countdown value, and the save path. Prose lines with numbers stay fully in Instrument Sans, so no mixed-font sentences.
+4. Settings uses the existing 780 px content breakpoint for the 560 px centered cap; the 600 px title-strip breakpoint is separate. Between 600 and 779 px the settings column is full width.
+5. The whole title strip is draggable except the Settings button and the window buttons, across both rows when the strip has two rows. This includes the wordmark and the `Focus today` text.
 
 ## What is left to the builder
 
