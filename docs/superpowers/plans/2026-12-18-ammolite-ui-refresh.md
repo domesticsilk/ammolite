@@ -221,7 +221,7 @@ DESIGN.md, README.md, docs/verification.md, docs/screenshots/
 **Steps:**
 - [ ] Update `DESIGN.md`: MOTION 2 direction with authoritative durations and reduced motion, Instrument Sans / Spline Sans Mono roles and OFL credits, composer, settings, borderless chrome, Settings focus/keyboard map.
 - [ ] Update `README.md`: fonts, composer, active-timer mode collapse, Settings (Appearance/Motion/Data), reduced motion, borderless title strip/window controls, shortcuts, screenshots, credits.
-- [ ] Run `cargo fmt --check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`, `cargo check --target x86_64-pc-windows-gnu`, and `git grep -n "—" -- README.md docs DESIGN.md src` (must be empty).
+- [ ] Run `cargo fmt --check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`, `cargo check --target x86_64-pc-windows-gnu`, and `git grep -n $'\xe2\x80\x94' -- README.md docs DESIGN.md src` (must be empty).
 - [ ] Live Xvfb `:99` run with isolated `AMMOLITE_DATA_DIR` for: composer idle/hover/focused/typing/Add enabled, active timer collapsed mode, Settings view both themes and reduced motion, narrow and wide layouts, window buttons and borderless frame. Capture refreshed screenshots into `docs/screenshots/` and record click-through tables, clipboard path check, and Xvfb no-WM limitation (real drag/maximize/resize needs desktop WM; Windows compile-only).
 - [ ] Update `docs/verification.md` with command results, test counts, click-through tables, screenshot list, limitations, and the Antislop Delivery Gate PASS/FAIL table for each item.
 - [ ] Check spec status update to implemented if appropriate; do not alter binding decisions.

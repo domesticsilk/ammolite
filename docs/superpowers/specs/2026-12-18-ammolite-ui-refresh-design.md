@@ -1,7 +1,7 @@
 # Ammolite UI refresh: design
 
 Date: 2026-12-18
-Status: awaiting approval
+Status: implemented
 Scope: quick-add redesign, typography and fonts, active-timer mode switcher, motion, settings view, borderless window chrome.
 
 ## Intent and why
