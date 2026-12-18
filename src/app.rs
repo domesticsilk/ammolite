@@ -21,6 +21,7 @@ pub enum Focus {
     Add,
     Row,
     DoneFold,
+    DoneRow,
     Mode,
     Stepper,
     Primary,
@@ -39,6 +40,7 @@ pub struct App {
     pub state: StateFile,
     pub store: Store,
     pub selected: Option<u64>,
+    pub done_selected: Option<u64>,
     pub add_text: String,
     pub focus: Focus,
     pub editing: Option<Edit>,
@@ -62,6 +64,7 @@ impl App {
             state,
             store,
             selected: None,
+            done_selected: None,
             add_text: String::new(),
             focus: Focus::None,
             editing: None,
@@ -119,6 +122,7 @@ impl App {
         if trimmed.is_empty() {
             return;
         }
+        self.notice = None;
         let title: String = trimmed.chars().take(120).collect();
         let id = self.state.next_id;
         self.state.next_id = self.state.next_id.saturating_add(1);
@@ -147,6 +151,7 @@ impl App {
         let Some(task) = self.state.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
+        self.notice = None;
         task.done = !task.done;
         let now_done = task.done;
         if self.editing.as_ref().is_some_and(|e| e.task_id == id) {
@@ -155,6 +160,9 @@ impl App {
         }
         if now_done && self.selected == Some(id) {
             self.selected = self.first_open();
+        }
+        if !now_done && self.done_selected == Some(id) {
+            self.done_selected = None;
         }
         self.save();
     }
@@ -168,19 +176,25 @@ impl App {
         if active && !bound {
             return;
         }
+        self.notice = None;
         if bound {
             self.state.timer =
                 Timer::for_mode(self.state.settings.mode, self.state.settings.countdown_secs);
-            self.notice = None;
         }
         let was_selected = self.selected == Some(id);
         self.state.tasks.retain(|t| t.id != id);
+        if self.done_selected == Some(id) {
+            self.done_selected = None;
+        }
         if self.editing.as_ref().is_some_and(|e| e.task_id == id) {
             self.editing = None;
             self.edit_focus_pending = false;
         }
         if was_selected {
             self.selected = self.first_open();
+        }
+        if self.focus == Focus::DoneRow {
+            self.ensure_done_selection();
         }
         self.save();
     }
@@ -190,6 +204,7 @@ impl App {
             return;
         }
         if self.state.tasks.iter().any(|t| t.id == id && !t.done) {
+            self.notice = None;
             self.selected = Some(id);
         }
     }
@@ -199,6 +214,7 @@ impl App {
             return;
         }
         if let Some(task) = self.state.tasks.iter().find(|t| t.id == id && !t.done) {
+            self.notice = None;
             self.editing = Some(Edit {
                 task_id: id,
                 text: task.title.clone(),
@@ -215,6 +231,7 @@ impl App {
         let Some(edit) = self.editing.take() else {
             return;
         };
+        self.notice = None;
         self.edit_focus_pending = false;
         let title: String = edit.text.trim().chars().take(120).collect();
         if title.is_empty() {
@@ -234,6 +251,7 @@ impl App {
     }
 
     pub fn toggle_primary(&mut self, now: i64) {
+        self.commit_edit(now);
         let changed = match self.state.timer.status {
             Status::Idle => timer::start(&mut self.state, self.selected, now),
             Status::Running => timer::pause(&mut self.state, now),
@@ -274,6 +292,7 @@ impl App {
     }
 
     pub fn toggle_theme(&mut self) {
+        self.notice = None;
         self.state.settings.theme = match self.state.settings.theme {
             Theme::Light => Theme::Dark,
             Theme::Dark => Theme::Light,
@@ -363,6 +382,7 @@ impl App {
                     self.done_open = !self.done_open;
                 }
             }
+            Focus::DoneRow => self.handle_done_row_keys(ctx, now),
             Focus::Mode => {
                 let left = consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft);
                 let right = consume_exact(ctx, Modifiers::NONE, Key::ArrowRight);
@@ -431,6 +451,31 @@ impl App {
         }
         if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
             if let Some(id) = self.selected_open() {
+                self.delete_task(id, now);
+            }
+        }
+    }
+
+    fn handle_done_row_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_activate(ctx) {
+            if let Some(id) = self.selected_done() {
+                self.toggle_done(id, now);
+                if !self.state.tasks.iter().any(|t| t.id == id && t.done) {
+                    self.selected = Some(id);
+                    self.done_selected = None;
+                    self.focus = Focus::Row;
+                }
+            }
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+            self.move_done_selection(-1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+            self.move_done_selection(1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
+            if let Some(id) = self.selected_done() {
                 self.delete_task(id, now);
             }
         }
@@ -517,6 +562,11 @@ impl App {
             .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && !t.done))
     }
 
+    fn selected_done(&self) -> Option<u64> {
+        self.done_selected
+            .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && t.done))
+    }
+
     fn focus_cycle(&self) -> Vec<Focus> {
         let mut cycle = vec![Focus::Add];
         if self.has_open_task() {
@@ -524,6 +574,9 @@ impl App {
         }
         if self.has_done_task() {
             cycle.push(Focus::DoneFold);
+            if self.done_open && !self.timer_active() {
+                cycle.push(Focus::DoneRow);
+            }
         }
         cycle.push(Focus::Mode);
         if self.state.timer.status == Status::Idle && self.state.timer.mode == Mode::Countdown {
@@ -551,6 +604,9 @@ impl App {
         if next == Focus::Row {
             self.ensure_open_selection();
         }
+        if next == Focus::DoneRow {
+            self.ensure_done_selection();
+        }
     }
 
     fn normalize_focus(&mut self) {
@@ -559,10 +615,11 @@ impl App {
         }
         let cycle = self.focus_cycle();
         if !cycle.contains(&self.focus) {
-            const ORDER: [Focus; 8] = [
+            const ORDER: [Focus; 9] = [
                 Focus::Add,
                 Focus::Row,
                 Focus::DoneFold,
+                Focus::DoneRow,
                 Focus::Mode,
                 Focus::Stepper,
                 Focus::Primary,
@@ -578,6 +635,9 @@ impl App {
         if self.focus == Focus::Row {
             self.ensure_open_selection();
         }
+        if self.focus == Focus::DoneRow {
+            self.ensure_done_selection();
+        }
     }
 
     fn ensure_open_selection(&mut self) {
@@ -587,6 +647,38 @@ impl App {
         if !valid {
             self.selected = self.state.tasks.iter().find(|t| !t.done).map(|t| t.id);
         }
+    }
+
+    fn ensure_done_selection(&mut self) {
+        let valid = self
+            .done_selected
+            .is_some_and(|id| self.state.tasks.iter().any(|t| t.id == id && t.done));
+        if !valid {
+            self.done_selected = self.state.tasks.iter().find(|t| t.done).map(|t| t.id);
+        }
+    }
+
+    fn move_done_selection(&mut self, delta: i32) {
+        let done: Vec<u64> = self
+            .state
+            .tasks
+            .iter()
+            .filter(|t| t.done)
+            .map(|t| t.id)
+            .collect();
+        if done.is_empty() {
+            return;
+        }
+        self.notice = None;
+        let index = self
+            .done_selected
+            .and_then(|id| done.iter().position(|&x| x == id));
+        let next = match index {
+            Some(index) => (index as i32 + delta).clamp(0, done.len() as i32 - 1) as usize,
+            None if delta >= 0 => 0,
+            None => done.len() - 1,
+        };
+        self.done_selected = Some(done[next]);
     }
 
     fn move_selection(&mut self, delta: i32) {
@@ -603,6 +695,7 @@ impl App {
         if open.is_empty() {
             return;
         }
+        self.notice = None;
         let index = self
             .selected
             .and_then(|id| open.iter().position(|&x| x == id));
@@ -1669,6 +1762,138 @@ mod tests {
             assert_eq!(ctx.memory(|m| m.focused()), Some(inline_id));
         });
         output.drop_without_applying_deltas();
+        cleanup(&root);
+    }
+
+    #[test]
+    fn starting_while_editing_commits_title_before_timer_binds() {
+        let (mut app, root) = app_with_task("start-edit");
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "  Renamed before start  ".to_owned();
+        app.toggle_primary(T0 + 5);
+        assert!(app.editing.is_none());
+        assert_eq!(app.state.tasks[0].title, "Renamed before start");
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.timer.task_id, Some(1));
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].title, "Renamed before start");
+        cleanup(&root);
+    }
+
+    #[test]
+    fn next_user_action_clears_stale_notice() {
+        let (mut app, root) = app_with_tasks("notice-clear");
+        app.add_text = "Fourth".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.state.tasks[0].title, "Fourth");
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.toggle_theme();
+        assert_eq!(app.notice, None);
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.select_task(1);
+        assert_eq!(app.notice, None);
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.start_edit(1);
+        assert_eq!(app.notice, None);
+        app.notice = Some(Notice::WorkFinished);
+        app.editing.as_mut().unwrap().text = "First renamed".to_owned();
+        app.commit_edit(T0);
+        assert_eq!(app.notice, None);
+        assert_eq!(
+            app.state.tasks.iter().find(|t| t.id == 1).unwrap().title,
+            "First renamed"
+        );
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.toggle_done(2, T0);
+        assert_eq!(app.notice, None);
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.delete_task(4, T0);
+        assert_eq!(app.notice, None);
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.move_selection(-1);
+        assert_eq!(app.notice, None);
+
+        app.done_selected = Some(2);
+        app.notice = Some(Notice::CountdownFinished);
+        app.move_done_selection(1);
+        assert_eq!(app.notice, None);
+
+        app.add_text = "Fifth".to_owned();
+        app.notice = Some(Notice::CountdownFinished);
+        app.add_task(T0);
+        assert_eq!(app.notice, None);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn done_rows_are_keyboard_reachable_restorable_and_deletable() {
+        let (mut app, root) = app_with_tasks("done-keys");
+        app.toggle_done(2, T0);
+        app.toggle_done(1, T0);
+        assert_eq!(app.selected, Some(3));
+        assert_eq!(app.done_selected, None);
+
+        app.focus = Focus::DoneFold;
+        app.done_open = true;
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::DoneRow);
+        assert_eq!(app.done_selected, Some(2));
+
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.done_selected, Some(1));
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.done_selected, Some(1));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.done_selected, Some(2));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.done_selected, Some(2));
+
+        key(&mut app, Key::Delete, T0 + 1);
+        assert!(app.state.tasks.iter().all(|t| t.id != 2));
+        assert_eq!(app.focus, Focus::DoneRow);
+        assert_eq!(app.done_selected, Some(1));
+
+        key(&mut app, Key::Enter, T0 + 2);
+        assert!(!app.state.tasks.iter().find(|t| t.id == 1).unwrap().done);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.focus, Focus::Row);
+        assert_eq!(app.done_selected, None);
+
+        app.toggle_done(1, T0 + 3);
+        app.done_open = true;
+        app.focus = Focus::DoneRow;
+        app.done_selected = Some(1);
+        key(&mut app, Key::Space, T0 + 4);
+        assert!(!app.state.tasks.iter().find(|t| t.id == 1).unwrap().done);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.focus, Focus::Row);
+
+        app.toggle_done(1, T0 + 5);
+        app.focus = Focus::DoneRow;
+        app.done_selected = Some(1);
+        key(&mut app, Key::Delete, T0 + 6);
+        assert!(app.state.tasks.iter().all(|t| t.id != 1));
+        assert_eq!(app.focus, Focus::Mode);
+
+        app.add_text = "Later open".to_owned();
+        app.add_task(T0 + 7);
+        app.toggle_done(3, T0 + 7);
+        app.done_open = true;
+        app.focus = Focus::DoneFold;
+        app.toggle_primary(T0 + 8);
+        assert!(app.timer_active());
+        assert_eq!(app.selected, Some(4));
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Mode);
         cleanup(&root);
     }
 }

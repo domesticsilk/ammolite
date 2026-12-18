@@ -64,6 +64,10 @@ Shortcuts work from neutral focus. Press `Esc` on any focused control to return 
 | Focused task row | `E` | Edit the selected title |
 | Focused task row | `D` | Toggle done |
 | Focused task row | `Delete` | Delete the selected task |
+| Focused done fold | `Enter` / `Space` | Expand or collapse the done list |
+| Focused done row | `Up` / `Down` | Select previous or next done task (fold open, idle only) |
+| Focused done row | `Enter` / `Space` | Restore the done task to the open list and focus its row |
+| Focused done row | `Delete` | Delete the done task and its logged time |
 | Neutral | `A` | Focus quick add |
 | Neutral | `Up` / `Down` | Select previous or next open task |
 | Neutral | `Enter` / `Space` | Start, pause, or resume the selected task |
@@ -79,7 +83,7 @@ Shortcuts work from neutral focus. Press `Esc` on any focused control to return 
 | Inline edit | `Enter` | Commit the edit |
 | Inline edit | `Esc` | Cancel the edit |
 | Inline edit | `Tab` / `Shift+Tab` | Commit the edit and move focus |
-| Inline edit | Click elsewhere | Commit the edit |
+| Inline edit | Click elsewhere or click the primary Start button | Commit the edit; Start then begins the timer on the renamed task in both layouts |
 
 Focused controls receive a 2 px accent focus ring. The ledger legend shows the four most common shortcuts: `A add · Enter start · E edit · Del delete`.
 

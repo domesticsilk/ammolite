@@ -432,9 +432,20 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
 
 fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &Palette) {
     let active = app.timer_active();
+    let focused = !active && app.focus == Focus::DoneRow && app.done_selected == Some(task.id);
     let (row_rect, row_resp) =
-        widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), Sense::hover(), !active);
+        widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), Sense::click(), !active);
     let painter = ui.painter();
+    if focused {
+        let radius = CornerRadius::same(2);
+        painter.rect_filled(row_rect, radius, p.surface);
+        painter.rect_stroke(
+            row_rect.shrink(0.5),
+            radius,
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+    }
     let separator_y = row_rect.bottom() - 0.5;
     painter.line_segment(
         [
@@ -443,6 +454,10 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         ],
         Stroke::new(1.0, p.line),
     );
+    if focused {
+        widgets::focus_ring(painter, row_rect.shrink(1.0), 2, p);
+        app.reveal_focus(ui, row_rect);
+    }
 
     let cb_rect = Rect::from_min_size(
         Pos2::new(row_rect.left(), row_rect.center().y - 22.0),
@@ -511,9 +526,20 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         cb_resp.on_disabled_hover_text(TOOLTIP);
     }
 
-    row_resp.widget_info(|| WidgetInfo::selected(Role::Button, !active, false, task.title.clone()));
+    let row_clicked = !active
+        && row_resp.clicked()
+        && row_resp
+            .interact_pointer_pos()
+            .is_some_and(|pos| !cb_rect.contains(pos) && !del_rect.contains(pos));
+    row_resp
+        .widget_info(|| WidgetInfo::selected(Role::Button, !active, focused, task.title.clone()));
     if active {
         row_resp.on_disabled_hover_text(TOOLTIP);
+    }
+    if row_clicked {
+        app.notice = None;
+        app.done_selected = Some(task.id);
+        app.focus = Focus::DoneRow;
     }
 
     if !active {

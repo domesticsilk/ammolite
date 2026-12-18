@@ -106,16 +106,12 @@ pub(crate) fn dial_with_line(
 }
 
 fn default_line(timer: &Timer, now: i64, p: &Palette) -> (&'static str, Color32) {
-    if timer.break_due(now) {
-        ("Break is due", p.rest)
-    } else if timer.phase == Phase::Break {
-        ("Break", p.rest)
-    } else {
-        match timer.status {
-            Status::Paused => ("Paused", p.ink_muted),
-            Status::Running => ("Focus", p.ink_muted),
-            Status::Idle => ("", p.ink_muted),
-        }
+    match timer.status {
+        Status::Paused => ("Paused", p.ink_muted),
+        Status::Idle => ("", p.ink_muted),
+        Status::Running if timer.break_due(now) => ("Break is due", p.rest),
+        Status::Running if timer.phase == Phase::Break => ("Break", p.rest),
+        Status::Running => ("Focus", p.ink_muted),
     }
 }
 
@@ -171,5 +167,29 @@ mod tests {
         assert_eq!(filled_blocks(&s.timer, 1_000 + 5_400), 60);
         assert!(timer::pause(&mut s, 1_000 + 1_800));
         assert_eq!(filled_blocks(&s.timer, 1_000 + 50_000), 30);
+    }
+
+    #[test]
+    fn paused_line_wins_over_break_and_due_states() {
+        let p = crate::theme::palette(crate::model::Theme::Light);
+        let mut flow = state_with_task();
+        flow.settings.mode = Mode::Flowtime;
+        flow.timer = Timer::for_mode(Mode::Flowtime, 1500);
+        assert!(timer::start(&mut flow, Some(1), 1_000));
+        let due_at = 1_000 + crate::timer::FLOW_BREAK_CUE as i64 + 60;
+        assert!(timer::pause(&mut flow, due_at));
+        assert_eq!(default_line(&flow.timer, due_at, &p).0, "Paused");
+        assert!(timer::resume(&mut flow, due_at + 1));
+        assert_eq!(default_line(&flow.timer, due_at + 1, &p).0, "Break is due");
+
+        let mut pomo = state_with_task();
+        assert!(timer::start(&mut pomo, Some(1), 1_000));
+        let break_at = 1_000 + crate::timer::POMODORO_WORK as i64 + 10;
+        timer::advance(&mut pomo, break_at);
+        assert_eq!(pomo.timer.phase, Phase::Break);
+        assert_eq!(pomo.timer.status, Status::Running);
+        assert_eq!(default_line(&pomo.timer, break_at, &p).0, "Break");
+        assert!(timer::pause(&mut pomo, break_at + 2));
+        assert_eq!(default_line(&pomo.timer, break_at + 2, &p).0, "Paused");
     }
 }
