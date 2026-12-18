@@ -1,0 +1,240 @@
+use std::sync::Arc;
+
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextStyle,
+    Visuals,
+};
+
+use crate::model::Theme;
+
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/Archivo-Regular.ttf");
+const MEDIUM: &[u8] = include_bytes!("../assets/fonts/Archivo-Medium.ttf");
+const SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Archivo-SemiBold.ttf");
+const BOLD: &[u8] = include_bytes!("../assets/fonts/Archivo-Bold.ttf");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub bg: Color32,
+    pub surface: Color32,
+    pub ink: Color32,
+    pub ink_muted: Color32,
+    pub line: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
+    pub rest: Color32,
+    pub on_rest: Color32,
+    pub danger: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub fn palette(theme: Theme) -> Palette {
+    match theme {
+        Theme::Light => Palette {
+            bg: rgb(0xF2EDE4),
+            surface: rgb(0xFAF7F0),
+            ink: rgb(0x1E1C18),
+            ink_muted: rgb(0x6B6558),
+            line: rgb(0xD8D0C2),
+            accent: rgb(0xC94518),
+            on_accent: rgb(0xFFF9F0),
+            rest: rgb(0x586B54),
+            on_rest: rgb(0xF7F5EE),
+            danger: rgb(0x9B2C1F),
+        },
+        Theme::Dark => Palette {
+            bg: rgb(0x171512),
+            surface: rgb(0x211E19),
+            ink: rgb(0xF2ECDF),
+            ink_muted: rgb(0xA79E8E),
+            line: rgb(0x35302A),
+            accent: rgb(0xE26A36),
+            on_accent: rgb(0x171512),
+            rest: rgb(0x8FA487),
+            on_rest: rgb(0x171512),
+            danger: rgb(0xF08578),
+        },
+    }
+}
+
+pub fn font(weight: Weight, size: f32) -> FontId {
+    let family = match weight {
+        Weight::Regular => FontFamily::Proportional,
+        Weight::Medium => FontFamily::Name("medium".into()),
+        Weight::Semibold => FontFamily::Name("semibold".into()),
+        Weight::Bold => FontFamily::Name("bold".into()),
+    };
+    FontId::new(size, family)
+}
+
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    for (name, bytes) in [
+        ("archivo-regular", REGULAR),
+        ("archivo-medium", MEDIUM),
+        ("archivo-semibold", SEMIBOLD),
+        ("archivo-bold", BOLD),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    }
+    let fallback = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let family = |front: &str| {
+        let mut list = vec![front.to_owned()];
+        list.extend(fallback.iter().cloned());
+        list
+    };
+    fonts
+        .families
+        .insert(FontFamily::Proportional, family("archivo-regular"));
+    fonts.families.insert(
+        FontFamily::Name("medium".into()),
+        family("archivo-medium"),
+    );
+    fonts.families.insert(
+        FontFamily::Name("semibold".into()),
+        family("archivo-semibold"),
+    );
+    fonts
+        .families
+        .insert(FontFamily::Name("bold".into()), family("archivo-bold"));
+    ctx.set_fonts(fonts);
+}
+
+pub fn apply(ctx: &egui::Context, theme: Theme) {
+    let p = palette(theme);
+    ctx.set_theme(match theme {
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+    });
+    let mut visuals = match theme {
+        Theme::Light => Visuals::light(),
+        Theme::Dark => Visuals::dark(),
+    };
+    visuals.panel_fill = p.bg;
+    visuals.window_fill = p.bg;
+    visuals.faint_bg_color = p.surface;
+    visuals.extreme_bg_color = p.surface;
+    visuals.override_text_color = Some(p.ink);
+    visuals.weak_text_color = Some(p.ink_muted);
+    visuals.hyperlink_color = p.accent;
+    visuals.warn_fg_color = p.accent;
+    visuals.error_fg_color = p.danger;
+    visuals.selection.bg_fill = p.accent;
+    visuals.selection.stroke = Stroke::new(1.0, p.on_accent);
+    visuals.window_stroke = Stroke::new(1.0, p.line);
+    visuals.window_corner_radius = CornerRadius::same(6);
+    visuals.menu_corner_radius = CornerRadius::same(6);
+    visuals.window_shadow = Shadow::NONE;
+    visuals.popup_shadow = Shadow::NONE;
+
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
+    widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.ink_muted);
+    widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    widgets.inactive.bg_stroke = Stroke::new(1.0, p.line);
+    widgets.inactive.fg_stroke = Stroke::new(1.0, p.ink);
+    widgets.hovered.bg_fill = p.surface;
+    widgets.hovered.weak_bg_fill = p.surface;
+    widgets.hovered.bg_stroke = Stroke::new(1.0, p.ink_muted);
+    widgets.hovered.fg_stroke = Stroke::new(1.0, p.ink);
+    widgets.active.bg_fill = p.surface;
+    widgets.active.weak_bg_fill = p.surface;
+    widgets.active.bg_stroke = Stroke::new(1.0, p.ink);
+    widgets.active.fg_stroke = Stroke::new(1.0, p.ink);
+    widgets.open.bg_fill = p.surface;
+    widgets.open.weak_bg_fill = p.surface;
+    widgets.open.bg_stroke = Stroke::new(1.0, p.ink_muted);
+    widgets.open.fg_stroke = Stroke::new(1.0, p.ink);
+    for w in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(2);
+    }
+
+    ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|style| {
+        style.text_styles.insert(TextStyle::Body, font(Weight::Regular, 15.0));
+        style.text_styles.insert(TextStyle::Button, font(Weight::Semibold, 14.0));
+        style.text_styles.insert(TextStyle::Small, font(Weight::Medium, 12.5));
+        style.text_styles.insert(TextStyle::Heading, font(Weight::Semibold, 20.0));
+        style.text_styles.insert(TextStyle::Monospace, font(Weight::Regular, 14.0));
+        style.spacing.button_padding = egui::vec2(14.0, 10.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    });
+}
+
+/// WCAG 2.1 relative luminance contrast ratio.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    fn luminance(c: Color32) -> f32 {
+        let channel = |v: u8| {
+            let s = v as f32 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Theme;
+    use egui::Color32;
+
+    fn assert_aa(theme: Theme, fg: Color32, bg: Color32, label: &str) {
+        let ratio = contrast(fg, bg);
+        assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2} < 4.5");
+    }
+
+    #[test]
+    fn light_theme_text_tokens_meet_wcag_aa() {
+        let p = palette(Theme::Light);
+        assert_aa(Theme::Light, p.ink, p.bg, "ink on bg");
+        assert_aa(Theme::Light, p.ink, p.surface, "ink on surface");
+        assert_aa(Theme::Light, p.ink_muted, p.bg, "ink_muted on bg");
+        assert_aa(Theme::Light, p.ink_muted, p.surface, "ink_muted on surface");
+        assert_aa(Theme::Light, p.on_accent, p.accent, "on_accent on accent");
+        assert_aa(Theme::Light, p.on_rest, p.rest, "on_rest on rest");
+        assert_aa(Theme::Light, p.danger, p.bg, "danger on bg");
+    }
+
+    #[test]
+    fn dark_theme_text_tokens_meet_wcag_aa() {
+        let p = palette(Theme::Dark);
+        assert_aa(Theme::Dark, p.ink, p.bg, "ink on bg");
+        assert_aa(Theme::Dark, p.ink, p.surface, "ink on surface");
+        assert_aa(Theme::Dark, p.ink_muted, p.bg, "ink_muted on bg");
+        assert_aa(Theme::Dark, p.ink_muted, p.surface, "ink_muted on surface");
+        assert_aa(Theme::Dark, p.on_accent, p.accent, "on_accent on accent");
+        assert_aa(Theme::Dark, p.on_rest, p.rest, "on_rest on rest");
+        assert_aa(Theme::Dark, p.danger, p.bg, "danger on bg");
+    }
+}
