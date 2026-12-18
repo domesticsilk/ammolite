@@ -151,18 +151,25 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let editing_this = app.editing.as_ref().is_some_and(|e| e.task_id == task.id);
     let sense = Sense::click();
     let (row_rect, row_resp) = widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), sense, !active);
+    let row_resp = if !active && !editing_this {
+        row_resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        row_resp
+    };
     let row_hovered = ui.rect_contains_pointer(row_rect);
     let painter = ui.painter();
 
-    if selected {
+    if selected || (row_hovered && !active && !editing_this) {
         let radius = CornerRadius::same(2);
         painter.rect_filled(row_rect, radius, p.surface);
-        painter.rect_stroke(
-            row_rect.shrink(0.5),
-            radius,
-            Stroke::new(1.0, p.line),
-            StrokeKind::Inside,
-        );
+        if selected {
+            painter.rect_stroke(
+                row_rect.shrink(0.5),
+                radius,
+                Stroke::new(1.0, p.line),
+                StrokeKind::Inside,
+            );
+        }
     }
     if selected && app.focus == Focus::Row && !editing_this {
         widgets::focus_ring(painter, row_rect.shrink(1.0), 2, p);
@@ -435,10 +442,19 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let focused = !active && app.focus == Focus::DoneRow && app.done_selected == Some(task.id);
     let (row_rect, row_resp) =
         widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), Sense::click(), !active);
+    let row_resp = if !active {
+        row_resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        row_resp
+    };
+    let row_hovered = !active && ui.rect_contains_pointer(row_rect);
     let painter = ui.painter();
-    if focused {
+    if focused || row_hovered {
         let radius = CornerRadius::same(2);
         painter.rect_filled(row_rect, radius, p.surface);
+    }
+    if focused {
+        let radius = CornerRadius::same(2);
         painter.rect_stroke(
             row_rect.shrink(0.5),
             radius,

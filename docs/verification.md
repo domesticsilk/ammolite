@@ -50,7 +50,7 @@ Each row was exercised against the release binary with real pointer or key event
 | Task row | `Up` / `Down` while row focused or neutral | Selects previous or next open task; skips done tasks |
 | Task row | `D` on focused row or neutral | Toggles done |
 | Task row | `Delete` on focused row or neutral | Deletes immediately, no confirmation; if it was selected, selection moves to next open task |
-| Task row | Hover | Delete `×` appears at row end; hover turns it `danger` color |
+| Task row | Hover | Row body paints `surface` fill and shows a pointing-hand cursor; delete `×` appears at row end and turns `danger` color when hovered |
 | Task row while active | Click row, checkbox, `D`, delete `×`, `Delete`, `E`, `Up` / `Down` | Locked except for the bound active task; those controls show tooltip `Stop the timer to change tasks`; bound task shows the accent marker; adding tasks still works |
 | Bound task delete while active | Bound row focused, `Delete` or `×` | Timer stops to idle, no time logged, task removed, selection cleared |
 | Inline edit field | Type and `Enter` | Commits trimmed title, saved, focus returns to row |
@@ -65,6 +65,7 @@ Each row was exercised against the release binary with real pointer or key event
 | Done fold | Click, or `Tab` to focus then `Enter` / `Space` | Expands and collapses done rows; label reads `Done ({n})` with a disclosure triangle; fold disappears when no done tasks remain |
 | Done row checkbox | Click checked box | Restores task to open list at its original id and order, keeping logged time; done count drops |
 | Done row | With fold open and idle, `Tab` from the fold focuses the first done row with a 2 px accent ring; `Up` / `Down` moves between done rows | Focus ring and row surface show the current done row; arrow keys clamp at both ends |
+| Done row | Hover row body, then click away from checkbox and delete | Hover paints `surface` fill and shows a pointing-hand cursor; click selects the done row and paints the 2 px focus ring; checkbox and delete keep their own click targets; verified live |
 | Done row | `Enter` / `Space` on a focused done row | Restores task to open list at its original id and order, keeps logged time, selects it and moves focus to its open row; verified live |
 | Done row | `Delete` on a focused done row | Deletes the done task and its logged history; focus stays on the next done row, or moves to the mode switch when the last done task is removed; verified live |
 | Done row delete `×` | Click | Deletes the done task and its logged history; saved |
@@ -189,7 +190,7 @@ Remaining known limits are unchanged and recorded in `README.md`: single-instanc
 
 ## Antislop Delivery Gate
 
-Mode: DURING, run before delivery against the shipped build and rechecked after the review fixes. Every item below is PASS. No FAIL items.
+Mode: DURING, run before delivery against the shipped build and rechecked after the review fixes and the R-39 row cursor and hover affordance fix. Every item below is PASS. No FAIL items.
 
 ### Block 1: Hard Gate (all answers must be no)
 
@@ -210,7 +211,7 @@ Mode: DURING, run before delivery against the shipped build and rechecked after 
 - R-36 PASS: no security, compliance, performance or customer claims appear in the app or README; binary size is the only measured metric and is reported as such.
 - R-37 PASS: `DESIGN.md` declares direction, brief, semantic tension and dials `ENERGY 2 / RHYTHM 2 / MOTION 1`; spec and plan were approved before implementation.
 - R-38 PASS: no fabricated testimonials, features, statistics, ghost links or team content; copy is limited to labels, hints and real timer state.
-- R-39 PASS: native desktop controls use egui widgets and AccessKit `widget_info` for roles, labels, enabled, checked and selected states; delete controls are labelled `Delete {title}`, theme toggle `Switch to {action} theme`, stepper buttons `Decrease countdown` and `Increase countdown`, done fold `Done ({n}), {state}`, text buttons and mode segments report their visible label, standard egui `TextEdit` fields expose their value and hint `Add a task…`; buttons, checkboxes, segments, rows and fields have hover, pressed, focused, selected or disabled states; motion is limited to functional state updates with no looping decorative animation; no web document, media or zoom concerns apply to a native window; checked by tests and live pass.
+- R-39 PASS: native desktop controls use egui widgets and AccessKit `widget_info` for roles, labels, enabled, checked and selected states; delete controls are labelled `Delete {title}`, theme toggle `Switch to {action} theme`, stepper buttons `Decrease countdown` and `Increase countdown`, done fold `Done ({n}), {state}`, text buttons and mode segments report their visible label, standard egui `TextEdit` fields expose their value and hint `Add a task…`; buttons, checkboxes, segments, clickable open and done rows, fold and delete controls show pointing-hand cursors when enabled; buttons, checkboxes, segments, rows and fields have hover, pressed, focused, selected or disabled states; motion is limited to functional state updates with no looping decorative animation; no web document, media or zoom concerns apply to a native window; checked by tests and live pass.
 - R-40 PASS: no media elements, no third-party scripts, no loaded assets with layout shift, no unmeasured performance claims.
 
 ### Block 2: Purpose-Gate (technique plus written reason, or not used)
