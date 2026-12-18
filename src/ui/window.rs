@@ -1,0 +1,311 @@
+use egui::emath::vec2;
+use egui::{
+    Color32, CornerRadius, CursorIcon, Painter, PointerButton, Pos2, Rect, ResizeDirection, Role,
+    Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, WidgetInfo,
+};
+
+use crate::motion;
+use crate::theme::{contrast, Palette};
+use crate::ui::widgets;
+
+pub const BUTTON_SIZE: f32 = 44.0;
+pub const BUTTONS_WIDTH: f32 = BUTTON_SIZE * 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+pub fn window_command(action: WindowAction, maximized: bool) -> ViewportCommand {
+    match action {
+        WindowAction::Minimize => ViewportCommand::Minimized(true),
+        WindowAction::Maximize => ViewportCommand::Maximized(!maximized),
+        WindowAction::Close => ViewportCommand::Close,
+    }
+}
+
+fn fill_states(action: WindowAction, p: &Palette) -> (Color32, Color32, Color32) {
+    match action {
+        WindowAction::Close => (p.bg, p.danger, widgets::mix(p.danger, p.ink, 0.18)),
+        WindowAction::Minimize | WindowAction::Maximize => {
+            (p.bg, p.surface, widgets::mix(p.surface, p.ink, 0.18))
+        }
+    }
+}
+
+pub(crate) fn effective_fill(
+    action: WindowAction,
+    hover_t: f32,
+    press_t: f32,
+    p: &Palette,
+) -> Color32 {
+    let (rest, hover, press) = fill_states(action, p);
+    motion::mix_state(rest, hover, press, hover_t, press_t)
+}
+
+pub(crate) fn glyph_color(
+    action: WindowAction,
+    hover_t: f32,
+    press_t: f32,
+    p: &Palette,
+) -> Color32 {
+    let fill = effective_fill(action, hover_t, press_t, p);
+    if action == WindowAction::Close && contrast(p.on_accent, fill) > contrast(p.ink, fill) {
+        p.on_accent
+    } else {
+        p.ink
+    }
+}
+
+fn label(action: WindowAction, maximized: bool) -> &'static str {
+    match action {
+        WindowAction::Minimize => "Minimize",
+        WindowAction::Maximize if maximized => "Restore",
+        WindowAction::Maximize => "Maximize",
+        WindowAction::Close => "Close window",
+    }
+}
+
+fn paint_glyph(
+    painter: &Painter,
+    action: WindowAction,
+    maximized: bool,
+    center: Pos2,
+    color: Color32,
+    fill: Color32,
+) {
+    let stroke = Stroke::new(1.5, color);
+    match action {
+        WindowAction::Minimize => {
+            painter.line_segment([center + vec2(-5.0, 0.0), center + vec2(5.0, 0.0)], stroke);
+        }
+        WindowAction::Maximize if !maximized => {
+            let rect = Rect::from_center_size(center, Vec2::splat(10.0));
+            painter.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Inside);
+        }
+        WindowAction::Maximize => {
+            let back = Rect::from_center_size(center + vec2(1.5, -1.5), Vec2::splat(8.0));
+            let front = Rect::from_center_size(center + vec2(-1.5, 1.5), Vec2::splat(8.0));
+            painter.rect_stroke(back, CornerRadius::ZERO, stroke, StrokeKind::Inside);
+            painter.rect_filled(front, CornerRadius::ZERO, fill);
+            painter.rect_stroke(front, CornerRadius::ZERO, stroke, StrokeKind::Inside);
+        }
+        WindowAction::Close => {
+            painter.line_segment([center + vec2(-5.0, -5.0), center + vec2(5.0, 5.0)], stroke);
+            painter.line_segment([center + vec2(5.0, -5.0), center + vec2(-5.0, 5.0)], stroke);
+        }
+    }
+}
+
+fn button(ui: &mut Ui, rect: Rect, index: u8, action: WindowAction, maximized: bool, p: &Palette) {
+    let id = ui.scope_id().with(("window_button", index));
+    let response = ui.interact(rect, id, Sense::CLICK);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let fill = effective_fill(action, hover_t, press_t, p);
+    let glyph = glyph_color(action, hover_t, press_t, p);
+    let shift = if pressed { 1.0 } else { 0.0 };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    paint_glyph(
+        painter,
+        action,
+        maximized,
+        rect.center() + vec2(0.0, shift),
+        glyph,
+        fill,
+    );
+    let text = label(action, maximized);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if response.clicked() {
+        ui.ctx()
+            .send_viewport_cmd(window_command(action, maximized));
+    }
+}
+
+/// Paints the three window controls flush to the right edge of `area`.
+/// `area` is the 44 px title row; buttons are pointer/AccessKit targets only.
+pub fn window_buttons(ui: &mut Ui, area: Rect, p: &Palette) {
+    let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+    let actions = [
+        WindowAction::Minimize,
+        WindowAction::Maximize,
+        WindowAction::Close,
+    ];
+    for (index, action) in actions.into_iter().enumerate() {
+        let x = area.right() - BUTTON_SIZE * (3.0 - index as f32);
+        let rect = Rect::from_min_size(Pos2::new(x, area.top()), Vec2::splat(BUTTON_SIZE));
+        button(ui, rect, index as u8, action, maximized, p);
+    }
+}
+
+/// Invisible hit strips on the window edges and corners. Registered last on the
+/// root layer so they win pointer hits without blocking clicks beyond their rects.
+pub fn resize_edges(ui: &mut Ui, _p: &Palette) {
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let rect = ctx.content_rect();
+    const EDGE: f32 = 5.0;
+    const CORNER: f32 = 10.0;
+    let zones: [(Rect, ResizeDirection, CursorIcon); 8] = [
+        (
+            Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), rect.top() + EDGE)),
+            ResizeDirection::North,
+            CursorIcon::ResizeVertical,
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.bottom() - EDGE),
+                rect.right_bottom(),
+            ),
+            ResizeDirection::South,
+            CursorIcon::ResizeVertical,
+        ),
+        (
+            Rect::from_min_max(
+                rect.left_top(),
+                Pos2::new(rect.left() + EDGE, rect.bottom()),
+            ),
+            ResizeDirection::West,
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(rect.right() - EDGE, rect.top()),
+                rect.right_bottom(),
+            ),
+            ResizeDirection::East,
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            Rect::from_min_max(
+                rect.left_top(),
+                Pos2::new(rect.left() + CORNER, rect.top() + CORNER),
+            ),
+            ResizeDirection::NorthWest,
+            CursorIcon::ResizeNwSe,
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(rect.right() - CORNER, rect.top()),
+                Pos2::new(rect.right(), rect.top() + CORNER),
+            ),
+            ResizeDirection::NorthEast,
+            CursorIcon::ResizeNeSw,
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.bottom() - CORNER),
+                Pos2::new(rect.left() + CORNER, rect.bottom()),
+            ),
+            ResizeDirection::SouthWest,
+            CursorIcon::ResizeNeSw,
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(rect.right() - CORNER, rect.bottom() - CORNER),
+                rect.right_bottom(),
+            ),
+            ResizeDirection::SouthEast,
+            CursorIcon::ResizeNwSe,
+        ),
+    ];
+    for (index, (zone, direction, cursor)) in zones.into_iter().enumerate() {
+        let response = ui.interact(
+            zone,
+            ui.scope_id().with(("resize_edge", index)),
+            Sense::DRAG,
+        );
+        let response = response.on_hover_cursor(cursor);
+        if response.drag_started_by(PointerButton::Primary) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Theme;
+    use crate::theme::palette;
+
+    const SAMPLES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    #[test]
+    fn window_command_maps_actions_and_maximized_state() {
+        assert_eq!(
+            window_command(WindowAction::Minimize, false),
+            ViewportCommand::Minimized(true)
+        );
+        assert_eq!(
+            window_command(WindowAction::Minimize, true),
+            ViewportCommand::Minimized(true)
+        );
+        assert_eq!(
+            window_command(WindowAction::Maximize, false),
+            ViewportCommand::Maximized(true)
+        );
+        assert_eq!(
+            window_command(WindowAction::Maximize, true),
+            ViewportCommand::Maximized(false)
+        );
+        assert_eq!(
+            window_command(WindowAction::Close, false),
+            ViewportCommand::Close
+        );
+        assert_eq!(
+            window_command(WindowAction::Close, true),
+            ViewportCommand::Close
+        );
+    }
+
+    #[test]
+    fn window_glyphs_keep_contrast_across_interpolated_states() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let p = palette(theme);
+            for hover_t in SAMPLES {
+                for press_t in SAMPLES {
+                    for action in [
+                        WindowAction::Minimize,
+                        WindowAction::Maximize,
+                        WindowAction::Close,
+                    ] {
+                        let bg = effective_fill(action, hover_t, press_t, &p);
+                        let glyph = glyph_color(action, hover_t, press_t, &p);
+                        let ratio = contrast(glyph, bg);
+                        assert!(
+                            ratio >= 3.0,
+                            "{theme:?} {action:?} {hover_t}/{press_t}: {ratio:.2}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_glyph_endpoints_meet_text_contrast() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let p = palette(theme);
+            for (label, fg, bg) in [
+                ("minimize rest", p.ink, p.bg),
+                ("maximize rest", p.ink, p.bg),
+                ("minimize hover", p.ink, p.surface),
+                ("maximize hover", p.ink, p.surface),
+                ("close rest", p.ink, p.bg),
+                ("close hover", p.on_accent, p.danger),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2}");
+            }
+            assert_eq!(glyph_color(WindowAction::Close, 0.0, 0.0, &p), p.ink);
+            assert_eq!(glyph_color(WindowAction::Close, 1.0, 0.0, &p), p.on_accent);
+        }
+    }
+}

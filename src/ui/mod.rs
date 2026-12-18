@@ -4,6 +4,7 @@ pub mod ledger;
 pub mod settings;
 pub mod top_strip;
 pub mod widgets;
+pub mod window;
 
 use egui::{Align, Context, Frame, Margin, ScrollArea, Sense, Ui, Vec2};
 
@@ -46,6 +47,8 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
                 narrow(ui, app, now, &p);
             }
         });
+
+    window::resize_edges(ui, &p);
 }
 
 fn sync_style(ctx: &Context, app: &mut App) {

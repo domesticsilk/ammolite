@@ -8,6 +8,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ammolite")
             .with_inner_size([430.0, 760.0])
+            .with_decorations(false)
             .with_min_inner_size([360.0, 520.0])
             .with_resizable(true),
         ..Default::default()
