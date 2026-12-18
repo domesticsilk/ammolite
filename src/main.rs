@@ -1,3 +1,5 @@
+use ammolite::app::{unix_now, App};
+use ammolite::model::Store;
 use ammolite::theme;
 
 fn main() -> eframe::Result<()> {
@@ -15,17 +17,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             theme::install_fonts(&cc.egui_ctx);
-            Ok(Box::new(EmptyApp))
+            Ok(Box::new(App::new(Store::new(), unix_now())))
         }),
     )
-}
-
-struct EmptyApp;
-
-impl eframe::App for EmptyApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.label("Ammolite");
-        });
-    }
 }

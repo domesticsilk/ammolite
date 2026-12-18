@@ -1,5 +1,13 @@
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme};
+use crate::theme;
 use crate::timer::{self, Mode, Notice, Status, Timer};
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Focus {
@@ -34,6 +42,7 @@ pub struct App {
     pub save_error: Option<String>,
     pub notice: Option<Notice>,
     pub edit_focus_pending: bool,
+    last_theme: Option<Theme>,
     last_title: String,
 }
 
@@ -55,6 +64,7 @@ impl App {
             save_error: None,
             notice: None,
             edit_focus_pending: false,
+            last_theme: None,
             last_title: String::new(),
         };
         let notices = timer::advance(&mut app.state, now);
@@ -281,6 +291,24 @@ impl App {
                 self.selected = self.first_open();
             }
         }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = unix_now();
+        self.tick(now);
+        let theme = self.state.settings.theme;
+        if self.last_theme != Some(theme) {
+            theme::apply(ctx, theme);
+            self.last_theme = Some(theme);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            ui.label("Ammolite");
+        });
     }
 }
 
