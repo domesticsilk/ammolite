@@ -15,7 +15,7 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
 - Settings view: a `Settings` button in the title strip replaces the main content while the title strip and banners stay visible. It has three sections:
   - Appearance: Light or Dark, applied immediately and saved.
   - Motion: Full or Reduced. Reduced makes every transition instant, including built-in egui animations.
-  - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 2 seconds.
+  - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds.
   - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`) keep the view keyboard operable. The timer keeps running and saving while Settings is open.
 - Borderless window chrome: the app uses a custom title strip instead of OS decorations. The strip is 88 px tall below 600 px window width (wordmark and window buttons on row 1, `Focus today` and `Settings` on row 2) and 44 px tall at 600 px and wider. Dragging anywhere on the strip outside the buttons moves the window; double-clicking toggles maximize and restore. Minimize, Maximize/Restore, and Close are 44 x 44 painted buttons (pointer and AccessKit, outside the Tab ring), and invisible 5 px edge and 10 px corner zones resize the window with matching cursors.
 - Focus time is credited to the selected task and to today's total. A running timer keeps counting from its real start time if the app is closed and reopened; completion that happened while closed is caught up on the next launch. While a timer is active the window title shows the remaining or elapsed time.

@@ -1,7 +1,7 @@
 # Verification: Ammolite UI refresh (Task 8)
 
 Date: 2026-12-18
-Branch: `feat/ui-refresh` in worktree `/home/cecropia/projects/ammolite-ui-refresh`, branched from `master` at `3eb175a`; implementation commits `fdac417` through `db5c699`, plus this documentation commit.
+Branch: `feat/ui-refresh` in worktree `/home/cecropia/projects/ammolite-ui-refresh`, branched from `master` at `3eb175a`; implementation commits `fdac417` through `db5c699`, plus the documentation commits.
 Toolchain: rustc 1.100.1, cargo 1.100.1
 Live checks: release binary (`target/release/ammolite`, 13,780,264 bytes at verification time), Linux, Xvfb `1400x900x24` with no window manager (outer geometry equals inner size), XTest pointer and keyboard input, isolated `AMMOLITE_DATA_DIR` directories per scenario, window title read from `_NET_WM_NAME`, screenshots captured with ffmpeg x11grab and cropped to the window geometry with the pointer hidden. Clipboard checked with an Xlib `CLIPBOARD` selection request (no `xclip`/`xsel` on the host). Window decoration hints checked with `xprop` against `DISPLAY=:99`.
 
@@ -123,7 +123,7 @@ Each row was exercised against the release binary with real pointer or key event
 | Theme track | Click `Dark` or `Light`; or focus and `Left` / `Right` / `Enter` / `Space` | Applies immediately, saves `settings.theme`, restyles window; live click `Dark` persisted `dark`; keyboard Left/Right and Space verified in live settings run and test `settings_keys_select_toggle_copy_and_persist`. Theme change is instant (no color crossfade). |
 | Motion track | Click `Reduced` or `Full`; or focus and `Left` / `Right` / `Enter` / `Space` | Persists `reduced_motion` (live `true`, back to `false` via Space), sets egui animation time to 0.0 and all custom durations to 0 (tests `reduced_motion_zeroes_egui_animation_time_and_full_restores_default`, `authoritative_durations_and_reduced_motion`); screenshot 14 shows Dark and Reduced selected. |
 | Save location box | Read | Shows the active data folder in Spline Sans Mono 12.5 Medium with wrap-anywhere inside a `surface` box with 1 px `line` border; screenshots 13 to 15 show `/tmp/opencode/verify/live-settings` and `/tmp/opencode/verify/live-settings`/`live-copy`; updates when `AMMOLITE_DATA_DIR` changes. |
-| `Copy path` button | Click, or focused `Enter` / `Return` / `Space` | Copies the exact data folder to `CLIPBOARD`: live Xlib selection read returned `/tmp/opencode/verify/live-copy` matching the data dir (`True`). Button label changes to `Copied` and stays focused (screenshot 21), then reverts to `Copy path` after about 2 seconds (live wait of 2.1 s, `d-copy-cleared.png`). |
+| `Copy path` button | Click, or focused `Enter` / `Return` / `Space` | Copies the exact data folder to `CLIPBOARD`: live Xlib selection read returned `/tmp/opencode/verify/live-copy` matching the data dir (`True`). Button label changes to `Copied` and stays focused (screenshot 21), then reverts to `Copy path` after about 1.5 seconds (whole-second stamps give 1 to 2 seconds; live wait of 2.1 s, `d-copy-cleared.png`). |
 | Footer hint | Read | `Esc returns to the timer.` in muted 12 Medium. |
 | Settings focus cycle | `Tab` / `Shift+Tab`; Tab from empty background | `Back` -> Theme -> Motion -> `Copy path` -> wraps to `Back`; Shift+Tab reverses; click on empty Settings background clears focus and Tab enters at `Back` (live and test). Every focused control paints the 2 px accent ring. |
 | Global shortcuts in Settings | Press `t`, `a`, `1`; `s`, arrows, `Enter` start | Inactive while Settings is open: live `t/a/1` left theme, mode, and tasks unchanged; test `settings_ignores_global_shortcuts_and_timer_keeps_running` covers shortcut suppression and timer ticking. |
@@ -240,6 +240,14 @@ Thresholds: 4.5:1 for normal text, 3:1 for large text and non-text UI indicators
 | Hairline on surface (non-text decorative) | 1.43 | 1.27 | Exempt, decorative separators only |
 
 Earlier core iterations failed primary hover/pressed and disabled segments; they were fixed by mixing hover and pressed fills toward ink and using `ink_muted` for disabled labels and checked boxes. The refresh keeps those values and adds no new text pair outside the table.
+
+## Fresh-context whole-branch review
+
+A fresh-context reviewer read `git diff 3eb175a..1db03d5` against the approved spec, plan, `DESIGN.md`, and this verification record. Outcome: 0 Critical, 0 Important, 1 Minor. Tool checks rerun by the reviewer matched this record: `cargo fmt --check` clean, `cargo test` 85 passed, `cargo clippy --all-targets -- -D warnings` clean, `cargo check --target x86_64-pc-windows-gnu` clean.
+
+- Minor, fixed in this documentation update: README and DESIGN described `Copied` feedback as about 2 seconds, while the spec says about 1.5 seconds and the whole-second `copied_until = now + 2` implementation holds for 1 to 2 seconds. Both docs and the click-through row now describe about 1.5 seconds (1 to 2 seconds range).
+- Verified by the reviewer: motion constants and reduced behavior, state version 1 and `reduced_motion` migration, no timer or dependency changes, Settings focus cycle and Escape return, timer running and global shortcuts inert in Settings, Settings width rules, mode collapse and AccessKit removal, title strip 600 px threshold and drag exclusions, window commands and glyph contrast grid (worst case about 4.03 light and 3.93 dark, above 3:1), resize edges and maximized early return, composer target geometry and disabled/enabled states, hidden scrollbar gutters, no em dashes, contrast and 44 px targets, fonts/licenses, doc test names, screenshot files, and release binary size.
+- Not rerun by the reviewer: live GUI/X11 interaction, real window-manager drag/resize/maximize, and a screen-reader pass; those remain covered by the live notes above, unit tests, screenshots, and the Xvfb limitations.
 
 ## Antislop Delivery Gate
 

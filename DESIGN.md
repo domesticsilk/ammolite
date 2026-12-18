@@ -176,7 +176,7 @@ Settings replaces the central content while the title strip and banners remain. 
 - Sections, separated by hairline rules:
   1. **Appearance**: label `Theme`, description `Warm paper for daylight, dim room for night.`, and a two-segment recessed track `Light` / `Dark`. Selecting applies immediately and saves.
   2. **Motion**: label `Motion`, description `Short transitions that explain state changes. Reduced switches instantly.`, and a two-segment track `Full` / `Reduced`. Selecting persists, applies immediately, and sets egui animation time to zero under Reduced.
-  3. **Data**: label `Save location`, description `Tasks, timer and settings are saved in state.json in this folder.`, a `surface` box with 1 px `line` border holding the directory path in 12.5 px monospace with wrap-anywhere text, and a `Copy path` secondary button. Clicking or activating copies the directory path and shows `Copied` for about 2 seconds, then returns to `Copy path`.
+  3. **Data**: label `Save location`, description `Tasks, timer and settings are saved in state.json in this folder.`, a `surface` box with 1 px `line` border holding the directory path in 12.5 px monospace with wrap-anywhere text, and a `Copy path` secondary button. Clicking or activating copies the directory path and shows `Copied` for about 1.5 seconds, then returns to `Copy path`.
 - Footer hint: `Esc returns to the timer.` in 12 px muted text.
 - The timer keeps running and saving while Settings is open; notices still appear on the main view after returning. The top strip stays visible and usable (drag and window buttons work, Settings focuses `Back` if clicked while Settings is already open).
 
