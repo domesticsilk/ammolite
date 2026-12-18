@@ -51,6 +51,7 @@ pub struct App {
     pub edit_focus_pending: bool,
     pub reveal_pending: bool,
     pub(crate) last_theme: Option<Theme>,
+    pub(crate) last_reduced_motion: Option<bool>,
     last_title: String,
 }
 
@@ -75,6 +76,7 @@ impl App {
             edit_focus_pending: false,
             reveal_pending: false,
             last_theme: None,
+            last_reduced_motion: None,
             last_title: String::new(),
         };
         let notices = timer::advance(&mut app.state, now);

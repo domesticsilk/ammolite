@@ -32,6 +32,7 @@ pub struct Settings {
     pub theme: Theme,
     pub mode: Mode,
     pub countdown_secs: u64,
+    pub reduced_motion: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +41,7 @@ impl Default for Settings {
             theme: Theme::Light,
             mode: Mode::Pomodoro,
             countdown_secs: crate::timer::COUNTDOWN_DEFAULT,
+            reduced_motion: false,
         }
     }
 }
@@ -231,6 +233,7 @@ mod tests {
         assert_eq!(s.settings.theme, Theme::Light);
         assert_eq!(s.settings.mode, Mode::Pomodoro);
         assert_eq!(s.settings.countdown_secs, 1500);
+        assert!(!s.settings.reduced_motion);
         assert_eq!(s.timer.mode, Mode::Pomodoro);
         assert_eq!(s.timer.status, crate::timer::Status::Idle);
         assert_eq!(s.timer.target_secs, 1500);
@@ -297,6 +300,51 @@ mod tests {
         store.save(&state).unwrap();
         match store.load() {
             LoadOutcome::Loaded(loaded) => assert_eq!(loaded, state),
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn old_state_without_reduced_motion_loads_and_migrates_on_save() {
+        let dir = temp_dir("old-settings");
+        let store = Store::from_dir(dir.clone());
+        let mut state = StateFile::default();
+        state.settings.theme = Theme::Dark;
+        state.settings.mode = Mode::Flowtime;
+        state.next_id = 2;
+        state.tasks.push(Task {
+            id: 1,
+            title: "Keep me".to_owned(),
+            done: false,
+            created_at: 1_700_000_000,
+            logged_secs: 90,
+            pomodoros: 1,
+        });
+        let mut value = serde_json::to_value(&state).unwrap();
+        value["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reduced_motion");
+        std::fs::write(&store.path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let mut loaded = match store.load() {
+            LoadOutcome::Loaded(loaded) => loaded,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.version, STATE_VERSION);
+        assert_eq!(loaded.tasks, state.tasks);
+        assert_eq!(loaded.settings.theme, Theme::Dark);
+        assert_eq!(loaded.settings.mode, Mode::Flowtime);
+        assert!(!loaded.settings.reduced_motion);
+
+        loaded.settings.reduced_motion = true;
+        store.save(&loaded).unwrap();
+        match store.load() {
+            LoadOutcome::Loaded(again) => {
+                assert!(again.settings.reduced_motion);
+                assert_eq!(again.tasks, state.tasks);
+            }
             other => panic!("expected Loaded, got {other:?}"),
         }
         cleanup(&dir);

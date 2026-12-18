@@ -7,10 +7,13 @@ use egui::{
 
 use crate::model::Theme;
 
-const REGULAR: &[u8] = include_bytes!("../assets/fonts/Archivo-Regular.ttf");
-const MEDIUM: &[u8] = include_bytes!("../assets/fonts/Archivo-Medium.ttf");
-const SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Archivo-SemiBold.ttf");
-const BOLD: &[u8] = include_bytes!("../assets/fonts/Archivo-Bold.ttf");
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf");
+const MEDIUM: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf");
+const SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf");
+const BOLD: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf");
+const MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Medium.ttf");
+const MONO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-SemiBold.ttf");
+const MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Bold.ttf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -77,45 +80,77 @@ pub fn font(weight: Weight, size: f32) -> FontId {
     FontId::new(size, family)
 }
 
+pub fn mono(weight: Weight, size: f32) -> FontId {
+    let family = match weight {
+        Weight::Semibold => FontFamily::Name("mono-semibold".into()),
+        Weight::Bold => FontFamily::Name("mono-bold".into()),
+        Weight::Regular | Weight::Medium => FontFamily::Name("mono-medium".into()),
+    };
+    FontId::new(size, family)
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [
-        ("archivo-regular", REGULAR),
-        ("archivo-medium", MEDIUM),
-        ("archivo-semibold", SEMIBOLD),
-        ("archivo-bold", BOLD),
+        ("instrument-regular", REGULAR),
+        ("instrument-medium", MEDIUM),
+        ("instrument-semibold", SEMIBOLD),
+        ("instrument-bold", BOLD),
+        ("spline-mono-medium", MONO_MEDIUM),
+        ("spline-mono-semibold", MONO_SEMIBOLD),
+        ("spline-mono-bold", MONO_BOLD),
     ] {
         fonts
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
-    let fallback = fonts
+    let sans_fallback = fonts
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let family = |front: &str| {
+    let mono_fallback = fonts
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+    let family = |front: &str, fallback: &[String]| {
         let mut list = vec![front.to_owned()];
         list.extend(fallback.iter().cloned());
         list
     };
-    fonts
-        .families
-        .insert(FontFamily::Proportional, family("archivo-regular"));
-    fonts
-        .families
-        .insert(FontFamily::Name("medium".into()), family("archivo-medium"));
     fonts.families.insert(
-        FontFamily::Name("semibold".into()),
-        family("archivo-semibold"),
+        FontFamily::Proportional,
+        family("instrument-regular", &sans_fallback),
     );
-    fonts
-        .families
-        .insert(FontFamily::Name("bold".into()), family("archivo-bold"));
+    for (family_name, font_name) in [
+        ("medium", "instrument-medium"),
+        ("semibold", "instrument-semibold"),
+        ("bold", "instrument-bold"),
+    ] {
+        fonts.families.insert(
+            FontFamily::Name(family_name.into()),
+            family(font_name, &sans_fallback),
+        );
+    }
+    fonts.families.insert(
+        FontFamily::Monospace,
+        family("spline-mono-medium", &mono_fallback),
+    );
+    for (family_name, font_name) in [
+        ("mono-medium", "spline-mono-medium"),
+        ("mono-semibold", "spline-mono-semibold"),
+        ("mono-bold", "spline-mono-bold"),
+    ] {
+        fonts.families.insert(
+            FontFamily::Name(family_name.into()),
+            family(font_name, &mono_fallback),
+        );
+    }
     ctx.set_fonts(fonts);
 }
 
-pub fn apply(ctx: &egui::Context, theme: Theme) {
+pub fn apply(ctx: &egui::Context, theme: Theme, reduced_motion: bool) {
     let p = palette(theme);
     ctx.set_theme(match theme {
         Theme::Light => egui::ThemePreference::Light,
@@ -174,7 +209,13 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
     }
 
     ctx.set_visuals(visuals);
+    let default_animation = egui::Style::default().animation_time;
     ctx.all_styles_mut(|style| {
+        style.animation_time = if reduced_motion {
+            0.0
+        } else {
+            default_animation
+        };
         style
             .text_styles
             .insert(TextStyle::Body, font(Weight::Regular, 15.0));
@@ -189,7 +230,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
             .insert(TextStyle::Heading, font(Weight::Semibold, 20.0));
         style
             .text_styles
-            .insert(TextStyle::Monospace, font(Weight::Regular, 14.0));
+            .insert(TextStyle::Monospace, mono(Weight::Medium, 14.0));
         style.spacing.button_padding = egui::vec2(14.0, 10.0);
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.scroll = egui::style::ScrollStyle::solid();
@@ -222,6 +263,39 @@ mod tests {
     fn assert_aa(theme: Theme, fg: Color32, bg: Color32, label: &str) {
         let ratio = contrast(fg, bg);
         assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2} < 4.5");
+    }
+
+    #[test]
+    fn font_helpers_map_to_named_families() {
+        assert_eq!(font(Weight::Regular, 15.0).family, FontFamily::Proportional);
+        assert_eq!(
+            font(Weight::Semibold, 17.0).family,
+            FontFamily::Name("semibold".into())
+        );
+        assert_eq!(
+            mono(Weight::Medium, 12.5).family,
+            FontFamily::Name("mono-medium".into())
+        );
+        assert_eq!(
+            mono(Weight::Semibold, 14.0).family,
+            FontFamily::Name("mono-semibold".into())
+        );
+        assert_eq!(
+            mono(Weight::Bold, 72.0).family,
+            FontFamily::Name("mono-bold".into())
+        );
+    }
+
+    #[test]
+    fn reduced_motion_zeroes_egui_animation_time_and_full_restores_default() {
+        let ctx = egui::Context::default();
+        apply(&ctx, Theme::Light, true);
+        assert_eq!(ctx.style_of(egui::Theme::Light).animation_time, 0.0);
+        apply(&ctx, Theme::Dark, false);
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark).animation_time,
+            egui::Style::default().animation_time
+        );
     }
 
     #[test]

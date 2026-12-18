@@ -8,6 +8,7 @@ use egui::{Align, Context, Frame, Margin, ScrollArea, Sense, Ui, Vec2};
 
 use crate::app::App;
 use crate::model::today_key;
+use crate::motion;
 use crate::theme::{self, Palette};
 use crate::ui::top_strip::top_strip;
 
@@ -15,7 +16,7 @@ const BREAKPOINT: f32 = 780.0;
 
 pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let ctx = ui.ctx().clone();
-    sync_theme(&ctx, app);
+    sync_style(&ctx, app);
     let p = theme::palette(app.state.settings.theme);
     let window_width = ui.available_width();
 
@@ -40,11 +41,14 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
         });
 }
 
-fn sync_theme(ctx: &Context, app: &mut App) {
+fn sync_style(ctx: &Context, app: &mut App) {
     let theme = app.state.settings.theme;
-    if app.last_theme != Some(theme) {
-        theme::apply(ctx, theme);
+    let reduced = app.state.settings.reduced_motion;
+    motion::set_reduced(ctx, reduced);
+    if app.last_theme != Some(theme) || app.last_reduced_motion != Some(reduced) {
+        theme::apply(ctx, theme, reduced);
         app.last_theme = Some(theme);
+        app.last_reduced_motion = Some(reduced);
     }
 }
 
