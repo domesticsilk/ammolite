@@ -23,7 +23,12 @@ pub enum Kind {
     Secondary,
 }
 
-fn state_times(ctx: &egui::Context, id: egui::Id, hovered: bool, pressed: bool) -> (f32, f32) {
+pub(crate) fn state_times(
+    ctx: &egui::Context,
+    id: egui::Id,
+    hovered: bool,
+    pressed: bool,
+) -> (f32, f32) {
     let reduced = motion::reduced(ctx);
     (
         motion::ease(ctx, id.with("hover"), hovered, motion::FAST, reduced),
@@ -31,12 +36,12 @@ fn state_times(ctx: &egui::Context, id: egui::Id, hovered: bool, pressed: bool) 
     )
 }
 
-fn overlay(color: Color32, t: f32) -> Color32 {
+pub(crate) fn overlay(color: Color32, t: f32) -> Color32 {
     let a = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
 }
 
-fn primary_colors(hover_t: f32, press_t: f32, p: &Palette) -> (Color32, Color32) {
+pub(crate) fn primary_colors(hover_t: f32, press_t: f32, p: &Palette) -> (Color32, Color32) {
     let fill = motion::mix_state(
         p.accent,
         mix(p.accent, p.ink, 0.10),

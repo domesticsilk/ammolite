@@ -7,12 +7,16 @@ use egui::{
 
 use crate::app::{App, Focus};
 use crate::model::Task;
-use crate::theme::{font, Palette, Weight};
+use crate::motion;
+use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::fmt_total;
 use crate::ui::widgets;
 
 const TOOLTIP: &str = "Stop the timer to change tasks";
 const ROW_HEIGHT: f32 = 48.0;
+const COMPOSER_HEIGHT: f32 = 48.0;
+const PLUS_WIDTH: f32 = 44.0;
+const ADD_WIDTH: f32 = 64.0;
 
 pub fn ledger(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let width = ui.available_width().max(0.0);
@@ -59,10 +63,30 @@ pub fn ledger(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
 
     if done_count > 0 {
         done_fold(ui, app, done_count, width, p);
+        let done: Vec<Task> = app.state.tasks.iter().filter(|t| t.done).cloned().collect();
+        let reduced = motion::reduced(ui.ctx());
+        for task in &done {
+            let _ = motion::expand(
+                ui.ctx(),
+                Id::unique(("ammolite_done_row_fade", task.id)),
+                app.done_open,
+                motion::FADE,
+                reduced,
+            );
+        }
         if app.done_open {
-            let done: Vec<Task> = app.state.tasks.iter().filter(|t| t.done).cloned().collect();
             for task in &done {
-                done_row(ui, app, task, now, width, p);
+                let fade = motion::expand(
+                    ui.ctx(),
+                    Id::unique(("ammolite_done_row_fade", task.id)),
+                    true,
+                    motion::FADE,
+                    reduced,
+                );
+                ui.scope(|ui| {
+                    ui.multiply_opacity(fade);
+                    done_row(ui, app, task, now, width, p);
+                });
             }
         }
     }
@@ -97,50 +121,173 @@ fn empty_state(ui: &mut Ui, p: &Palette) {
     ui.add_space(8.0);
 }
 
+pub(crate) fn can_add(text: &str) -> bool {
+    !text.trim().is_empty()
+}
+
 fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let id = crate::app::quick_add_id();
+    let ctx = ui.ctx().clone();
+    let reduced = motion::reduced(&ctx);
+    let (track_rect, track_resp) =
+        ui.allocate_exact_size(Vec2::new(width, COMPOSER_HEIGHT), Sense::hover());
+    let hovered = ui.rect_contains_pointer(track_rect);
+    let border_t = motion::ease(
+        &ctx,
+        track_resp.id.with("hover"),
+        hovered,
+        motion::FAST,
+        reduced,
+    );
+    let radius = CornerRadius::same(6);
+    let painter = ui.painter();
+    painter.rect_filled(track_rect, radius, p.surface);
+    painter.rect_stroke(
+        track_rect,
+        radius,
+        Stroke::new(1.0, widgets::mix(p.line, p.ink_muted, border_t)),
+        StrokeKind::Inside,
+    );
+
+    let plus_rect = Rect::from_min_size(track_rect.min, Vec2::new(PLUS_WIDTH, COMPOSER_HEIGHT));
+    let add_rect = Rect::from_min_size(
+        Pos2::new(track_rect.right() - 2.0 - ADD_WIDTH, track_rect.top() + 2.0),
+        Vec2::new(ADD_WIDTH, 44.0),
+    );
+    let field_rect = Rect::from_min_max(
+        Pos2::new(plus_rect.right() + 4.0, track_rect.top() + 2.0),
+        Pos2::new(add_rect.left() - 6.0, track_rect.bottom() - 2.0),
+    );
+
+    let plus_resp = ui.interact(
+        plus_rect,
+        ui.scope_id().with("composer_plus"),
+        Sense::click(),
+    );
+    let plus_t = motion::ease(
+        &ctx,
+        plus_resp.id.with("hover"),
+        plus_resp.hovered(),
+        motion::FAST,
+        reduced,
+    );
+    let plus_clicked = plus_resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked();
+
     let had_focus = ui.memory(|m| m.has_focus(id));
-    let output = TextEdit::singleline(&mut app.add_text)
-        .id(id)
-        .hint_text(
-            RichText::new("Add a task…")
-                .font(font(Weight::Medium, 15.0))
-                .color(p.ink_muted),
-        )
-        .font(font(Weight::Medium, 15.0))
-        .text_color(p.ink)
-        .frame(
-            Frame::NONE
-                .fill(p.surface)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(2),
-        )
-        .margin(Margin::symmetric(12, 11))
-        .desired_width(width)
-        .min_size(Vec2::new(width, 44.0))
-        .show(ui);
+    let enabled = can_add(&app.add_text);
+    let output = {
+        let mut field_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(field_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        TextEdit::singleline(&mut app.add_text)
+            .id(id)
+            .hint_text(
+                RichText::new("Add a task…")
+                    .font(font(Weight::Medium, 15.0))
+                    .color(p.ink_muted),
+            )
+            .font(font(Weight::Medium, 15.0))
+            .text_color(p.ink)
+            .frame(Frame::NONE)
+            .margin(Margin::symmetric(6, 11))
+            .desired_width(field_rect.width())
+            .min_size(Vec2::new(field_rect.width(), 44.0))
+            .show(&mut field_ui)
+    };
     let response = output.response.response;
+
+    let add_resp = ui.interact(add_rect, ui.scope_id().with("composer_add"), Sense::click());
+    let add_hovered = enabled && add_resp.hovered();
+    let add_pressed = enabled && add_resp.is_pointer_button_down_on();
+    let (add_hover_t, add_press_t) =
+        widgets::state_times(&ctx, add_resp.id, add_hovered, add_pressed);
+    let add_clicked = enabled && add_resp.clicked();
+    add_resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Add task"));
+    let _ = if enabled {
+        add_resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        add_resp
+    };
+
+    let plus_center = plus_rect.center();
+    let arm = 6.0;
+    let plus_color = widgets::mix(p.ink_muted, p.ink, plus_t);
+    let plus_stroke = Stroke::new(1.5, plus_color);
+    ui.painter().line_segment(
+        [
+            Pos2::new(plus_center.x - arm, plus_center.y),
+            Pos2::new(plus_center.x + arm, plus_center.y),
+        ],
+        plus_stroke,
+    );
+    ui.painter().line_segment(
+        [
+            Pos2::new(plus_center.x, plus_center.y - arm),
+            Pos2::new(plus_center.x, plus_center.y + arm),
+        ],
+        plus_stroke,
+    );
+
+    let add_radius = CornerRadius::same(4);
+    let (add_fill, add_text) = if enabled {
+        widgets::primary_colors(add_hover_t, add_press_t, p)
+    } else {
+        (p.surface, p.ink_muted)
+    };
+    ui.painter().rect_filled(add_rect, add_radius, add_fill);
+    if !enabled {
+        ui.painter().rect_stroke(
+            add_rect,
+            add_radius,
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+    }
+    let add_shift = if enabled && add_pressed { 1.0 } else { 0.0 };
+    ui.painter().text(
+        add_rect.center() + Vec2::new(0.0, add_shift),
+        Align2::CENTER_CENTER,
+        "Add",
+        font(Weight::Semibold, 14.0),
+        add_text,
+    );
+
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
-
     if response.clicked() {
         app.commit_edit(now);
         app.focus = Focus::Add;
-    } else if response.has_focus() {
-        app.focus = Focus::Add;
+    } else if response.has_focus() && app.editing.is_some() {
+        app.commit_edit(now);
     }
-    if escape && (app.focus == Focus::Add || had_focus || response.has_focus()) {
-        app.add_text.clear();
-        response.surrender_focus();
-        app.focus = Focus::None;
-    } else if (had_focus || response.has_focus()) && enter {
+    if plus_clicked {
+        app.commit_edit(now);
+        app.focus = Focus::Add;
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    if (had_focus || response.has_focus()) && app.editing.is_none() {
+        if escape {
+            app.add_text.clear();
+            response.surrender_focus();
+            app.focus = Focus::None;
+        } else if enter || add_clicked {
+            app.add_task(now);
+            ui.memory_mut(|m| m.request_focus(id));
+            app.focus = Focus::Add;
+        }
+    } else if add_clicked {
+        app.commit_edit(now);
         app.add_task(now);
         ui.memory_mut(|m| m.request_focus(id));
         app.focus = Focus::Add;
     }
     if app.focus == Focus::Add || response.has_focus() {
-        widgets::focus_ring(ui.painter(), response.rect, 2, p);
-        app.reveal_focus(ui, response.rect);
+        widgets::focus_ring(ui.painter(), track_rect, 6, p);
+        app.reveal_focus(ui, track_rect);
     }
 }
 
@@ -157,18 +304,28 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         row_resp
     };
     let row_hovered = ui.rect_contains_pointer(row_rect);
+    let reduced = motion::reduced(ui.ctx());
+    let hover_t = motion::ease(
+        ui.ctx(),
+        row_resp.id.with("hover"),
+        row_hovered && !active && !editing_this,
+        motion::FAST,
+        reduced,
+    );
     let painter = ui.painter();
 
-    if selected || (row_hovered && !active && !editing_this) {
+    if selected || hover_t > 0.0 {
         let radius = CornerRadius::same(2);
-        painter.rect_filled(row_rect, radius, p.surface);
         if selected {
+            painter.rect_filled(row_rect, radius, p.surface);
             painter.rect_stroke(
                 row_rect.shrink(0.5),
                 radius,
                 Stroke::new(1.0, p.line),
                 StrokeKind::Inside,
             );
+        } else {
+            painter.rect_filled(row_rect, radius, widgets::overlay(p.surface, hover_t));
         }
     }
     if selected && app.focus == Focus::Row && !editing_this {
@@ -196,7 +353,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let time_galley = if task.logged_secs > 0 {
         Some(painter.layout_no_wrap(
             fmt_total(task.logged_secs),
-            font(Weight::Medium, 12.5),
+            mono(Weight::Medium, 12.5),
             p.ink_muted,
         ))
     } else {
@@ -305,8 +462,14 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             ui.scope_id().with(("row_delete", task.id)),
             Sense::click(),
         );
-        let hovered = resp.hovered();
-        let color = if hovered { p.danger } else { p.ink_muted };
+        let hover_t = motion::ease(
+            ui.ctx(),
+            resp.id.with("hover"),
+            resp.hovered(),
+            motion::FAST,
+            reduced,
+        );
+        let color = widgets::mix(p.ink_muted, p.danger, hover_t);
         let center = del_rect.center();
         let arm = 5.0;
         let stroke = Stroke::new(1.5, color);
@@ -324,11 +487,11 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             ],
             stroke,
         );
-        if hovered {
+        if hover_t > 0.0 {
             ui.painter().rect_stroke(
                 del_rect.shrink(4.0),
                 CornerRadius::same(2),
-                Stroke::new(1.0, p.danger),
+                Stroke::new(1.0, widgets::overlay(p.danger, hover_t)),
                 StrokeKind::Inside,
             );
         }
@@ -392,10 +555,17 @@ fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
 fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Palette) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
     let hovered = resp.hovered();
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(2), p.surface);
+    let pressed = resp.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), resp.id, hovered, pressed);
+    let fill_t = hover_t.max(press_t);
+    if fill_t > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(2),
+            widgets::overlay(p.surface, fill_t),
+        );
     }
+    let label_color = motion::mix_state(p.ink_muted, p.ink, p.ink, hover_t, press_t);
     let center = Pos2::new(rect.left() + 18.0, rect.center().y);
     let points = if app.done_open {
         vec![
@@ -411,13 +581,13 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
         ]
     };
     ui.painter()
-        .add(Shape::convex_polygon(points, p.ink_muted, Stroke::NONE));
+        .add(Shape::convex_polygon(points, label_color, Stroke::NONE));
     ui.painter().text(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
         format!("Done ({done_count})"),
         font(Weight::Medium, 13.5),
-        if hovered { p.ink } else { p.ink_muted },
+        label_color,
     );
     if app.focus == Focus::DoneFold {
         widgets::focus_ring(ui.painter(), rect.shrink(1.0), 2, p);
@@ -448,10 +618,21 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         row_resp
     };
     let row_hovered = !active && ui.rect_contains_pointer(row_rect);
+    let reduced = motion::reduced(ui.ctx());
+    let hover_t = motion::ease(
+        ui.ctx(),
+        row_resp.id.with("hover"),
+        row_hovered,
+        motion::FAST,
+        reduced,
+    );
     let painter = ui.painter();
-    if focused || row_hovered {
+    if focused {
         let radius = CornerRadius::same(2);
         painter.rect_filled(row_rect, radius, p.surface);
+    } else if hover_t > 0.0 {
+        let radius = CornerRadius::same(2);
+        painter.rect_filled(row_rect, radius, widgets::overlay(p.surface, hover_t));
     }
     if focused {
         let radius = CornerRadius::same(2);
@@ -487,7 +668,7 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let time_galley = if task.logged_secs > 0 {
         Some(painter.layout_no_wrap(
             fmt_total(task.logged_secs),
-            font(Weight::Medium, 12.5),
+            mono(Weight::Medium, 12.5),
             p.ink_muted,
         ))
     } else {
@@ -564,8 +745,14 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             ui.scope_id().with(("done_delete", task.id)),
             Sense::click(),
         );
-        let hovered = resp.hovered();
-        let color = if hovered { p.danger } else { p.ink_muted };
+        let hover_t = motion::ease(
+            ui.ctx(),
+            resp.id.with("hover"),
+            resp.hovered(),
+            motion::FAST,
+            reduced,
+        );
+        let color = widgets::mix(p.ink_muted, p.danger, hover_t);
         let center = del_rect.center();
         let arm = 5.0;
         let stroke = Stroke::new(1.5, color);
@@ -583,11 +770,11 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             ],
             stroke,
         );
-        if hovered {
+        if hover_t > 0.0 {
             ui.painter().rect_stroke(
                 del_rect.shrink(4.0),
                 CornerRadius::same(2),
-                Stroke::new(1.0, p.danger),
+                Stroke::new(1.0, widgets::overlay(p.danger, hover_t)),
                 StrokeKind::Inside,
             );
         }
@@ -611,4 +798,20 @@ fn truncated(
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     ui.painter().layout_job(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_add;
+
+    #[test]
+    fn add_enabled_only_for_non_blank_text() {
+        assert!(!can_add(""));
+        assert!(!can_add("   "));
+        assert!(!can_add(" \t\n "));
+        assert!(can_add("a"));
+        assert!(can_add("  a  "));
+        assert!(can_add("س"));
+        assert!(can_add("🦀"));
+    }
 }
