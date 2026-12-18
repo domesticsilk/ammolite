@@ -151,12 +151,52 @@ impl Store {
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
             json.push(b'\n');
             std::fs::write(&tmp, json)?;
-            std::fs::rename(&tmp, &self.path)
+            replace_file(&tmp, &self.path)
         };
         attempt().map_err(|err| {
             let _ = std::fs::remove_file(&tmp);
             format!("Could not save to {}: {err}", self.path.display())
         })
+    }
+}
+
+/// Rename `from` over `to`, replacing an existing `to` atomically.
+/// `std::fs::rename` refuses to replace an existing file on Windows.
+fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        let _ = to;
+        std::fs::rename(from, to)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let wide = |path: &std::path::Path| -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let from = wide(from);
+        let to = wide(to);
+        let ok = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -248,6 +288,9 @@ mod tests {
 
         store.save(&state).unwrap();
         assert!(!dir.join("state.json.tmp").exists());
+        // Saving again replaces the existing state file.
+        state.tasks[0].title = "Ship core v2".to_owned();
+        store.save(&state).unwrap();
         match store.load() {
             LoadOutcome::Loaded(loaded) => assert_eq!(loaded, state),
             other => panic!("expected Loaded, got {other:?}"),
