@@ -1,9 +1,25 @@
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::theme::{font, Palette, Weight};
+
+pub(crate) fn allocate(
+    ui: &mut Ui,
+    size: Vec2,
+    sense: Sense,
+    enabled: bool,
+) -> (Rect, Response) {
+    if enabled {
+        ui.allocate_exact_size(size, sense)
+    } else {
+        ui.scope_builder(UiBuilder::new().disabled(), |ui| {
+            ui.allocate_exact_size(size, sense)
+        })
+        .inner
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -45,9 +61,9 @@ pub fn button(
         Kind::Primary => 120.0,
         Kind::Secondary => 88.0,
     };
-    let width = (galley.size().x + 36.0).max(min_width);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), sense);
+    let width = (galley.size().x + 36.0).max(min_width);
+    let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let painter = ui.painter();
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
@@ -112,7 +128,7 @@ pub fn checkbox(
     label: &str,
 ) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 44.0), sense);
+    let (rect, response) = allocate(ui, Vec2::new(44.0, 44.0), sense, enabled);
     let box_rect = Rect::from_center_size(rect.center(), Vec2::new(18.0, 18.0));
     let painter = ui.painter();
     let hovered = enabled && response.hovered();
@@ -194,7 +210,7 @@ pub fn segment_sized(
     p: &Palette,
 ) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), sense);
+    let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let inner = rect.shrink(2.0);
     let painter = ui.painter();
     let hovered = enabled && response.hovered();
@@ -261,7 +277,7 @@ pub fn text_button(
         .layout_no_wrap(label.to_owned(), font(Weight::Semibold, 12.5), color);
     let width = (galley.size().x + 12.0).max(44.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), sense);
+    let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let painter = ui.painter();
     let color = if enabled { color } else { p.ink_muted };
     let hovered = enabled && response.hovered();
