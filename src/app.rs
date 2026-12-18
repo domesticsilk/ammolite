@@ -15,6 +15,13 @@ pub fn unix_now() -> i64 {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Main,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Focus {
     #[default]
     None,
@@ -26,7 +33,11 @@ pub enum Focus {
     Stepper,
     Primary,
     Secondary,
-    Theme,
+    Settings,
+    SettingsBack,
+    SettingsTheme,
+    SettingsMotion,
+    SettingsCopy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +54,7 @@ pub struct App {
     pub done_selected: Option<u64>,
     pub add_text: String,
     pub focus: Focus,
+    pub view: View,
     pub editing: Option<Edit>,
     pub done_open: bool,
     pub banner: Option<String>,
@@ -50,6 +62,7 @@ pub struct App {
     pub notice: Option<Notice>,
     pub edit_focus_pending: bool,
     pub reveal_pending: bool,
+    pub copied_until: Option<i64>,
     pub(crate) last_theme: Option<Theme>,
     pub(crate) last_reduced_motion: Option<bool>,
     last_title: String,
@@ -68,6 +81,7 @@ impl App {
             done_selected: None,
             add_text: String::new(),
             focus: Focus::None,
+            view: View::Main,
             editing: None,
             done_open: false,
             banner,
@@ -75,6 +89,7 @@ impl App {
             notice: None,
             edit_focus_pending: false,
             reveal_pending: false,
+            copied_until: None,
             last_theme: None,
             last_reduced_motion: None,
             last_title: String::new(),
@@ -293,13 +308,57 @@ impl App {
         }
     }
 
-    pub fn toggle_theme(&mut self) {
+    pub fn set_theme(&mut self, theme: Theme) {
+        if self.state.settings.theme == theme {
+            return;
+        }
         self.notice = None;
-        self.state.settings.theme = match self.state.settings.theme {
+        self.state.settings.theme = theme;
+        self.save();
+    }
+
+    pub fn toggle_theme(&mut self) {
+        let next = match self.state.settings.theme {
             Theme::Light => Theme::Dark,
             Theme::Dark => Theme::Light,
         };
+        self.set_theme(next);
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.state.settings.reduced_motion == reduced {
+            return;
+        }
+        self.state.settings.reduced_motion = reduced;
         self.save();
+    }
+
+    pub fn save_path(&self) -> String {
+        self.store.dir.display().to_string()
+    }
+
+    pub fn copy_feedback(&self, now: i64) -> bool {
+        self.copied_until.is_some_and(|until| now < until)
+    }
+
+    pub fn copy_path(&mut self, ctx: &Context, now: i64) {
+        ctx.copy_text(self.save_path());
+        self.copied_until = Some(now.saturating_add(2));
+    }
+
+    pub fn open_settings(&mut self, now: i64) {
+        self.commit_edit(now);
+        self.view = View::Settings;
+        self.focus = Focus::SettingsBack;
+        self.copied_until = None;
+        self.reveal_pending = true;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.view = View::Main;
+        self.focus = Focus::Settings;
+        self.copied_until = None;
+        self.reveal_pending = true;
     }
 
     pub fn tick(&mut self, now: i64) {
@@ -348,6 +407,15 @@ impl App {
                 self.commit_edit(now);
                 self.move_focus(Focus::Row, if shift_tab { -1 } else { 1 });
             }
+            return;
+        }
+        if self.view == View::Settings {
+            ctx.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !matches!(event, Event::Text(_)));
+            });
+            self.route_settings_keys(ctx, now);
             return;
         }
         if self.focus == Focus::Add {
@@ -419,12 +487,68 @@ impl App {
                     self.focus = Focus::Primary;
                 }
             }
-            Focus::Theme => {
+            Focus::Settings => {
                 if consume_activate(ctx) {
+                    self.open_settings(now);
+                }
+            }
+            Focus::Add
+            | Focus::SettingsBack
+            | Focus::SettingsTheme
+            | Focus::SettingsMotion
+            | Focus::SettingsCopy => {}
+        }
+        self.normalize_focus();
+    }
+
+    fn route_settings_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            self.close_settings();
+            return;
+        }
+        self.normalize_focus();
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 });
+            return;
+        }
+        let activate = consume_activate(ctx);
+        let left = consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft);
+        let right = consume_exact(ctx, Modifiers::NONE, Key::ArrowRight);
+        match self.focus {
+            Focus::SettingsBack => {
+                if activate {
+                    self.close_settings();
+                    return;
+                }
+            }
+            Focus::SettingsTheme => {
+                if left {
+                    self.set_theme(Theme::Light);
+                }
+                if right {
+                    self.set_theme(Theme::Dark);
+                }
+                if activate {
                     self.toggle_theme();
                 }
             }
-            Focus::Add => {}
+            Focus::SettingsMotion => {
+                if left {
+                    self.set_reduced_motion(false);
+                }
+                if right {
+                    self.set_reduced_motion(true);
+                }
+                if activate {
+                    let next = !self.state.settings.reduced_motion;
+                    self.set_reduced_motion(next);
+                }
+            }
+            Focus::SettingsCopy if activate => {
+                self.copy_path(ctx, now);
+            }
+            _ => {}
         }
         self.normalize_focus();
     }
@@ -540,7 +664,7 @@ impl App {
         if self.editing.is_some() {
             return;
         }
-        if self.focus == Focus::Add {
+        if self.focus == Focus::Add && self.view == View::Main {
             let id = quick_add_id();
             if ctx.memory(|m| m.focused()) != Some(id) {
                 ctx.memory_mut(|m| m.request_focus(id));
@@ -570,6 +694,14 @@ impl App {
     }
 
     fn focus_cycle(&self) -> Vec<Focus> {
+        if self.view == View::Settings {
+            return vec![
+                Focus::SettingsBack,
+                Focus::SettingsTheme,
+                Focus::SettingsMotion,
+                Focus::SettingsCopy,
+            ];
+        }
         let mut cycle = vec![Focus::Add];
         if self.has_open_task() {
             cycle.push(Focus::Row);
@@ -580,7 +712,9 @@ impl App {
                 cycle.push(Focus::DoneRow);
             }
         }
-        cycle.push(Focus::Mode);
+        if self.state.timer.status == Status::Idle {
+            cycle.push(Focus::Mode);
+        }
         if self.state.timer.status == Status::Idle && self.state.timer.mode == Mode::Countdown {
             cycle.push(Focus::Stepper);
         }
@@ -588,7 +722,7 @@ impl App {
         if self.timer_active() {
             cycle.push(Focus::Secondary);
         }
-        cycle.push(Focus::Theme);
+        cycle.push(Focus::Settings);
         cycle
     }
 
@@ -617,7 +751,7 @@ impl App {
         }
         let cycle = self.focus_cycle();
         if !cycle.contains(&self.focus) {
-            const ORDER: [Focus; 9] = [
+            const MAIN_ORDER: [Focus; 12] = [
                 Focus::Add,
                 Focus::Row,
                 Focus::DoneFold,
@@ -626,13 +760,29 @@ impl App {
                 Focus::Stepper,
                 Focus::Primary,
                 Focus::Secondary,
-                Focus::Theme,
+                Focus::Settings,
+                Focus::SettingsBack,
+                Focus::SettingsTheme,
+                Focus::SettingsMotion,
             ];
-            let pos = ORDER.iter().position(|f| *f == self.focus).unwrap_or(0);
-            self.focus = (1..=ORDER.len())
-                .map(|step| ORDER[(pos + step) % ORDER.len()])
-                .find(|f| cycle.contains(f))
-                .unwrap_or(Focus::None);
+            const SETTINGS_ORDER: [Focus; 4] = [
+                Focus::SettingsBack,
+                Focus::SettingsTheme,
+                Focus::SettingsMotion,
+                Focus::SettingsCopy,
+            ];
+            let (order, fallback): (&[Focus], Focus) = if self.view == View::Settings {
+                (&SETTINGS_ORDER, Focus::SettingsBack)
+            } else {
+                (&MAIN_ORDER, Focus::Settings)
+            };
+            self.focus = match order.iter().position(|f| *f == self.focus) {
+                Some(pos) => (1..=order.len())
+                    .map(|step| order[(pos + step) % order.len()])
+                    .find(|f| cycle.contains(f))
+                    .unwrap_or(fallback),
+                None => fallback,
+            };
         }
         if self.focus == Focus::Row {
             self.ensure_open_selection();
@@ -763,6 +913,13 @@ impl eframe::App for App {
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
+        }
+        if let Some(until) = self.copied_until {
+            if now >= until {
+                self.copied_until = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
         }
         if self.state.timer.status == Status::Running {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1285,20 +1442,20 @@ mod tests {
                 Focus::DoneFold,
                 Focus::Mode,
                 Focus::Primary,
-                Focus::Theme
+                Focus::Settings
             ]
         );
         press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::Add);
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::Theme);
+        assert_eq!(app.focus, Focus::Settings);
         press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::Primary);
 
         app.focus = Focus::None;
         app.reveal_pending = true;
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::Theme);
+        assert_eq!(app.focus, Focus::Settings);
         assert!(app.reveal_pending);
 
         app.set_mode(Mode::Countdown);
@@ -1317,7 +1474,7 @@ mod tests {
                 Focus::Mode,
                 Focus::Stepper,
                 Focus::Primary,
-                Focus::Theme
+                Focus::Settings
             ]
         );
 
@@ -1326,7 +1483,7 @@ mod tests {
         assert!(app.timer_active());
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..7 {
+        for _ in 0..6 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -1336,10 +1493,9 @@ mod tests {
                 Focus::Add,
                 Focus::Row,
                 Focus::DoneFold,
-                Focus::Mode,
                 Focus::Primary,
                 Focus::Secondary,
-                Focus::Theme
+                Focus::Settings
             ]
         );
         cleanup(&root);
@@ -1474,8 +1630,10 @@ mod tests {
         assert_eq!(app.state.timer.status, Status::Running);
 
         app.focus = Focus::Mode;
-        key(&mut app, Key::ArrowLeft, T0 + 31);
-        assert_eq!(app.state.timer.mode, Mode::Countdown);
+        let mode = app.state.timer.mode;
+        assert!(press(&mut app, Key::ArrowLeft, Modifiers::NONE, T0 + 31));
+        assert_eq!(app.focus, Focus::Primary);
+        assert_eq!(app.state.timer.mode, mode);
 
         // Stepper is not in the cycle while active, so focus normalizes forward.
         app.focus = Focus::Stepper;
@@ -1499,12 +1657,13 @@ mod tests {
                 > 0
         );
 
-        app.focus = Focus::Theme;
-        let theme = app.state.settings.theme;
+        app.focus = Focus::Settings;
         key(&mut app, Key::Enter, T0 + 110);
-        assert_ne!(app.state.settings.theme, theme);
-        key(&mut app, Key::Space, T0 + 111);
-        assert_eq!(app.state.settings.theme, theme);
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+        key(&mut app, Key::Escape, T0 + 111);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::Settings);
         key(&mut app, Key::Escape, T0 + 112);
         assert_eq!(app.focus, Focus::None);
         cleanup(&root);
@@ -1675,7 +1834,7 @@ mod tests {
         assert_eq!(app.state.tasks.len(), 3);
 
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::Theme);
+        assert_eq!(app.focus, Focus::Settings);
         cleanup(&root);
     }
 
@@ -1895,7 +2054,150 @@ mod tests {
         assert!(app.timer_active());
         assert_eq!(app.selected, Some(4));
         press_tab(&mut app, false);
-        assert_eq!(app.focus, Focus::Mode);
+        assert_eq!(app.focus, Focus::Primary);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn settings_cycle_and_escape_return_focus_to_settings_button() {
+        let (mut app, root) = app_with_task("settings-cycle");
+        app.open_settings(T0);
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            press_tab(&mut app, false);
+            seen.push(app.focus);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Focus::SettingsTheme,
+                Focus::SettingsMotion,
+                Focus::SettingsCopy,
+                Focus::SettingsBack
+            ]
+        );
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::SettingsCopy);
+
+        app.focus = Focus::None;
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::SettingsBack);
+        key(&mut app, Key::Escape, T0 + 1);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::Settings);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn settings_keys_select_toggle_copy_and_persist() {
+        let (mut app, root) = app_with_task("settings-keys");
+        app.open_settings(T0);
+
+        app.focus = Focus::SettingsTheme;
+        key(&mut app, Key::ArrowRight, T0);
+        assert_eq!(app.state.settings.theme, Theme::Dark);
+        key(&mut app, Key::ArrowLeft, T0);
+        assert_eq!(app.state.settings.theme, Theme::Light);
+        key(&mut app, Key::Enter, T0);
+        assert_eq!(app.state.settings.theme, Theme::Dark);
+        key(&mut app, Key::Space, T0);
+        assert_eq!(app.state.settings.theme, Theme::Light);
+
+        app.focus = Focus::SettingsMotion;
+        key(&mut app, Key::ArrowRight, T0);
+        assert!(app.state.settings.reduced_motion);
+        key(&mut app, Key::ArrowLeft, T0);
+        assert!(!app.state.settings.reduced_motion);
+        key(&mut app, Key::Enter, T0);
+        assert!(app.state.settings.reduced_motion);
+        key(&mut app, Key::Space, T0);
+        assert!(!app.state.settings.reduced_motion);
+        assert!(matches!(app.store.load(), LoadOutcome::Loaded(ref s) if s == &app.state));
+
+        app.focus = Focus::SettingsCopy;
+        key(&mut app, Key::Enter, T0 + 10);
+        assert_eq!(app.save_path(), app.store.dir.display().to_string());
+        assert_eq!(app.copied_until, Some(T0 + 12));
+        assert!(app.copy_feedback(T0 + 10));
+        assert!(app.copy_feedback(T0 + 11));
+        assert!(!app.copy_feedback(T0 + 12));
+
+        app.focus = Focus::SettingsBack;
+        key(&mut app, Key::Space, T0 + 20);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::Settings);
+
+        app.focus = Focus::Settings;
+        key(&mut app, Key::Enter, T0 + 21);
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn settings_ignores_global_shortcuts_and_timer_keeps_running() {
+        let (mut app, root) = app_with_task("settings-shortcuts");
+        app.toggle_primary(T0);
+        assert_eq!(app.state.timer.status, Status::Running);
+        let mode = app.state.timer.mode;
+        let theme = app.state.settings.theme;
+        app.open_settings(T0 + 10);
+
+        for key_code in [
+            Key::A,
+            Key::T,
+            Key::E,
+            Key::S,
+            Key::B,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Delete,
+        ] {
+            assert!(
+                press(&mut app, key_code, Modifiers::NONE, T0 + 11),
+                "{key_code:?} should stay inert in Settings"
+            );
+        }
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+        assert_eq!(app.state.settings.theme, theme);
+        assert_eq!(app.state.timer.mode, mode);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.tasks.len(), 1);
+
+        let before = app.state.timer.remaining(T0 + 10);
+        app.tick(T0 + 30);
+        let after = app.state.timer.remaining(T0 + 30);
+        assert!(after < before);
+        assert_eq!(app.state.timer.status, Status::Running);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn opening_settings_commits_inline_edit() {
+        let (mut app, root) = app_with_task("settings-edit");
+        let id = app.state.tasks[0].id;
+        app.start_edit(id);
+        app.editing.as_mut().unwrap().text = "  Renamed in settings  ".to_owned();
+        app.open_settings(T0 + 5);
+        assert!(app.editing.is_none());
+        assert_eq!(app.state.tasks[0].title, "Renamed in settings");
+        assert_eq!(app.view, View::Settings);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mode_focus_moves_to_primary_when_timer_starts() {
+        let (mut app, root) = app_with_task("mode-normalize");
+        app.focus = Focus::Mode;
+        app.toggle_primary(T0);
+        assert_eq!(app.state.timer.status, Status::Running);
+        app.normalize_focus();
+        assert_eq!(app.focus, Focus::Primary);
         cleanup(&root);
     }
 }

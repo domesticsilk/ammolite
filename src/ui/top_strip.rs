@@ -22,10 +22,6 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let h = height(width);
     let today_secs = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
     let focus_label = format!("Focus today {}", fmt_total(today_secs));
-    let action = match app.state.settings.theme {
-        crate::model::Theme::Light => "Dark",
-        crate::model::Theme::Dark => "Light",
-    };
 
     egui::Panel::top("ammolite_top_strip")
         .exact_size(h)
@@ -86,14 +82,12 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                     .max_rect(button_rect)
                     .layout(Layout::left_to_right(Align::Center)),
             );
-            let focused = app.focus == Focus::Theme;
-            let response = widgets::text_button(&mut button_ui, action, p.ink, focused, true, p);
+            let focused = app.focus == Focus::Settings;
+            let response =
+                widgets::text_button(&mut button_ui, "Settings", p.ink, focused, true, p);
             if response.clicked() {
-                app.toggle_theme();
-                app.focus = Focus::Theme;
+                app.open_settings(now);
             }
-            response.widget_info(|| {
-                WidgetInfo::labeled(Role::Button, true, format!("Switch to {action} theme"))
-            });
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Open settings"));
         });
 }
