@@ -200,6 +200,7 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             )
             .font(font(Weight::Medium, 15.0))
             .text_color(p.ink)
+            .align(Align2::LEFT_CENTER)
             .frame(Frame::NONE)
             .margin(Margin::symmetric(6, 11))
             .desired_width(field_rect.width())

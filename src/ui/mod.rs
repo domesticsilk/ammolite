@@ -6,6 +6,7 @@ pub mod top_strip;
 pub mod widgets;
 pub mod window;
 
+use egui::scroll_area::ScrollBarVisibility;
 use egui::{Align, Context, Frame, Margin, ScrollArea, Sense, Ui, Vec2};
 
 use crate::app::{App, View};
@@ -130,6 +131,7 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
             |ui| {
                 ScrollArea::vertical()
                     .id_salt("ledger_scroll")
+                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let width = ui.available_width();
@@ -145,6 +147,7 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
             |ui| {
                 ScrollArea::vertical()
                     .id_salt("console_scroll")
+                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let width = ui.available_width();
@@ -159,6 +162,7 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
 fn narrow(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     ScrollArea::vertical()
         .id_salt("main_scroll")
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let column_width = ui.available_width();

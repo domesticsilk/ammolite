@@ -1,4 +1,5 @@
 use egui::emath::TSTransform;
+use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
     Align, Context, CornerRadius, Frame, Id, Label, Layout, Margin, Pos2, Rect, RichText,
@@ -84,6 +85,7 @@ fn settings_scroll(
 ) {
     ScrollArea::vertical()
         .id_salt("settings_scroll")
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if progress < 1.0 {
