@@ -260,6 +260,7 @@ impl App {
 
     pub fn step_countdown(&mut self, dir: i32) {
         if timer::step_countdown(&mut self.state, dir) {
+            self.notice = None;
             self.save();
         }
     }

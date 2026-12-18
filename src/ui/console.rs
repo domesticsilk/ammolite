@@ -1,8 +1,451 @@
-use egui::Ui;
+use egui::{
+    Align, Align2, Color32, CornerRadius, CursorIcon, Label, Layout, Pos2, Rect, Response, RichText,
+    Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+};
 
-use crate::app::App;
-use crate::theme::Palette;
+use crate::app::{App, Focus};
+use crate::theme::{font, Palette, Weight};
+use crate::timer::{
+    Mode, Notice, Phase, Status, COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK_CUE, POMODORO_CYCLE,
+    POMODORO_LONG_BREAK,
+};
+use crate::ui::{dial, widgets};
 
-pub fn console(ui: &mut Ui, _app: &mut App, _now: i64, _column_width: f32, _p: &Palette) {
-    ui.label("Focus");
+const ROW_HEIGHT: f32 = 44.0;
+const MODE_TRACK_HEIGHT: f32 = 48.0;
+const STEPPER_VALUE_WIDTH: f32 = 76.0;
+
+pub fn console(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
+    if column_width <= 0.0 {
+        return;
+    }
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        console_body(ui, app, now, column_width, p);
+    });
+}
+
+fn console_body(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
+    context_line(ui, app, p);
+    ui.add_space(8.0);
+
+    let diameter = dial::ring_diameter(column_width);
+    let notice_line = app.notice.map(notice_dial);
+    let line_override = notice_line.map(|text| (text, p.ink_muted));
+    dial::dial_with_line(ui, diameter, &app.state, now, line_override, p);
+
+    ui.add_space(8.0);
+    mode_track(ui, app, column_width, p);
+    ui.add_space(8.0);
+    mode_row(ui, app, now, column_width, p);
+    ui.add_space(8.0);
+    controls(ui, app, now, column_width, p);
+    if let Some(notice) = app.notice {
+        ui.add_space(8.0);
+        ui.add(
+            Label::new(
+                RichText::new(notice_sentence(notice))
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+    }
+}
+
+fn context_line(ui: &mut Ui, app: &App, p: &Palette) {
+    let active = app.timer_active();
+    let task = if active {
+        app.state
+            .timer
+            .task_id
+            .and_then(|id| app.state.tasks.iter().find(|t| t.id == id))
+    } else {
+        app.selected
+            .and_then(|id| app.state.tasks.iter().find(|t| t.id == id))
+    };
+    let (title, color) = match task {
+        Some(task) => (task.title.as_str(), p.ink),
+        None => ("No task selected", p.ink_muted),
+    };
+    ui.add(
+        Label::new(
+            RichText::new(title)
+                .font(font(Weight::Semibold, 20.0))
+                .color(color),
+        )
+        .wrap(),
+    );
+    if active {
+        ui.add_space(2.0);
+        let line = format!(
+            "{} · {}",
+            mode_label(app.state.timer.mode),
+            phase_label(app.state.timer.phase)
+        );
+        ui.add(
+            Label::new(
+                RichText::new(line)
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+    }
+}
+
+fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let idle = app.state.timer.status == Status::Idle;
+    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(width, MODE_TRACK_HEIGHT), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_stroke(
+        track_rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    if app.focus == Focus::Mode {
+        widgets::focus_ring(painter, track_rect.shrink(1.0), 6, p);
+    }
+    let inner = track_rect.shrink(2.0);
+    let cell_width = inner.width() / 3.0;
+    for (index, (mode, label)) in [
+        (Mode::Pomodoro, "Pomodoro"),
+        (Mode::Flowtime, "Flowtime"),
+        (Mode::Countdown, "Countdown"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell_rect = Rect::from_min_size(
+            Pos2::new(inner.left() + cell_width * index as f32, inner.top()),
+            Vec2::new(cell_width, ROW_HEIGHT),
+        );
+        let mut cell_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(cell_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let active = app.state.timer.mode == mode;
+        let response =
+            widgets::segment_sized(&mut cell_ui, label, cell_width, active, false, idle, p);
+        if response.clicked() {
+            app.set_mode(mode);
+            app.focus = Focus::Mode;
+        }
+    }
+}
+
+fn mode_row(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+    let mut row_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(row_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    match app.state.timer.mode {
+        Mode::Pomodoro => pomodoro_row(&mut row_ui, app, p),
+        Mode::Countdown => countdown_row(&mut row_ui, app, p),
+        Mode::Flowtime => flowtime_row(&mut row_ui, app, now, p),
+    }
+}
+
+fn pomodoro_row(ui: &mut Ui, app: &App, p: &Palette) {
+    let done = app.state.timer.cycle_done.min(POMODORO_CYCLE);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    for index in 0..POMODORO_CYCLE {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+        let radius = CornerRadius::same(1);
+        if index < done {
+            ui.painter().rect_filled(rect, radius, p.ink);
+        } else if index == done {
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                radius,
+                Stroke::new(1.5, p.accent),
+                StrokeKind::Inside,
+            );
+        } else {
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                radius,
+                Stroke::new(1.0, p.line),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    ui.spacing_mut().item_spacing.x = 10.0;
+    ui.add(
+        Label::new(
+            RichText::new(cycle_text(done))
+                .font(font(Weight::Medium, 12.5))
+                .color(p.ink_muted),
+        )
+        .wrap(),
+    );
+}
+
+fn countdown_row(ui: &mut Ui, app: &mut App, p: &Palette) {
+    let idle = app.state.timer.status == Status::Idle;
+    let target = app
+        .state
+        .timer
+        .target_secs
+        .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX);
+    let can_decrease = idle && target > COUNTDOWN_MIN;
+    let can_increase = idle && target < COUNTDOWN_MAX;
+    ui.spacing_mut().item_spacing.x = 8.0;
+
+    let minus = step_button(ui, "−", can_decrease, "Decrease countdown", p);
+    let (value_rect, _) =
+        ui.allocate_exact_size(Vec2::new(STEPPER_VALUE_WIDTH, ROW_HEIGHT), Sense::hover());
+    let value_color = if idle { p.ink } else { p.ink_muted };
+    ui.painter().text(
+        value_rect.center(),
+        Align2::CENTER_CENTER,
+        format!("{} min", target / 60),
+        font(Weight::Semibold, 14.0),
+        value_color,
+    );
+    let plus = step_button(ui, "+", can_increase, "Increase countdown", p);
+
+    if app.focus == Focus::Stepper {
+        let group = Rect::from_min_max(minus.rect.left_top(), plus.rect.right_bottom());
+        widgets::focus_ring(ui.painter(), group, 6, p);
+    }
+    if minus.clicked() && can_decrease {
+        app.step_countdown(-1);
+        app.focus = Focus::Stepper;
+    }
+    if plus.clicked() && can_increase {
+        app.step_countdown(1);
+        app.focus = Focus::Stepper;
+    }
+}
+
+fn step_button(
+    ui: &mut Ui,
+    glyph: &str,
+    enabled: bool,
+    label: &str,
+    p: &Palette,
+) -> Response {
+    let sense = Sense::click();
+    let (rect, response) = widgets::allocate(ui, Vec2::splat(ROW_HEIGHT), sense, enabled);
+    let painter = ui.painter();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (fill, stroke, color) = if !enabled {
+        (Color32::TRANSPARENT, Stroke::new(1.0, p.line), p.ink_muted)
+    } else if pressed {
+        (p.surface, Stroke::new(1.0, p.ink), p.ink)
+    } else if hovered {
+        (p.surface, Stroke::new(1.0, p.ink_muted), p.ink)
+    } else {
+        (Color32::TRANSPARENT, Stroke::new(1.0, p.line), p.ink)
+    };
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Inside);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph,
+        font(Weight::Semibold, 16.0),
+        color,
+    );
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn flowtime_row(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
+    if app.state.timer.status == Status::Idle {
+        ui.add(
+            Label::new(
+                RichText::new(flow_hint())
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+        return;
+    }
+    if app.state.timer.break_due(now) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add(
+            Label::new(
+                RichText::new(flow_due_text())
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.rest),
+            )
+            .wrap(),
+        );
+        let response = widgets::text_button(ui, "Take a break", p.rest, false, true, p);
+        if response.clicked() {
+            app.take_break(now);
+        }
+    }
+}
+
+fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let status = app.state.timer.status;
+    let busy = status != Status::Idle;
+    let has_task = app
+        .selected
+        .is_some_and(|id| app.state.tasks.iter().any(|t| t.id == id && !t.done));
+    let primary_enabled = busy || has_task;
+    let primary_label = match status {
+        Status::Idle => "Start",
+        Status::Running => "Pause",
+        Status::Paused => "Resume",
+    };
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+    let mut row_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(row_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row_ui.spacing_mut().item_spacing.x = 12.0;
+
+    let primary = widgets::button(
+        &mut row_ui,
+        primary_label,
+        widgets::Kind::Primary,
+        app.focus == Focus::Primary,
+        primary_enabled,
+        p,
+    );
+    let primary = if primary_enabled {
+        primary
+    } else {
+        primary.on_disabled_hover_text("Select a task first")
+    };
+    if primary.clicked() {
+        app.toggle_primary(now);
+        app.focus = Focus::Primary;
+    }
+    if busy {
+        let label = if app.state.timer.phase == Phase::Break {
+            "Skip break"
+        } else {
+            "Stop"
+        };
+        let secondary = widgets::button(
+            &mut row_ui,
+            label,
+            widgets::Kind::Secondary,
+            app.focus == Focus::Secondary,
+            true,
+            p,
+        );
+        if secondary.clicked() {
+            app.stop_timer(now);
+            app.focus = Focus::Primary;
+        }
+    }
+}
+
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Pomodoro => "Pomodoro",
+        Mode::Flowtime => "Flowtime",
+        Mode::Countdown => "Countdown",
+    }
+}
+
+fn phase_label(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Focus => "Focus",
+        Phase::Break => "Break",
+    }
+}
+
+fn cycle_text(done: u32) -> String {
+    let done = done.min(POMODORO_CYCLE);
+    let long = POMODORO_LONG_BREAK / 60;
+    if done >= POMODORO_CYCLE {
+        format!("{done} of {POMODORO_CYCLE} work sessions · long break {long}m")
+    } else {
+        format!("{done} of {POMODORO_CYCLE} work sessions · next long break {long}m")
+    }
+}
+
+fn flow_hint() -> String {
+    format!(
+        "{} minutes of focus suggests a break",
+        FLOW_BREAK_CUE / 60
+    )
+}
+
+fn flow_due_text() -> String {
+    format!("You have been at it {}m.", FLOW_BREAK_CUE / 60)
+}
+
+fn notice_dial(notice: Notice) -> &'static str {
+    match notice {
+        Notice::WorkFinished => "Work finished",
+        Notice::BreakOver => "Break over",
+        Notice::CountdownFinished => "Countdown finished",
+    }
+}
+
+fn notice_sentence(notice: Notice) -> &'static str {
+    match notice {
+        Notice::WorkFinished => "Work finished. Break started.",
+        Notice::BreakOver => "Break over.",
+        Notice::CountdownFinished => "Countdown finished.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycle_copy_switches_during_long_break() {
+        assert_eq!(
+            cycle_text(0),
+            "0 of 4 work sessions · next long break 15m"
+        );
+        assert_eq!(
+            cycle_text(2),
+            "2 of 4 work sessions · next long break 15m"
+        );
+        assert_eq!(
+            cycle_text(3),
+            "3 of 4 work sessions · next long break 15m"
+        );
+        assert_eq!(cycle_text(4), "4 of 4 work sessions · long break 15m");
+        assert_eq!(cycle_text(9), "4 of 4 work sessions · long break 15m");
+    }
+
+    #[test]
+    fn notice_copy_matches_console_lines() {
+        assert_eq!(notice_dial(Notice::CountdownFinished), "Countdown finished");
+        assert_eq!(notice_dial(Notice::WorkFinished), "Work finished");
+        assert_eq!(notice_dial(Notice::BreakOver), "Break over");
+        assert_eq!(
+            notice_sentence(Notice::CountdownFinished),
+            "Countdown finished."
+        );
+        assert_eq!(
+            notice_sentence(Notice::WorkFinished),
+            "Work finished. Break started."
+        );
+        assert_eq!(notice_sentence(Notice::BreakOver), "Break over.");
+    }
+
+    #[test]
+    fn flow_and_phase_copy() {
+        assert_eq!(flow_hint(), "25 minutes of focus suggests a break");
+        assert_eq!(flow_due_text(), "You have been at it 25m.");
+        assert_eq!(mode_label(Mode::Pomodoro), "Pomodoro");
+        assert_eq!(mode_label(Mode::Flowtime), "Flowtime");
+        assert_eq!(mode_label(Mode::Countdown), "Countdown");
+        assert_eq!(phase_label(Phase::Focus), "Focus");
+        assert_eq!(phase_label(Phase::Break), "Break");
+    }
 }

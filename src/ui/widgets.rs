@@ -264,6 +264,15 @@ pub fn segment_sized(
     }
 }
 
+pub fn text_button_width(ui: &Ui, label: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        font(Weight::Semibold, 12.5),
+        Color32::PLACEHOLDER,
+    );
+    (galley.size().x + 12.0).max(44.0)
+}
+
 pub fn text_button(
     ui: &mut Ui,
     label: &str,
@@ -272,10 +281,7 @@ pub fn text_button(
     enabled: bool,
     p: &Palette,
 ) -> Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font(Weight::Semibold, 12.5), color);
-    let width = (galley.size().x + 12.0).max(44.0);
+    let width = text_button_width(ui, label);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let painter = ui.painter();

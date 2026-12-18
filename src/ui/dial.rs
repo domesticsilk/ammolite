@@ -113,7 +113,7 @@ pub(crate) fn dial_with_line(
 
 fn default_line(timer: &Timer, now: i64, p: &Palette) -> (&'static str, Color32) {
     if timer.break_due(now) {
-        ("Break is due", p.accent)
+        ("Break is due", p.rest)
     } else if timer.phase == Phase::Break {
         ("Break", p.rest)
     } else {
