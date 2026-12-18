@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::timer::{Mode, Timer};
 
 pub const STATE_VERSION: u32 = 1;
+pub const RECOVERY_MESSAGE: &str = "Saved data could not be read, so Ammolite started fresh. The old file is kept as state.json.bak.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +85,81 @@ pub fn credit_day_log(log: &mut BTreeMap<String, u64>, ts: i64, secs: u64) {
     *entry = entry.saturating_add(secs);
 }
 
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub dir: PathBuf,
+    pub path: PathBuf,
+    pub backup_path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadOutcome {
+    Fresh(StateFile),
+    Loaded(StateFile),
+    Recovered { state: StateFile, message: String },
+}
+
+impl Store {
+    pub fn new() -> Store {
+        let dir = std::env::var_os("AMMOLITE_DATA_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                directories::ProjectDirs::from("", "", "ammolite")
+                    .map(|dirs| dirs.data_dir().to_path_buf())
+            })
+            .unwrap_or_else(|| PathBuf::from(".ammolite"));
+        Store::from_dir(dir)
+    }
+
+    pub fn from_dir(dir: PathBuf) -> Store {
+        Store {
+            path: dir.join("state.json"),
+            backup_path: dir.join("state.json.bak"),
+            dir,
+        }
+    }
+
+    pub fn load(&self) -> LoadOutcome {
+        match std::fs::read(&self.path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                LoadOutcome::Fresh(StateFile::default())
+            }
+            Err(_) => self.recover(),
+            Ok(bytes) => match serde_json::from_slice::<StateFile>(&bytes) {
+                Ok(state) if state.version == STATE_VERSION => LoadOutcome::Loaded(state),
+                _ => self.recover(),
+            },
+        }
+    }
+
+    fn recover(&self) -> LoadOutcome {
+        // Keep the unreadable file for inspection, replacing any older backup.
+        let _ = std::fs::remove_file(&self.backup_path);
+        let _ = std::fs::rename(&self.path, &self.backup_path);
+        LoadOutcome::Recovered {
+            state: StateFile::default(),
+            message: RECOVERY_MESSAGE.to_owned(),
+        }
+    }
+
+    pub fn save(&self, state: &StateFile) -> Result<(), String> {
+        let tmp = self.dir.join("state.json.tmp");
+        let attempt = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.dir)?;
+            let mut json = serde_json::to_vec_pretty(state)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+            json.push(b'\n');
+            std::fs::write(&tmp, json)?;
+            std::fs::rename(&tmp, &self.path)
+        };
+        attempt().map_err(|err| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Could not save to {}: {err}", self.path.display())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +207,146 @@ mod tests {
         credit_day_log(&mut log, next, 25);
         assert_eq!(log.get("2026-02-11"), Some(&25));
         assert_eq!(log.get("2026-02-10"), Some(&150));
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ammolite-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn cleanup(dir: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn store_roundtrip_and_paths() {
+        let dir = temp_dir("roundtrip");
+        let store = Store::from_dir(dir.clone());
+        assert_eq!(store.dir, dir);
+        assert_eq!(store.path, dir.join("state.json"));
+        assert_eq!(store.backup_path, dir.join("state.json.bak"));
+
+        let mut state = StateFile::default();
+        state.tasks.push(Task {
+            id: 1,
+            title: "Ship core".to_owned(),
+            done: false,
+            created_at: 1_700_000_000,
+            logged_secs: 90,
+            pomodoros: 1,
+        });
+        state.next_id = 2;
+        state.day_log.insert("2026-02-10".to_owned(), 90);
+        state.settings.theme = Theme::Dark;
+        state.settings.mode = Mode::Flowtime;
+        state.timer = Timer::for_mode(Mode::Flowtime, 1500);
+
+        store.save(&state).unwrap();
+        assert!(!dir.join("state.json.tmp").exists());
+        match store.load() {
+            LoadOutcome::Loaded(loaded) => assert_eq!(loaded, state),
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn missing_file_loads_fresh() {
+        let root = temp_dir("missing");
+        let store = Store::from_dir(root.join("nested"));
+        assert_eq!(store.load(), LoadOutcome::Fresh(StateFile::default()));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn corrupt_json_is_backed_up_and_replaced() {
+        let dir = temp_dir("corrupt");
+        let store = Store::from_dir(dir.clone());
+        let bad = b"{ this is not json";
+        std::fs::write(&store.path, bad).unwrap();
+        std::fs::write(&store.backup_path, b"older backup").unwrap();
+
+        match store.load() {
+            LoadOutcome::Recovered { state, message } => {
+                assert_eq!(state, StateFile::default());
+                assert_eq!(message, RECOVERY_MESSAGE);
+            }
+            other => panic!("expected Recovered, got {other:?}"),
+        }
+        assert!(!store.path.exists());
+        assert_eq!(std::fs::read(&store.backup_path).unwrap(), bad);
+
+        let mut fresh = StateFile::default();
+        fresh.tasks.push(Task {
+            id: 1,
+            title: "Start over".to_owned(),
+            done: false,
+            created_at: 1_700_000_000,
+            logged_secs: 0,
+            pomodoros: 0,
+        });
+        fresh.next_id = 2;
+        store.save(&fresh).unwrap();
+        assert_eq!(store.load(), LoadOutcome::Loaded(fresh));
+        assert_eq!(std::fs::read(&store.backup_path).unwrap(), bad);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn wrong_version_and_non_objects_are_recovered() {
+        let root = temp_dir("version");
+
+        let store = Store::from_dir(root.join("v2"));
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let mut state = StateFile::default();
+        state.version = STATE_VERSION + 1;
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+        assert!(matches!(store.load(), LoadOutcome::Recovered { .. }));
+        assert!(!store.path.exists());
+        assert_eq!(std::fs::read(&store.backup_path).unwrap(), bytes);
+
+        let store = Store::from_dir(root.join("array"));
+        std::fs::create_dir_all(&store.dir).unwrap();
+        std::fs::write(&store.path, b"[1, 2, 3]").unwrap();
+        assert!(matches!(store.load(), LoadOutcome::Recovered { .. }));
+        assert_eq!(std::fs::read(&store.backup_path).unwrap(), b"[1, 2, 3]");
+
+        let store = Store::from_dir(root.join("truncated"));
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let full = serde_json::to_vec(&StateFile::default()).unwrap();
+        let cut = &full[..full.len() / 2];
+        std::fs::write(&store.path, cut).unwrap();
+        assert!(matches!(store.load(), LoadOutcome::Recovered { .. }));
+        assert_eq!(std::fs::read(&store.backup_path).unwrap(), cut);
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn save_failure_reports_error_and_keeps_old_file() {
+        let root = temp_dir("unwritable");
+        let not_a_dir = root.join("not-a-dir");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let store = Store::from_dir(not_a_dir);
+        assert!(store.save(&StateFile::default()).is_err());
+        cleanup(&root);
+
+        // A rename that fails must leave the old state.json untouched.
+        let dir = temp_dir("rename-fail");
+        let store = Store::from_dir(dir.clone());
+        std::fs::create_dir_all(store.path.join("keep")).unwrap();
+        std::fs::write(store.path.join("keep").join("old.txt"), b"old").unwrap();
+        assert!(store.save(&StateFile::default()).is_err());
+        assert_eq!(
+            std::fs::read(store.path.join("keep").join("old.txt")).unwrap(),
+            b"old"
+        );
+        cleanup(&dir);
     }
 }
