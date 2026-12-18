@@ -15,6 +15,7 @@ Screenshots referenced below are in `docs/screenshots/`. Inputs are written as `
 | Lints | `cargo clippy --all-targets` | 0 warnings |
 | Formatting | `cargo fmt --check` | clean |
 | Release build | `cargo build --release` | clean, binary at `target/release/ammolite` |
+| Windows cross-check | `cargo check --target x86_64-pc-windows-gnu` | clean (compile check only; not run on Windows) |
 
 Tests cover the timer state machine (mode transitions, pause and resume, restart catch-up, midnight and multi-transition clamping, day attribution and breakdown), persistence (atomic save through tmp and rename, corrupt JSON and wrong version recovery to `.bak`, save failure keeping the old file, failed save preserving in-memory state and clearing on the next success), task operations, shortcut routing and focus, AccessKit widget info, copy strings, and contrast ratios. `ui::widgets::tests::interactive_text_states_meet_wcag_aa` locks the interactive text state ratios at 4.5:1 or higher in both themes.
 
@@ -106,6 +107,7 @@ Each row was exercised against the release binary with real pointer or key event
 | Window title | Running, paused, idle | `{mm:ss} · Ammolite` running or paused, `Ammolite` idle |
 | Window size | Resize | Default 430 x 760; minimum 360 x 520; wide 1000 x 720; layout switches at 780 px inner width |
 | Window resize scroll | Narrow and wide | `0 open` and row counts are not clipped by the scrollbar after switching to solid scroll style |
+| Default data directory | Launch with `XDG_DATA_HOME` set and no `AMMOLITE_DATA_DIR`, add a task | State written to `$XDG_DATA_HOME/ammolite/state.json` |
 
 ### Keyboard and focus pass (Task 9 repeat on final build)
 
@@ -176,7 +178,7 @@ A fresh-context review subagent was launched against `master` with no shared con
 - Persistence: atomic write uses tmp file plus rename, with `MoveFileExW` replace-existing and write-through on Windows; corrupt and wrong version files move to `.bak`; failed saves keep the app usable.
 - Keyboard: Tab order, Esc neutral, typing safety, focus reveal, and locked shortcuts while active were exercised live.
 - Layout: 360 x 520, 430 x 760 and 1000 x 720 in both themes; solid scrollbar removed the floating scrollbar overlap over the `{n} open` count.
-- Known unresolved limits are recorded in `README.md`: single-instance last-writer-wins, English-only UI, local-day attribution at log time, and Windows runtime not exercised on this Linux host.
+- Known unresolved limits are recorded in `README.md`: single-instance last-writer-wins, English-only UI, local-day attribution at log time, and Windows runtime not exercised on this Linux host (the Windows target only passed `cargo check`).
 
 ## Antislop Delivery Gate
 

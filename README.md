@@ -91,7 +91,7 @@ Focused controls receive a 2 px accent focus ring. The ledger legend shows the f
 - No sound, notifications, tray icon, idle detection, or login autostart.
 - No projects, tags, notes, estimates, settings page, accounts, or sync.
 - Clock jumps that would replay more than 64 timer transitions are clamped back to idle and focus instead of catching up indefinitely.
-- The Windows atomic replace path uses `MoveFileExW`; runtime verification in this repository was done on Linux only.
+- The Windows atomic replace path uses `MoveFileExW`. It passes `cargo check --target x86_64-pc-windows-gnu` on this host, but runtime verification was done on Linux only.
 - Custom-painted controls expose AccessKit roles, labels, and selected/disabled states, but a full screen-reader test pass is out of scope for the core.
 - Hairline borders (approximately 1.3:1 to 1.4:1 against the background by design) carry the quiet paper look; text and the accent focus ring meet the contrast targets documented in `docs/verification.md`.
 
