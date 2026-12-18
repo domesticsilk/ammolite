@@ -72,9 +72,7 @@ pub(crate) fn dial_with_line(
     }
 
     let timer = &state.timer;
-    let clock_secs = if timer.status == Status::Idle {
-        timer.target_secs
-    } else if timer.mode == Mode::Flowtime {
+    let clock_secs = if timer.mode == Mode::Flowtime && timer.phase == Phase::Focus {
         timer.now_elapsed(now)
     } else {
         timer.remaining(now)

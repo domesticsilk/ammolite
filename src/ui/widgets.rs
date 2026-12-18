@@ -259,7 +259,7 @@ pub fn text_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font(Weight::Semibold, 12.5), color);
-    let width = galley.size().x + 12.0;
+    let width = (galley.size().x + 12.0).max(44.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), sense);
     let painter = ui.painter();

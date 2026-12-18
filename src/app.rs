@@ -1,5 +1,4 @@
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme};
-use crate::theme;
 use crate::timer::{self, Mode, Notice, Status, Timer};
 
 pub fn unix_now() -> i64 {
@@ -42,7 +41,7 @@ pub struct App {
     pub save_error: Option<String>,
     pub notice: Option<Notice>,
     pub edit_focus_pending: bool,
-    last_theme: Option<Theme>,
+    pub(crate) last_theme: Option<Theme>,
     last_title: String,
 }
 
@@ -298,18 +297,33 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = unix_now();
         self.tick(now);
-        let theme = self.state.settings.theme;
-        if self.last_theme != Some(theme) {
-            theme::apply(ctx, theme);
-            self.last_theme = Some(theme);
+        let title = window_title(self, now);
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+        if self.state.timer.status == Status::Running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            ui.label("Ammolite");
-        });
+        let now = unix_now();
+        crate::ui::frame(ui, self, now);
     }
+}
+
+fn window_title(app: &App, now: i64) -> String {
+    let timer = &app.state.timer;
+    if timer.status == Status::Idle {
+        return "Ammolite".to_owned();
+    }
+    let secs = if timer.mode == Mode::Flowtime && timer.phase == timer::Phase::Focus {
+        timer.now_elapsed(now)
+    } else {
+        timer.remaining(now)
+    };
+    format!("{} · Ammolite", timer::fmt_clock(secs))
 }
 
 #[cfg(test)]
