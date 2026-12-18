@@ -1,6 +1,6 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Label, Layout, Pos2, Rect, Response, RichText,
-    Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Label, Layout, Pos2, Rect, Response,
+    RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::app::{App, Focus};
@@ -30,9 +30,7 @@ fn console_body(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Pal
     ui.add_space(8.0);
 
     let diameter = dial::ring_diameter(column_width);
-    let notice_line = app.notice.map(notice_dial);
-    let line_override = notice_line.map(|text| (text, p.ink_muted));
-    dial::dial_with_line(ui, diameter, &app.state, now, line_override, p);
+    dial::dial_with_line(ui, diameter, &app.state, now, dial_line(app, p), p);
 
     ui.add_space(8.0);
     mode_track(ui, app, column_width, p);
@@ -96,7 +94,8 @@ fn context_line(ui: &mut Ui, app: &App, p: &Palette) {
 
 fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let idle = app.state.timer.status == Status::Idle;
-    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(width, MODE_TRACK_HEIGHT), Sense::hover());
+    let (track_rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, MODE_TRACK_HEIGHT), Sense::hover());
     let painter = ui.painter();
     painter.rect_stroke(
         track_rect,
@@ -225,13 +224,7 @@ fn countdown_row(ui: &mut Ui, app: &mut App, p: &Palette) {
     }
 }
 
-fn step_button(
-    ui: &mut Ui,
-    glyph: &str,
-    enabled: bool,
-    label: &str,
-    p: &Palette,
-) -> Response {
+fn step_button(ui: &mut Ui, glyph: &str, enabled: bool, label: &str, p: &Palette) -> Response {
     let sense = Sense::click();
     let (rect, response) = widgets::allocate(ui, Vec2::splat(ROW_HEIGHT), sense, enabled);
     let painter = ui.painter();
@@ -292,12 +285,25 @@ fn flowtime_row(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     }
 }
 
+fn dial_line(app: &App, p: &Palette) -> Option<(&'static str, Color32)> {
+    if let Some(notice) = app.notice {
+        Some((notice_dial(notice), p.ink_muted))
+    } else if app.state.timer.status == Status::Idle && !has_selected_open_task(app) {
+        Some(("Select a task to begin", p.ink_muted))
+    } else {
+        None
+    }
+}
+
+fn has_selected_open_task(app: &App) -> bool {
+    app.selected
+        .is_some_and(|id| app.state.tasks.iter().any(|t| t.id == id && !t.done))
+}
+
 fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let status = app.state.timer.status;
     let busy = status != Status::Idle;
-    let has_task = app
-        .selected
-        .is_some_and(|id| app.state.tasks.iter().any(|t| t.id == id && !t.done));
+    let has_task = has_selected_open_task(app);
     let primary_enabled = busy || has_task;
     let primary_label = match status {
         Status::Idle => "Start",
@@ -384,10 +390,7 @@ fn cycle_text(done: u32) -> String {
 }
 
 fn flow_hint() -> String {
-    format!(
-        "{} minutes of focus suggests a break",
-        FLOW_BREAK_CUE / 60
-    )
+    format!("{} minutes of focus suggests a break", FLOW_BREAK_CUE / 60)
 }
 
 fn flow_due_text() -> String {
@@ -416,18 +419,9 @@ mod tests {
 
     #[test]
     fn cycle_copy_switches_during_long_break() {
-        assert_eq!(
-            cycle_text(0),
-            "0 of 4 work sessions · next long break 15m"
-        );
-        assert_eq!(
-            cycle_text(2),
-            "2 of 4 work sessions · next long break 15m"
-        );
-        assert_eq!(
-            cycle_text(3),
-            "3 of 4 work sessions · next long break 15m"
-        );
+        assert_eq!(cycle_text(0), "0 of 4 work sessions · next long break 15m");
+        assert_eq!(cycle_text(2), "2 of 4 work sessions · next long break 15m");
+        assert_eq!(cycle_text(3), "3 of 4 work sessions · next long break 15m");
         assert_eq!(cycle_text(4), "4 of 4 work sessions · long break 15m");
         assert_eq!(cycle_text(9), "4 of 4 work sessions · long break 15m");
     }
@@ -457,5 +451,28 @@ mod tests {
         assert_eq!(mode_label(Mode::Countdown), "Countdown");
         assert_eq!(phase_label(Phase::Focus), "Focus");
         assert_eq!(phase_label(Phase::Break), "Break");
+    }
+
+    #[test]
+    fn idle_dial_line_prompts_only_without_selected_task() {
+        let p = crate::theme::palette(crate::model::Theme::Light);
+        let dir =
+            std::env::temp_dir().join(format!("ammolite-console-test-{}", std::process::id()));
+        let store = crate::model::Store::from_dir(dir.clone());
+        let mut app = App::new(store, 1_700_000_000);
+        assert_eq!(
+            dial_line(&app, &p).map(|(text, _)| text),
+            Some("Select a task to begin")
+        );
+        app.add_text = "Task".to_owned();
+        app.add_task(1_700_000_000);
+        app.selected = Some(app.state.tasks[0].id);
+        assert_eq!(dial_line(&app, &p), None);
+        app.notice = Some(Notice::CountdownFinished);
+        assert_eq!(
+            dial_line(&app, &p).map(|(text, _)| text),
+            Some("Countdown finished")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

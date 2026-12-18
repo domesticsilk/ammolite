@@ -285,8 +285,7 @@ pub fn advance(state: &mut StateFile, now: i64) -> Vec<Notice> {
             .timer
             .target_secs
             .saturating_sub(state.timer.elapsed_secs);
-        let completion_ts =
-            started.saturating_add(remaining_at_start.min(i64::MAX as u64) as i64);
+        let completion_ts = started.saturating_add(remaining_at_start.min(i64::MAX as u64) as i64);
         if now < completion_ts {
             break;
         }
@@ -358,12 +357,7 @@ pub fn advance(state: &mut StateFile, now: i64) -> Vec<Notice> {
 
 pub fn fmt_clock(secs: u64) -> String {
     if secs >= 3600 {
-        format!(
-            "{}:{:02}:{:02}",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60
-        )
+        format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
     } else {
         format!("{:02}:{:02}", secs / 60, secs % 60)
     }
@@ -723,7 +717,10 @@ mod tests {
         assert!(!step_countdown(&mut s, -1));
         assert_eq!(s.settings.countdown_secs, COUNTDOWN_MAX);
 
-        assert_eq!(Timer::for_mode(Mode::Countdown, 50).target_secs, COUNTDOWN_MIN);
+        assert_eq!(
+            Timer::for_mode(Mode::Countdown, 50).target_secs,
+            COUNTDOWN_MIN
+        );
         assert_eq!(
             Timer::for_mode(Mode::Countdown, 999_999).target_secs,
             COUNTDOWN_MAX
@@ -831,16 +828,18 @@ mod tests {
 
     #[test]
     fn missing_task_credits_only_day_log() {
-        let mut s = StateFile::default();
-        s.timer = Timer {
-            mode: Mode::Pomodoro,
-            phase: Phase::Focus,
-            status: Status::Running,
-            task_id: Some(999),
-            target_secs: POMODORO_WORK,
-            elapsed_secs: 0,
-            run_started_at: Some(T0),
-            cycle_done: 0,
+        let mut s = StateFile {
+            timer: Timer {
+                mode: Mode::Pomodoro,
+                phase: Phase::Focus,
+                status: Status::Running,
+                task_id: Some(999),
+                target_secs: POMODORO_WORK,
+                elapsed_secs: 0,
+                run_started_at: Some(T0),
+                cycle_done: 0,
+            },
+            ..StateFile::default()
         };
         let notices = advance(&mut s, T0 + POMODORO_WORK as i64);
         assert_eq!(notices, vec![Notice::WorkFinished]);

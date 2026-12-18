@@ -585,12 +585,7 @@ impl App {
             .selected
             .is_some_and(|id| self.state.tasks.iter().any(|t| t.id == id && !t.done));
         if !valid {
-            self.selected = self
-                .state
-                .tasks
-                .iter()
-                .find(|t| !t.done)
-                .map(|t| t.id);
+            self.selected = self.state.tasks.iter().find(|t| !t.done).map(|t| t.id);
         }
     }
 
@@ -608,7 +603,9 @@ impl App {
         if open.is_empty() {
             return;
         }
-        let index = self.selected.and_then(|id| open.iter().position(|&x| x == id));
+        let index = self
+            .selected
+            .and_then(|id| open.iter().position(|&x| x == id));
         let next = match index {
             Some(index) => (index as i32 + delta).clamp(0, open.len() as i32 - 1) as usize,
             None if delta >= 0 => 0,
@@ -701,17 +698,16 @@ mod tests {
     use super::*;
     use crate::model::{today_key, Task, RECOVERY_MESSAGE};
     use crate::timer::{
-        COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK, FLOW_BREAK_CUE, Mode, Notice, Phase, POMODORO_WORK,
+        Mode, Notice, Phase, COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK, FLOW_BREAK_CUE,
+        POMODORO_WORK,
     };
     use std::path::PathBuf;
 
     const T0: i64 = 1_700_000_000;
 
     fn temp_store(name: &str) -> (Store, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "ammolite-test-app-{}-{name}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ammolite-test-app-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         (Store::from_dir(root.clone()), root)
@@ -837,7 +833,10 @@ mod tests {
         let task = app.state.tasks.iter().find(|t| t.id == 2).unwrap();
         assert_eq!(task.title, expected);
         assert_eq!(task.title.chars().count(), 120);
-        assert_eq!(task.title.chars().collect::<Vec<_>>(), input.chars().take(120).collect::<Vec<_>>());
+        assert_eq!(
+            task.title.chars().collect::<Vec<_>>(),
+            input.chars().take(120).collect::<Vec<_>>()
+        );
         // Second add prepends and does not replace the existing selection.
         assert_eq!(app.state.tasks[0].id, 2);
         assert_eq!(app.selected, Some(1));
@@ -1395,7 +1394,15 @@ mod tests {
         key(&mut app, Key::Enter, T0 + 100);
         assert_eq!(app.state.timer.status, Status::Idle);
         assert_eq!(app.focus, Focus::Primary);
-        assert!(app.state.tasks.iter().find(|t| t.id == 1).unwrap().logged_secs > 0);
+        assert!(
+            app.state
+                .tasks
+                .iter()
+                .find(|t| t.id == 1)
+                .unwrap()
+                .logged_secs
+                > 0
+        );
 
         app.focus = Focus::Theme;
         let theme = app.state.settings.theme;
@@ -1469,7 +1476,12 @@ mod tests {
         key(&mut app, Key::S, T0 + 60);
         assert_eq!(app.state.timer.status, Status::Idle);
         assert_eq!(
-            app.state.tasks.iter().find(|t| t.id == 3).unwrap().logged_secs,
+            app.state
+                .tasks
+                .iter()
+                .find(|t| t.id == 3)
+                .unwrap()
+                .logged_secs,
             40
         );
 

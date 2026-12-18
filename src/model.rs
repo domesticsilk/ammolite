@@ -85,6 +85,7 @@ pub fn credit_day_log(log: &mut BTreeMap<String, u64>, ts: i64, secs: u64) {
     *entry = entry.saturating_add(secs);
 }
 
+// shortcut: two processes sharing this data dir are last-writer-wins, add a single-instance lock if multi-window becomes supported.
 #[derive(Clone, Debug)]
 pub struct Store {
     pub dir: PathBuf,
@@ -97,6 +98,12 @@ pub enum LoadOutcome {
     Fresh(StateFile),
     Loaded(StateFile),
     Recovered { state: StateFile, message: String },
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Store {
@@ -250,10 +257,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "ammolite-test-{}-{name}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("ammolite-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -346,8 +350,10 @@ mod tests {
 
         let store = Store::from_dir(root.join("v2"));
         std::fs::create_dir_all(&store.dir).unwrap();
-        let mut state = StateFile::default();
-        state.version = STATE_VERSION + 1;
+        let state = StateFile {
+            version: STATE_VERSION + 1,
+            ..StateFile::default()
+        };
         let bytes = serde_json::to_vec(&state).unwrap();
         std::fs::write(&store.path, &bytes).unwrap();
         assert!(matches!(store.load(), LoadOutcome::Recovered { .. }));

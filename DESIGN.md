@@ -1,4 +1,4 @@
-# Ammolite — Design Direction
+# Ammolite: Design Direction
 
 Name: **Ammolite** (chosen by the product owner). It appears in the window title, top-left wordmark, and data directory.
 

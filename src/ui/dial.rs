@@ -16,13 +16,7 @@ pub fn filled_blocks(timer: &Timer, now: i64) -> usize {
     ((timer.ring_fraction(now) * 60.0).round() as usize).min(60)
 }
 
-pub fn dial(
-    ui: &mut Ui,
-    diameter: f32,
-    state: &StateFile,
-    now: i64,
-    p: &Palette,
-) -> Response {
+pub fn dial(ui: &mut Ui, diameter: f32, state: &StateFile, now: i64, p: &Palette) -> Response {
     dial_with_line(ui, diameter, state, now, None, p)
 }
 

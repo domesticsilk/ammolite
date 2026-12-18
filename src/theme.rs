@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextStyle,
-    Visuals,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke,
+    TextStyle, Visuals,
 };
 
 use crate::model::Theme;
@@ -102,10 +102,9 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Proportional, family("archivo-regular"));
-    fonts.families.insert(
-        FontFamily::Name("medium".into()),
-        family("archivo-medium"),
-    );
+    fonts
+        .families
+        .insert(FontFamily::Name("medium".into()), family("archivo-medium"));
     fonts.families.insert(
         FontFamily::Name("semibold".into()),
         family("archivo-semibold"),
@@ -176,13 +175,24 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
 
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|style| {
-        style.text_styles.insert(TextStyle::Body, font(Weight::Regular, 15.0));
-        style.text_styles.insert(TextStyle::Button, font(Weight::Semibold, 14.0));
-        style.text_styles.insert(TextStyle::Small, font(Weight::Medium, 12.5));
-        style.text_styles.insert(TextStyle::Heading, font(Weight::Semibold, 20.0));
-        style.text_styles.insert(TextStyle::Monospace, font(Weight::Regular, 14.0));
+        style
+            .text_styles
+            .insert(TextStyle::Body, font(Weight::Regular, 15.0));
+        style
+            .text_styles
+            .insert(TextStyle::Button, font(Weight::Semibold, 14.0));
+        style
+            .text_styles
+            .insert(TextStyle::Small, font(Weight::Medium, 12.5));
+        style
+            .text_styles
+            .insert(TextStyle::Heading, font(Weight::Semibold, 20.0));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, font(Weight::Regular, 14.0));
         style.spacing.button_padding = egui::vec2(14.0, 10.0);
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.scroll = egui::style::ScrollStyle::solid();
     });
 }
 

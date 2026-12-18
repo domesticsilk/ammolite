@@ -5,12 +5,7 @@ use egui::{
 
 use crate::theme::{font, Palette, Weight};
 
-pub(crate) fn allocate(
-    ui: &mut Ui,
-    size: Vec2,
-    sense: Sense,
-    enabled: bool,
-) -> (Rect, Response) {
+pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> (Rect, Response) {
     if enabled {
         ui.allocate_exact_size(size, sense)
     } else {
@@ -61,7 +56,11 @@ pub fn button(
         Kind::Primary => 120.0,
         Kind::Secondary => 88.0,
     };
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let width = (galley.size().x + 36.0).max(min_width);
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let painter = ui.painter();
@@ -74,9 +73,9 @@ pub fn button(
                 (p.surface, Stroke::new(1.0, p.line), p.ink_muted)
             } else {
                 let fill = if pressed {
-                    mix(p.accent, p.on_accent, 0.22)
+                    mix(p.accent, p.ink, 0.18)
                 } else if hovered {
-                    mix(p.accent, p.on_accent, 0.12)
+                    mix(p.accent, p.ink, 0.10)
                 } else {
                     p.accent
                 };
@@ -127,7 +126,11 @@ pub fn checkbox(
     p: &Palette,
     label: &str,
 ) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = allocate(ui, Vec2::new(44.0, 44.0), sense, enabled);
     let box_rect = Rect::from_center_size(rect.center(), Vec2::new(18.0, 18.0));
     let painter = ui.painter();
@@ -137,11 +140,11 @@ pub fn checkbox(
 
     if checked {
         let fill = if !enabled {
-            mix(p.accent, p.bg, 0.45)
+            p.ink_muted
         } else if pressed {
-            mix(p.accent, p.on_accent, 0.22)
+            mix(p.accent, p.ink, 0.18)
         } else if hovered {
-            mix(p.accent, p.on_accent, 0.12)
+            mix(p.accent, p.ink, 0.10)
         } else {
             p.accent
         };
@@ -209,7 +212,11 @@ pub fn segment_sized(
     enabled: bool,
     p: &Palette,
 ) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let inner = rect.shrink(2.0);
     let painter = ui.painter();
@@ -235,7 +242,7 @@ pub fn segment_sized(
     let text_color = if active {
         p.bg
     } else if !enabled {
-        mix(p.ink_muted, p.bg, 0.25)
+        p.ink_muted
     } else if hovered {
         p.ink
     } else {
@@ -282,7 +289,11 @@ pub fn text_button(
     p: &Palette,
 ) -> Response {
     let width = text_button_width(ui, label);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let painter = ui.painter();
     let color = if enabled { color } else { p.ink_muted };
@@ -297,7 +308,10 @@ pub fn text_button(
     if hovered {
         let y = text_rect.bottom() + 2.0;
         painter.line_segment(
-            [Pos2::new(text_rect.left(), y), Pos2::new(text_rect.right(), y)],
+            [
+                Pos2::new(text_rect.left(), y),
+                Pos2::new(text_rect.right(), y),
+            ],
             Stroke::new(1.0, color),
         );
     }
@@ -309,5 +323,47 @@ pub fn text_button(
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Theme;
+    use crate::theme::{contrast, palette};
+
+    #[test]
+    fn interactive_text_states_meet_wcag_aa() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let p = palette(theme);
+            for (label, fill) in [
+                ("primary rest", p.accent),
+                ("primary hover", mix(p.accent, p.ink, 0.10)),
+                ("primary pressed", mix(p.accent, p.ink, 0.18)),
+            ] {
+                let ratio = contrast(p.on_accent, fill);
+                assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2} < 4.5");
+            }
+            for (label, fill) in [
+                ("segment hover", mix(p.ink, p.bg, 0.08)),
+                ("segment pressed", mix(p.ink, p.bg, 0.18)),
+            ] {
+                let ratio = contrast(p.bg, fill);
+                assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2} < 4.5");
+            }
+            for (label, fg, bg) in [
+                ("disabled segment", p.ink_muted, p.bg),
+                ("active row title on bg", mix(p.ink, p.bg, 0.38), p.bg),
+                (
+                    "active row title on surface",
+                    mix(p.ink, p.bg, 0.38),
+                    p.surface,
+                ),
+                ("disabled checked box", p.on_accent, p.ink_muted),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2} < 4.5");
+            }
+        }
     }
 }

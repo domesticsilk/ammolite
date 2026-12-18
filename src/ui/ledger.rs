@@ -1,9 +1,9 @@
+use egui::text::LayoutJob;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Pos2,
     Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
     WidgetInfo,
 };
-use egui::text::LayoutJob;
 
 use crate::app::{App, Focus};
 use crate::model::Task;
@@ -60,13 +60,7 @@ pub fn ledger(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     if done_count > 0 {
         done_fold(ui, app, done_count, width, p);
         if app.done_open {
-            let done: Vec<Task> = app
-                .state
-                .tasks
-                .iter()
-                .filter(|t| t.done)
-                .cloned()
-                .collect();
+            let done: Vec<Task> = app.state.tasks.iter().filter(|t| t.done).cloned().collect();
             for task in &done {
                 done_row(ui, app, task, now, width, p);
             }
@@ -154,10 +148,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let active = app.timer_active();
     let bound = active && app.state.timer.task_id == Some(task.id);
     let selected = app.selected == Some(task.id);
-    let editing_this = app
-        .editing
-        .as_ref()
-        .is_some_and(|e| e.task_id == task.id);
+    let editing_this = app.editing.as_ref().is_some_and(|e| e.task_id == task.id);
     let sense = Sense::click();
     let (row_rect, row_resp) = widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), sense, !active);
     let row_hovered = ui.rect_contains_pointer(row_rect);
@@ -214,7 +205,10 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let title_max_w = (time_left - 8.0 - title_text_x).max(20.0);
     let title_rect = Rect::from_min_max(
         Pos2::new(title_x, row_rect.top() + 2.0),
-        Pos2::new((time_left - 4.0).max(title_x + 20.0), row_rect.bottom() - 2.0),
+        Pos2::new(
+            (time_left - 4.0).max(title_x + 20.0),
+            row_rect.bottom() - 2.0,
+        ),
     );
 
     let title_color = if active {
@@ -270,9 +264,8 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             app.focus = Focus::Row;
         }
     }
-    row_resp.widget_info(|| {
-        WidgetInfo::selected(Role::Button, !active, selected, task.title.clone())
-    });
+    row_resp
+        .widget_info(|| WidgetInfo::selected(Role::Button, !active, selected, task.title.clone()));
     if active {
         row_resp.on_disabled_hover_text(TOOLTIP);
     }
@@ -285,7 +278,13 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         inline_edit(ui, app, now, edit_rect, p);
     } else {
         let color = title_color;
-        let title_galley = truncated(ui, &task.title, font(Weight::Medium, 15.0), color, title_max_w);
+        let title_galley = truncated(
+            ui,
+            &task.title,
+            font(Weight::Medium, 15.0),
+            color,
+            title_max_w,
+        );
         let pos = Pos2::new(
             title_text_x,
             row_rect.center().y - title_galley.size().y / 2.0,
@@ -294,16 +293,30 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     }
 
     if !active && (row_hovered || selected) {
-        let resp = ui.interact(del_rect, ui.scope_id().with(("row_delete", task.id)), Sense::click());
+        let resp = ui.interact(
+            del_rect,
+            ui.scope_id().with(("row_delete", task.id)),
+            Sense::click(),
+        );
         let hovered = resp.hovered();
         let color = if hovered { p.danger } else { p.ink_muted };
         let center = del_rect.center();
         let arm = 5.0;
         let stroke = Stroke::new(1.5, color);
-        ui.painter()
-            .line_segment([Pos2::new(center.x - arm, center.y - arm), Pos2::new(center.x + arm, center.y + arm)], stroke);
-        ui.painter()
-            .line_segment([Pos2::new(center.x + arm, center.y - arm), Pos2::new(center.x - arm, center.y + arm)], stroke);
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x - arm, center.y - arm),
+                Pos2::new(center.x + arm, center.y + arm),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x + arm, center.y - arm),
+                Pos2::new(center.x - arm, center.y + arm),
+            ],
+            stroke,
+        );
         if hovered {
             ui.painter().rect_stroke(
                 del_rect.shrink(4.0),
@@ -362,9 +375,7 @@ fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
     }
     if escape {
         app.cancel_edit();
-    } else if enter {
-        app.commit_edit(now);
-    } else if response.lost_focus() {
+    } else if enter || response.lost_focus() {
         app.commit_edit(now);
     } else if response.has_focus() {
         widgets::focus_ring(ui.painter(), response.rect, 2, p);
@@ -375,7 +386,8 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
     let hovered = resp.hovered();
     if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::same(2), p.surface);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(2), p.surface);
     }
     let center = Pos2::new(rect.left() + 18.0, rect.center().y);
     let points = if app.done_open {
@@ -404,7 +416,11 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
         widgets::focus_ring(ui.painter(), rect.shrink(1.0), 2, p);
         app.reveal_focus(ui, rect);
     }
-    let state = if app.done_open { "expanded" } else { "collapsed" };
+    let state = if app.done_open {
+        "expanded"
+    } else {
+        "collapsed"
+    };
     let label = format!("Done ({done_count}), {state}");
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -461,7 +477,13 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let title_x = cb_rect.right() + 2.0;
     let title_max_w = (time_left - 8.0 - title_x).max(20.0);
     let title_color = p.ink_muted;
-    let galley = truncated(ui, &task.title, font(Weight::Medium, 15.0), title_color, title_max_w);
+    let galley = truncated(
+        ui,
+        &task.title,
+        font(Weight::Medium, 15.0),
+        title_color,
+        title_max_w,
+    );
     let pos = Pos2::new(title_x, row_rect.center().y - galley.size().y / 2.0);
     let size = galley.size();
     ui.painter().galley(pos, galley, title_color);
@@ -489,24 +511,36 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         cb_resp.on_disabled_hover_text(TOOLTIP);
     }
 
-    row_resp.widget_info(|| {
-        WidgetInfo::selected(Role::Button, !active, false, task.title.clone())
-    });
+    row_resp.widget_info(|| WidgetInfo::selected(Role::Button, !active, false, task.title.clone()));
     if active {
         row_resp.on_disabled_hover_text(TOOLTIP);
     }
 
     if !active {
-        let resp = ui.interact(del_rect, ui.scope_id().with(("done_delete", task.id)), Sense::click());
+        let resp = ui.interact(
+            del_rect,
+            ui.scope_id().with(("done_delete", task.id)),
+            Sense::click(),
+        );
         let hovered = resp.hovered();
         let color = if hovered { p.danger } else { p.ink_muted };
         let center = del_rect.center();
         let arm = 5.0;
         let stroke = Stroke::new(1.5, color);
-        ui.painter()
-            .line_segment([Pos2::new(center.x - arm, center.y - arm), Pos2::new(center.x + arm, center.y + arm)], stroke);
-        ui.painter()
-            .line_segment([Pos2::new(center.x + arm, center.y - arm), Pos2::new(center.x - arm, center.y + arm)], stroke);
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x - arm, center.y - arm),
+                Pos2::new(center.x + arm, center.y + arm),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x + arm, center.y - arm),
+                Pos2::new(center.x - arm, center.y + arm),
+            ],
+            stroke,
+        );
         if hovered {
             ui.painter().rect_stroke(
                 del_rect.shrink(4.0),
@@ -524,7 +558,13 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     }
 }
 
-fn truncated(ui: &Ui, text: &str, font_id: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+fn truncated(
+    ui: &Ui,
+    text: &str,
+    font_id: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::simple(text.to_owned(), font_id, color, width.max(1.0));
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;

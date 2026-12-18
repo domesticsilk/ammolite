@@ -1,4 +1,4 @@
-# Ammolite core — design
+# Ammolite core: design
 
 Date: 2026-12-18
 Status: awaiting approval

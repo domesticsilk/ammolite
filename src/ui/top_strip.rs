@@ -1,4 +1,4 @@
-use egui::{Align, Align2, Layout, Pos2, Rect, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, Role};
+use egui::{Align, Align2, Layout, Pos2, Rect, Role, Stroke, Ui, UiBuilder, Vec2, WidgetInfo};
 
 use crate::app::{App, Focus};
 use crate::model::today_key;
@@ -20,12 +20,7 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let width = ui.available_width();
     let two_row = width < STRIP_WIDTH_FOR_ONE_ROW;
     let h = height(width);
-    let today_secs = app
-        .state
-        .day_log
-        .get(&today_key(now))
-        .copied()
-        .unwrap_or(0);
+    let today_secs = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
     let focus_label = format!("Focus today {}", fmt_total(today_secs));
     let action = match app.state.settings.theme {
         crate::model::Theme::Light => "Dark",
@@ -92,24 +87,13 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             let focused = app.focus == Focus::Theme;
-            let response = widgets::text_button(
-                &mut button_ui,
-                action,
-                p.ink,
-                focused,
-                true,
-                p,
-            );
+            let response = widgets::text_button(&mut button_ui, action, p.ink, focused, true, p);
             if response.clicked() {
                 app.toggle_theme();
                 app.focus = Focus::Theme;
             }
             response.widget_info(|| {
-                WidgetInfo::labeled(
-                    Role::Button,
-                    true,
-                    format!("Switch to {action} theme"),
-                )
+                WidgetInfo::labeled(Role::Button, true, format!("Switch to {action} theme"))
             });
         });
 }

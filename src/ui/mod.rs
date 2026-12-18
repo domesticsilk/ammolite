@@ -35,7 +35,7 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
             if window_width >= BREAKPOINT {
                 wide(ui, app, now, w, &p);
             } else {
-                narrow(ui, app, now, w, &p);
+                narrow(ui, app, now, &p);
             }
         });
 }
@@ -118,7 +118,8 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
                     .id_salt("ledger_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_width(ledger_width);
+                        let width = ui.available_width();
+                        ui.set_width(width);
                         ledger::ledger(ui, app, now, p);
                     });
             },
@@ -132,19 +133,21 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
                     .id_salt("console_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_width(console_width);
-                        console::console(ui, app, now, console_width, p);
+                        let width = ui.available_width();
+                        ui.set_width(width);
+                        console::console(ui, app, now, width, p);
                     });
             },
         );
     });
 }
 
-fn narrow(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
+fn narrow(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     ScrollArea::vertical()
         .id_salt("main_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let column_width = ui.available_width();
             ui.set_width(column_width);
             console::console(ui, app, now, column_width, p);
             ui.add_space(20.0);
@@ -158,9 +161,5 @@ fn narrow(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) 
 
 #[allow(dead_code)]
 fn today_secs(app: &App, now: i64) -> u64 {
-    app.state
-        .day_log
-        .get(&today_key(now))
-        .copied()
-        .unwrap_or(0)
+    app.state.day_log.get(&today_key(now)).copied().unwrap_or(0)
 }
