@@ -1,0 +1,885 @@
+use serde::{Deserialize, Serialize};
+
+use crate::model::{credit_day_log, StateFile};
+
+pub const POMODORO_WORK: u64 = 1500;
+pub const POMODORO_SHORT_BREAK: u64 = 300;
+pub const POMODORO_LONG_BREAK: u64 = 900;
+pub const POMODORO_CYCLE: u32 = 4;
+pub const FLOW_BREAK_CUE: u64 = 1500;
+pub const FLOW_BREAK: u64 = 300;
+pub const FLOW_RING: u64 = 3600;
+pub const COUNTDOWN_DEFAULT: u64 = 1500;
+pub const COUNTDOWN_STEP: u64 = 300;
+pub const COUNTDOWN_MIN: u64 = 300;
+pub const COUNTDOWN_MAX: u64 = 10800;
+pub const ADVANCE_CAP: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Pomodoro,
+    Flowtime,
+    Countdown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Focus,
+    Break,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    #[default]
+    Idle,
+    Running,
+    Paused,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Timer {
+    pub mode: Mode,
+    pub phase: Phase,
+    pub status: Status,
+    pub task_id: Option<u64>,
+    pub target_secs: u64,
+    pub elapsed_secs: u64,
+    pub run_started_at: Option<i64>,
+    pub cycle_done: u32,
+}
+
+impl Timer {
+    pub fn for_mode(mode: Mode, countdown_secs: u64) -> Timer {
+        let target_secs = match mode {
+            Mode::Pomodoro => POMODORO_WORK,
+            Mode::Flowtime => 0,
+            Mode::Countdown => countdown_secs.clamp(COUNTDOWN_MIN, COUNTDOWN_MAX),
+        };
+        Timer {
+            mode,
+            phase: Phase::Focus,
+            status: Status::Idle,
+            task_id: None,
+            target_secs,
+            elapsed_secs: 0,
+            run_started_at: None,
+            cycle_done: 0,
+        }
+    }
+
+    pub fn now_elapsed(&self, now: i64) -> u64 {
+        match (self.status, self.run_started_at) {
+            (Status::Running, Some(started)) => self
+                .elapsed_secs
+                .saturating_add(now.saturating_sub(started).max(0) as u64),
+            _ => self.elapsed_secs,
+        }
+    }
+
+    pub fn remaining(&self, now: i64) -> u64 {
+        self.target_secs.saturating_sub(self.now_elapsed(now))
+    }
+
+    pub fn ring_fraction(&self, now: i64) -> f32 {
+        if self.status == Status::Idle {
+            return 0.0;
+        }
+        let elapsed = self.now_elapsed(now) as f32;
+        if self.mode == Mode::Flowtime && self.phase == Phase::Focus {
+            (elapsed / FLOW_RING as f32).min(1.0)
+        } else if self.target_secs == 0 {
+            0.0
+        } else {
+            (elapsed / self.target_secs as f32).min(1.0)
+        }
+    }
+
+    pub fn break_due(&self, now: i64) -> bool {
+        self.mode == Mode::Flowtime
+            && self.phase == Phase::Focus
+            && self.status != Status::Idle
+            && self.now_elapsed(now) >= FLOW_BREAK_CUE
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    WorkFinished,
+    BreakOver,
+    CountdownFinished,
+}
+
+fn ready_target(state: &StateFile, mode: Mode) -> u64 {
+    match mode {
+        Mode::Pomodoro => POMODORO_WORK,
+        Mode::Flowtime => 0,
+        Mode::Countdown => state
+            .settings
+            .countdown_secs
+            .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX),
+    }
+}
+
+fn credit_focus(
+    state: &mut StateFile,
+    task_id: Option<u64>,
+    secs: u64,
+    ts: i64,
+    count_pomodoro: bool,
+) {
+    if secs == 0 {
+        return;
+    }
+    credit_day_log(&mut state.day_log, ts, secs);
+    if let Some(id) = task_id {
+        if let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) {
+            task.logged_secs = task.logged_secs.saturating_add(secs);
+            if count_pomodoro {
+                task.pomodoros = task.pomodoros.saturating_add(1);
+            }
+        }
+    }
+}
+
+fn reset_idle_focus(state: &mut StateFile, mode: Mode, cycle_done: u32) {
+    state.timer = Timer::for_mode(mode, state.settings.countdown_secs);
+    state.timer.cycle_done = cycle_done;
+}
+
+pub fn start(state: &mut StateFile, selected_task: Option<u64>, now: i64) -> bool {
+    match state.timer.status {
+        Status::Paused => {
+            state.timer.status = Status::Running;
+            state.timer.run_started_at = Some(now);
+            true
+        }
+        Status::Idle => {
+            let Some(id) = selected_task else {
+                return false;
+            };
+            if !state.tasks.iter().any(|t| t.id == id && !t.done) {
+                return false;
+            }
+            let mode = state.timer.mode;
+            let target = ready_target(state, mode);
+            let cycle_done = state.timer.cycle_done;
+            let timer = &mut state.timer;
+            timer.phase = Phase::Focus;
+            timer.status = Status::Running;
+            timer.task_id = Some(id);
+            timer.target_secs = target;
+            timer.elapsed_secs = 0;
+            timer.run_started_at = Some(now);
+            timer.cycle_done = cycle_done;
+            true
+        }
+        Status::Running => false,
+    }
+}
+
+pub fn pause(state: &mut StateFile, now: i64) -> bool {
+    if state.timer.status != Status::Running {
+        return false;
+    }
+    state.timer.elapsed_secs = state.timer.now_elapsed(now);
+    state.timer.run_started_at = None;
+    state.timer.status = Status::Paused;
+    true
+}
+
+pub fn resume(state: &mut StateFile, now: i64) -> bool {
+    if state.timer.status != Status::Paused {
+        return false;
+    }
+    state.timer.status = Status::Running;
+    state.timer.run_started_at = Some(now);
+    true
+}
+
+pub fn stop(state: &mut StateFile, now: i64) -> bool {
+    if state.timer.status == Status::Idle {
+        return false;
+    }
+    let mode = state.timer.mode;
+    let cycle_done = state.timer.cycle_done;
+    if state.timer.phase == Phase::Break {
+        let cycle = if cycle_done >= POMODORO_CYCLE {
+            0
+        } else {
+            cycle_done
+        };
+        reset_idle_focus(state, mode, cycle);
+        return true;
+    }
+    let elapsed = state.timer.now_elapsed(now);
+    let task_id = state.timer.task_id;
+    credit_focus(state, task_id, elapsed, now, false);
+    reset_idle_focus(state, mode, cycle_done);
+    true
+}
+
+pub fn take_break(state: &mut StateFile, now: i64) -> bool {
+    if state.timer.mode != Mode::Flowtime
+        || state.timer.phase != Phase::Focus
+        || state.timer.status == Status::Idle
+    {
+        return false;
+    }
+    let elapsed = state.timer.now_elapsed(now);
+    if elapsed < FLOW_BREAK_CUE {
+        return false;
+    }
+    let task_id = state.timer.task_id;
+    credit_focus(state, task_id, elapsed, now, false);
+    let timer = &mut state.timer;
+    timer.phase = Phase::Break;
+    timer.status = Status::Running;
+    timer.target_secs = FLOW_BREAK;
+    timer.elapsed_secs = 0;
+    timer.run_started_at = Some(now);
+    true
+}
+
+pub fn set_mode(state: &mut StateFile, mode: Mode) -> bool {
+    if state.timer.status != Status::Idle || state.settings.mode == mode {
+        return false;
+    }
+    state.settings.mode = mode;
+    state.timer = Timer::for_mode(mode, state.settings.countdown_secs);
+    true
+}
+
+pub fn step_countdown(state: &mut StateFile, dir: i32) -> bool {
+    if state.timer.status != Status::Idle || state.timer.mode != Mode::Countdown {
+        return false;
+    }
+    let current = state.settings.countdown_secs as i64;
+    let next = (current + dir as i64 * COUNTDOWN_STEP as i64)
+        .clamp(COUNTDOWN_MIN as i64, COUNTDOWN_MAX as i64) as u64;
+    if next == state.settings.countdown_secs {
+        return false;
+    }
+    state.settings.countdown_secs = next;
+    state.timer.target_secs = next;
+    true
+}
+
+pub fn advance(state: &mut StateFile, now: i64) -> Vec<Notice> {
+    let mut notices = Vec::new();
+    let mut steps = 0usize;
+    // Catch-up resolves phases in order at their exact completion timestamps,
+    // so focus is credited to the local day the session actually ended.
+    while state.timer.status == Status::Running {
+        let mode = state.timer.mode;
+        let phase = state.timer.phase;
+        if mode == Mode::Flowtime && phase == Phase::Focus {
+            break;
+        }
+        let started = state.timer.run_started_at.unwrap_or(now);
+        let remaining_at_start = state
+            .timer
+            .target_secs
+            .saturating_sub(state.timer.elapsed_secs);
+        let completion_ts =
+            started.saturating_add(remaining_at_start.min(i64::MAX as u64) as i64);
+        if now < completion_ts {
+            break;
+        }
+        if steps >= ADVANCE_CAP {
+            let cycle = state.timer.cycle_done;
+            state.timer = Timer::for_mode(mode, state.settings.countdown_secs);
+            state.timer.cycle_done = cycle;
+            break;
+        }
+        steps += 1;
+        match phase {
+            Phase::Focus => match mode {
+                Mode::Pomodoro => {
+                    let secs = state.timer.target_secs;
+                    let task_id = state.timer.task_id;
+                    credit_focus(state, task_id, secs, completion_ts, true);
+                    state.timer.task_id = state
+                        .timer
+                        .task_id
+                        .filter(|id| state.tasks.iter().any(|t| t.id == *id));
+                    let cycle = (state.timer.cycle_done + 1).min(POMODORO_CYCLE);
+                    let break_secs = if cycle == POMODORO_CYCLE {
+                        POMODORO_LONG_BREAK
+                    } else {
+                        POMODORO_SHORT_BREAK
+                    };
+                    let timer = &mut state.timer;
+                    timer.phase = Phase::Break;
+                    timer.status = Status::Running;
+                    timer.target_secs = break_secs;
+                    timer.elapsed_secs = 0;
+                    timer.run_started_at = Some(completion_ts);
+                    timer.cycle_done = cycle;
+                    notices.push(Notice::WorkFinished);
+                }
+                Mode::Countdown => {
+                    let secs = state.timer.target_secs;
+                    let task_id = state.timer.task_id;
+                    credit_focus(state, task_id, secs, completion_ts, false);
+                    let target = if secs == 0 {
+                        ready_target(state, Mode::Countdown)
+                    } else {
+                        secs
+                    };
+                    let timer = &mut state.timer;
+                    timer.phase = Phase::Focus;
+                    timer.status = Status::Idle;
+                    timer.task_id = None;
+                    timer.target_secs = target;
+                    timer.elapsed_secs = 0;
+                    timer.run_started_at = None;
+                    notices.push(Notice::CountdownFinished);
+                }
+                Mode::Flowtime => break,
+            },
+            Phase::Break => {
+                let cycle = if state.timer.cycle_done >= POMODORO_CYCLE {
+                    0
+                } else {
+                    state.timer.cycle_done
+                };
+                reset_idle_focus(state, mode, cycle);
+                notices.push(Notice::BreakOver);
+            }
+        }
+    }
+    notices
+}
+
+pub fn fmt_clock(secs: u64) -> String {
+    if secs >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            secs / 3600,
+            (secs % 3600) / 60,
+            secs % 60
+        )
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+pub fn fmt_total(secs: u64) -> String {
+    match secs {
+        0 => "0m".to_owned(),
+        1..=59 => "<1m".to_owned(),
+        _ => {
+            let mins = secs / 60;
+            if mins < 60 {
+                format!("{mins}m")
+            } else {
+                format!("{}h {:02}m", mins / 60, mins % 60)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{today_key, StateFile, Task};
+    use chrono::{Local, TimeZone};
+
+    const T0: i64 = 1_700_000_000;
+
+    fn local_ts(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -> i64 {
+        Local
+            .with_ymd_and_hms(y, m, d, h, min, s)
+            .earliest()
+            .expect("valid local time")
+            .timestamp()
+    }
+
+    fn task(id: u64, title: &str) -> Task {
+        Task {
+            id,
+            title: title.to_owned(),
+            done: false,
+            created_at: T0,
+            logged_secs: 0,
+            pomodoros: 0,
+        }
+    }
+
+    fn state_with_task() -> StateFile {
+        let mut s = StateFile::default();
+        s.tasks.push(task(1, "Write spec"));
+        s.next_id = 2;
+        s
+    }
+
+    fn total_logged(s: &StateFile) -> u64 {
+        s.day_log.values().sum()
+    }
+
+    #[test]
+    fn start_requires_selected_open_task() {
+        let mut s = state_with_task();
+        s.tasks.push(Task {
+            done: true,
+            ..task(2, "Already finished")
+        });
+        assert!(!start(&mut s, None, T0));
+        assert!(!start(&mut s, Some(99), T0));
+        assert!(!start(&mut s, Some(2), T0));
+        assert_eq!(s.timer.status, Status::Idle);
+
+        assert!(start(&mut s, Some(1), T0));
+        assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.task_id, Some(1));
+        assert_eq!(s.timer.target_secs, POMODORO_WORK);
+        assert_eq!(s.timer.run_started_at, Some(T0));
+        assert_eq!(s.timer.now_elapsed(T0 + 7), 7);
+        assert_eq!(s.timer.remaining(T0 + 7), POMODORO_WORK - 7);
+    }
+
+    #[test]
+    fn pause_and_resume_fold_elapsed() {
+        let mut s = state_with_task();
+        assert!(!pause(&mut s, T0));
+        assert!(!resume(&mut s, T0));
+        assert!(start(&mut s, Some(1), T0));
+        assert_eq!(s.timer.now_elapsed(T0 + 100), 100);
+        assert!(pause(&mut s, T0 + 100));
+        assert_eq!(s.timer.status, Status::Paused);
+        assert_eq!(s.timer.elapsed_secs, 100);
+        assert_eq!(s.timer.run_started_at, None);
+        assert_eq!(s.timer.now_elapsed(T0 + 500), 100);
+        assert_eq!(s.timer.remaining(T0 + 500), POMODORO_WORK - 100);
+        assert!(s.timer.ring_fraction(T0 + 500) > 0.0);
+        assert!(!pause(&mut s, T0 + 150));
+
+        assert!(resume(&mut s, T0 + 500));
+        assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(s.timer.run_started_at, Some(T0 + 500));
+        assert_eq!(s.timer.now_elapsed(T0 + 540), 140);
+        assert_eq!(s.timer.remaining(T0 + 540), POMODORO_WORK - 140);
+        assert!(!resume(&mut s, T0 + 541));
+
+        // start() on a paused timer resumes it and ignores the task argument.
+        assert!(pause(&mut s, T0 + 540));
+        assert!(s.timer.elapsed_secs >= 140);
+        let folded = s.timer.elapsed_secs;
+        assert!(start(&mut s, None, T0 + 600));
+        assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(s.timer.task_id, Some(1));
+        assert_eq!(s.timer.elapsed_secs, folded);
+        assert_eq!(s.timer.run_started_at, Some(T0 + 600));
+    }
+
+    #[test]
+    fn stop_logs_partial_focus_and_resets() {
+        let mut s = state_with_task();
+        assert!(!stop(&mut s, T0));
+        assert!(start(&mut s, Some(1), T0));
+        assert!(stop(&mut s, T0 + 95));
+        assert_eq!(s.tasks[0].logged_secs, 95);
+        assert_eq!(s.tasks[0].pomodoros, 0);
+        assert_eq!(s.day_log.get(&today_key(T0 + 95)).copied(), Some(95));
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.task_id, None);
+        assert_eq!(s.timer.target_secs, POMODORO_WORK);
+        assert_eq!(s.timer.elapsed_secs, 0);
+        assert_eq!(s.timer.run_started_at, None);
+        assert!(!stop(&mut s, T0 + 200));
+
+        // Stopping while paused still logs the folded time.
+        assert!(start(&mut s, Some(1), T0 + 300));
+        assert!(pause(&mut s, T0 + 310));
+        assert!(stop(&mut s, T0 + 900));
+        assert_eq!(s.tasks[0].logged_secs, 105);
+        assert_eq!(total_logged(&s), 105);
+
+        // Zero elapsed logs nothing but still returns to Idle.
+        assert!(start(&mut s, Some(1), T0 + 1000));
+        assert!(stop(&mut s, T0 + 1000));
+        assert_eq!(s.tasks[0].logged_secs, 105);
+        assert_eq!(total_logged(&s), 105);
+        assert_eq!(s.timer.status, Status::Idle);
+    }
+
+    #[test]
+    fn stop_on_break_skips_log_and_resets_cycle_after_long_break() {
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), T0));
+        let notices = advance(&mut s, T0 + POMODORO_WORK as i64);
+        assert_eq!(notices, vec![Notice::WorkFinished]);
+        assert_eq!(s.timer.phase, Phase::Break);
+        assert_eq!(s.timer.cycle_done, 1);
+
+        assert!(stop(&mut s, T0 + 1600));
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.cycle_done, 1);
+        assert_eq!(s.timer.target_secs, POMODORO_WORK);
+        assert_eq!(s.tasks[0].logged_secs, POMODORO_WORK);
+        assert_eq!(total_logged(&s), POMODORO_WORK);
+
+        let mut s = state_with_task();
+        s.timer = Timer {
+            mode: Mode::Pomodoro,
+            phase: Phase::Break,
+            status: Status::Running,
+            task_id: Some(1),
+            target_secs: POMODORO_LONG_BREAK,
+            elapsed_secs: 0,
+            run_started_at: Some(T0),
+            cycle_done: POMODORO_CYCLE,
+        };
+        assert!(stop(&mut s, T0 + 60));
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.cycle_done, 0);
+        assert_eq!(s.timer.task_id, None);
+        assert_eq!(s.timer.target_secs, POMODORO_WORK);
+        assert_eq!(total_logged(&s), 0);
+        assert_eq!(s.tasks[0].logged_secs, 0);
+    }
+
+    #[test]
+    fn pomodoro_full_cycle_auto_starts_breaks() {
+        let mut s = state_with_task();
+        let breaks = [
+            POMODORO_SHORT_BREAK,
+            POMODORO_SHORT_BREAK,
+            POMODORO_SHORT_BREAK,
+            POMODORO_LONG_BREAK,
+        ];
+        let mut t = T0;
+        for (i, &brk) in breaks.iter().enumerate() {
+            assert!(start(&mut s, Some(1), t));
+            assert_eq!(s.timer.phase, Phase::Focus);
+            assert_eq!(s.timer.target_secs, POMODORO_WORK);
+            assert_eq!(s.timer.remaining(t), POMODORO_WORK);
+            assert_eq!(s.timer.ring_fraction(t), 0.0);
+            assert_eq!(s.timer.remaining(t + 600), 900);
+            assert!((s.timer.ring_fraction(t + 600) - 0.4).abs() < 1e-4);
+            assert_eq!(fmt_clock(s.timer.remaining(t + 600)), "15:00");
+
+            assert!(advance(&mut s, t + POMODORO_WORK as i64 - 1).is_empty());
+            assert_eq!(s.timer.status, Status::Running);
+
+            let work_end = t + POMODORO_WORK as i64;
+            let notices = advance(&mut s, work_end);
+            assert_eq!(notices, vec![Notice::WorkFinished]);
+            assert_eq!(s.timer.phase, Phase::Break);
+            assert_eq!(s.timer.status, Status::Running);
+            assert_eq!(s.timer.target_secs, brk);
+            assert_eq!(s.timer.elapsed_secs, 0);
+            assert_eq!(s.timer.run_started_at, Some(work_end));
+            assert_eq!(s.timer.task_id, Some(1));
+            assert_eq!(s.timer.cycle_done as usize, i + 1);
+            assert_eq!(s.timer.remaining(work_end), brk);
+            assert_eq!(s.timer.remaining(work_end + 30), brk - 30);
+            assert_eq!(s.tasks[0].pomodoros as usize, i + 1);
+
+            let break_end = work_end + brk as i64;
+            assert!(advance(&mut s, break_end - 1).is_empty());
+            assert_eq!(s.timer.phase, Phase::Break);
+            let notices = advance(&mut s, break_end);
+            assert_eq!(notices, vec![Notice::BreakOver]);
+            assert_eq!(s.timer.status, Status::Idle);
+            assert_eq!(s.timer.phase, Phase::Focus);
+            assert_eq!(s.timer.target_secs, POMODORO_WORK);
+            assert_eq!(s.timer.task_id, None);
+            assert_eq!(s.timer.remaining(0), POMODORO_WORK);
+            let expected_cycle = if i == 3 { 0 } else { (i + 1) as u32 };
+            assert_eq!(s.timer.cycle_done, expected_cycle);
+            t = break_end;
+        }
+        assert_eq!(s.tasks[0].pomodoros, 4);
+        assert_eq!(s.tasks[0].logged_secs, 4 * POMODORO_WORK);
+        assert_eq!(total_logged(&s), 4 * POMODORO_WORK);
+        assert_eq!(s.day_log.len(), 1);
+    }
+
+    #[test]
+    fn countdown_finishes_and_early_stop_logs_partial() {
+        let mut s = state_with_task();
+        assert!(set_mode(&mut s, Mode::Countdown));
+        assert_eq!(s.timer.mode, Mode::Countdown);
+        assert_eq!(s.timer.target_secs, COUNTDOWN_DEFAULT);
+
+        assert!(start(&mut s, Some(1), T0));
+        assert_eq!(s.timer.remaining(T0 + 100), COUNTDOWN_DEFAULT - 100);
+        assert_eq!(fmt_clock(s.timer.remaining(T0 + 100)), "23:20");
+        assert!(stop(&mut s, T0 + 100));
+        assert_eq!(s.tasks[0].logged_secs, 100);
+        assert_eq!(s.tasks[0].pomodoros, 0);
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.target_secs, COUNTDOWN_DEFAULT);
+
+        assert!(start(&mut s, Some(1), T0 + 200));
+        let finish = T0 + 200 + COUNTDOWN_DEFAULT as i64;
+        let notices = advance(&mut s, finish + 500);
+        assert_eq!(notices, vec![Notice::CountdownFinished]);
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.target_secs, COUNTDOWN_DEFAULT);
+        assert_eq!(s.timer.task_id, None);
+        assert_eq!(s.timer.elapsed_secs, 0);
+        assert_eq!(s.timer.run_started_at, None);
+        assert_eq!(s.tasks[0].logged_secs, 100 + COUNTDOWN_DEFAULT);
+        assert_eq!(s.tasks[0].pomodoros, 0);
+        assert_eq!(total_logged(&s), 100 + COUNTDOWN_DEFAULT);
+    }
+
+    #[test]
+    fn flowtime_cue_take_break_and_break_end() {
+        let mut s = state_with_task();
+        assert!(!take_break(&mut s, T0));
+        assert!(set_mode(&mut s, Mode::Flowtime));
+        assert_eq!(s.timer.mode, Mode::Flowtime);
+        assert_eq!(s.timer.target_secs, 0);
+
+        assert!(start(&mut s, Some(1), T0));
+        assert_eq!(s.timer.remaining(T0 + 100), 0);
+        assert_eq!(s.timer.ring_fraction(T0), 0.0);
+        assert!((s.timer.ring_fraction(T0 + 1800) - 0.5).abs() < 1e-4);
+        assert_eq!(s.timer.ring_fraction(T0 + 7200), 1.0);
+        assert_eq!(fmt_clock(s.timer.now_elapsed(T0 + 3725)), "1:02:05");
+
+        assert!(!s.timer.break_due(T0 + FLOW_BREAK_CUE as i64 - 1));
+        assert!(s.timer.break_due(T0 + FLOW_BREAK_CUE as i64));
+
+        // Flowtime focus never completes naturally.
+        assert!(advance(&mut s, T0 + 100_000).is_empty());
+        assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(s.timer.phase, Phase::Focus);
+
+        assert!(!take_break(&mut s, T0 + FLOW_BREAK_CUE as i64 - 1));
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert!(take_break(&mut s, T0 + 1600));
+        assert_eq!(s.timer.phase, Phase::Break);
+        assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(s.timer.target_secs, FLOW_BREAK);
+        assert_eq!(s.timer.elapsed_secs, 0);
+        assert_eq!(s.timer.run_started_at, Some(T0 + 1600));
+        assert_eq!(s.tasks[0].logged_secs, 1600);
+        assert_eq!(s.tasks[0].pomodoros, 0);
+        assert_eq!(total_logged(&s), 1600);
+        assert!(!s.timer.break_due(T0 + 1600));
+        assert!(!take_break(&mut s, T0 + 1700));
+
+        let break_end = T0 + 1600 + FLOW_BREAK as i64;
+        assert!(advance(&mut s, break_end - 1).is_empty());
+        let notices = advance(&mut s, break_end);
+        assert_eq!(notices, vec![Notice::BreakOver]);
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.mode, Mode::Flowtime);
+        assert_eq!(s.timer.target_secs, 0);
+        assert_eq!(s.timer.task_id, None);
+        assert_eq!(s.timer.now_elapsed(break_end + 50_000), 0);
+    }
+
+    #[test]
+    fn countdown_step_clamps_and_requires_idle_countdown() {
+        let mut s = state_with_task();
+        assert!(!step_countdown(&mut s, 1));
+
+        assert!(set_mode(&mut s, Mode::Countdown));
+        assert_eq!(s.settings.countdown_secs, COUNTDOWN_DEFAULT);
+        assert_eq!(s.timer.target_secs, COUNTDOWN_DEFAULT);
+        assert!(step_countdown(&mut s, 1));
+        assert_eq!(s.settings.countdown_secs, 1800);
+        assert_eq!(s.timer.target_secs, 1800);
+        assert!(step_countdown(&mut s, -1));
+        assert_eq!(s.settings.countdown_secs, 1500);
+
+        for _ in 0..20 {
+            step_countdown(&mut s, -1);
+        }
+        assert_eq!(s.settings.countdown_secs, COUNTDOWN_MIN);
+        assert_eq!(s.timer.target_secs, COUNTDOWN_MIN);
+        assert!(!step_countdown(&mut s, -1));
+        assert_eq!(s.settings.countdown_secs, COUNTDOWN_MIN);
+
+        for _ in 0..60 {
+            step_countdown(&mut s, 1);
+        }
+        assert_eq!(s.settings.countdown_secs, COUNTDOWN_MAX);
+        assert_eq!(s.timer.target_secs, COUNTDOWN_MAX);
+        assert!(!step_countdown(&mut s, 1));
+
+        assert!(start(&mut s, Some(1), T0));
+        assert!(!step_countdown(&mut s, -1));
+        assert_eq!(s.settings.countdown_secs, COUNTDOWN_MAX);
+
+        assert!(pause(&mut s, T0 + 10));
+        assert!(!step_countdown(&mut s, -1));
+        assert_eq!(s.settings.countdown_secs, COUNTDOWN_MAX);
+
+        assert_eq!(Timer::for_mode(Mode::Countdown, 50).target_secs, COUNTDOWN_MIN);
+        assert_eq!(
+            Timer::for_mode(Mode::Countdown, 999_999).target_secs,
+            COUNTDOWN_MAX
+        );
+    }
+
+    #[test]
+    fn set_mode_rejected_unless_idle() {
+        let mut s = state_with_task();
+        assert!(!set_mode(&mut s, Mode::Pomodoro));
+        assert!(set_mode(&mut s, Mode::Flowtime));
+        assert_eq!(s.settings.mode, Mode::Flowtime);
+        assert_eq!(s.timer.mode, Mode::Flowtime);
+        assert_eq!(s.timer.target_secs, 0);
+
+        assert!(start(&mut s, Some(1), T0));
+        assert!(!set_mode(&mut s, Mode::Countdown));
+        assert!(!set_mode(&mut s, Mode::Flowtime));
+        assert_eq!(s.settings.mode, Mode::Flowtime);
+        assert_eq!(s.timer.mode, Mode::Flowtime);
+
+        assert!(pause(&mut s, T0 + 10));
+        assert!(!set_mode(&mut s, Mode::Pomodoro));
+        assert_eq!(s.settings.mode, Mode::Flowtime);
+        assert_eq!(s.timer.mode, Mode::Flowtime);
+    }
+
+    #[test]
+    fn formats_clock_and_totals() {
+        assert_eq!(fmt_clock(0), "00:00");
+        assert_eq!(fmt_clock(59), "00:59");
+        assert_eq!(fmt_clock(1500), "25:00");
+        assert_eq!(fmt_clock(3599), "59:59");
+        assert_eq!(fmt_clock(3600), "1:00:00");
+        assert_eq!(fmt_clock(3725), "1:02:05");
+        assert_eq!(fmt_clock(36000), "10:00:00");
+
+        assert_eq!(fmt_total(0), "0m");
+        assert_eq!(fmt_total(1), "<1m");
+        assert_eq!(fmt_total(59), "<1m");
+        assert_eq!(fmt_total(60), "1m");
+        assert_eq!(fmt_total(1080), "18m");
+        assert_eq!(fmt_total(3599), "59m");
+        assert_eq!(fmt_total(3600), "1h 00m");
+        assert_eq!(fmt_total(3900), "1h 05m");
+        assert_eq!(fmt_total(7500), "2h 05m");
+    }
+
+    #[test]
+    fn clock_backwards_clamps_elapsed() {
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), T0));
+        assert_eq!(s.timer.now_elapsed(T0 - 500), 0);
+        assert_eq!(s.timer.remaining(T0 - 500), POMODORO_WORK);
+        assert_eq!(s.timer.ring_fraction(T0 - 500), 0.0);
+        assert!(pause(&mut s, T0 - 500));
+        assert_eq!(s.timer.elapsed_secs, 0);
+        assert_eq!(s.timer.status, Status::Paused);
+
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), T0 + 10_000));
+        assert!(advance(&mut s, T0).is_empty());
+        assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(s.timer.now_elapsed(T0), 0);
+    }
+
+    #[test]
+    fn catch_up_across_work_and_short_break() {
+        let start_ts = local_ts(2026, 2, 10, 12, 0, 0);
+        let work_end = local_ts(2026, 2, 10, 12, 25, 0);
+        let break_end = local_ts(2026, 2, 10, 12, 30, 0);
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), start_ts));
+
+        let notices = advance(&mut s, break_end);
+        assert_eq!(notices, vec![Notice::WorkFinished, Notice::BreakOver]);
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.target_secs, POMODORO_WORK);
+        assert_eq!(s.timer.cycle_done, 1);
+        assert_eq!(total_logged(&s), POMODORO_WORK);
+        assert_eq!(
+            s.day_log.get(&today_key(work_end)).copied(),
+            Some(POMODORO_WORK)
+        );
+        assert_eq!(s.tasks[0].logged_secs, POMODORO_WORK);
+        assert_eq!(s.tasks[0].pomodoros, 1);
+    }
+
+    #[test]
+    fn long_closure_ends_idle_and_counts_only_work() {
+        let start_ts = local_ts(2026, 2, 10, 12, 0, 0);
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), start_ts));
+
+        let notices = advance(&mut s, start_ts + 3 * 3600 + 1800);
+        assert_eq!(notices, vec![Notice::WorkFinished, Notice::BreakOver]);
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(total_logged(&s), POMODORO_WORK);
+        assert_eq!(s.tasks[0].logged_secs, POMODORO_WORK);
+        assert_eq!(s.tasks[0].pomodoros, 1);
+        assert_eq!(s.timer.now_elapsed(start_ts + 4 * 3600), 0);
+    }
+
+    #[test]
+    fn missing_task_credits_only_day_log() {
+        let mut s = StateFile::default();
+        s.timer = Timer {
+            mode: Mode::Pomodoro,
+            phase: Phase::Focus,
+            status: Status::Running,
+            task_id: Some(999),
+            target_secs: POMODORO_WORK,
+            elapsed_secs: 0,
+            run_started_at: Some(T0),
+            cycle_done: 0,
+        };
+        let notices = advance(&mut s, T0 + POMODORO_WORK as i64);
+        assert_eq!(notices, vec![Notice::WorkFinished]);
+        assert_eq!(total_logged(&s), POMODORO_WORK);
+        assert!(s.tasks.is_empty());
+        assert_eq!(s.timer.task_id, None);
+        assert_eq!(s.timer.phase, Phase::Break);
+        assert_eq!(s.timer.status, Status::Running);
+    }
+
+    #[test]
+    fn midnight_crossing_work_credits_completion_day() {
+        let start_ts = local_ts(2026, 2, 10, 23, 50, 0);
+        let completion = local_ts(2026, 2, 11, 0, 15, 0);
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), start_ts));
+        let notices = advance(&mut s, local_ts(2026, 2, 11, 0, 20, 0));
+        assert_eq!(notices, vec![Notice::WorkFinished, Notice::BreakOver]);
+        assert_eq!(s.day_log.get(&today_key(start_ts)), None);
+        assert_eq!(
+            s.day_log.get(&today_key(completion)).copied(),
+            Some(POMODORO_WORK)
+        );
+        assert_eq!(total_logged(&s), POMODORO_WORK);
+    }
+
+    #[test]
+    fn absurd_clock_jump_ends_idle_without_hanging() {
+        let mut s = state_with_task();
+        assert!(start(&mut s, Some(1), T0));
+        let notices = advance(&mut s, T0 + 10 * 365 * 24 * 3600);
+        assert!(notices.len() <= ADVANCE_CAP);
+        assert_eq!(notices, vec![Notice::WorkFinished, Notice::BreakOver]);
+        assert_eq!(s.timer.status, Status::Idle);
+        assert_eq!(s.timer.phase, Phase::Focus);
+        assert_eq!(s.timer.task_id, None);
+        assert_eq!(s.timer.target_secs, POMODORO_WORK);
+        assert_eq!(s.timer.elapsed_secs, 0);
+        assert_eq!(s.timer.run_started_at, None);
+        assert_eq!(total_logged(&s), POMODORO_WORK);
+    }
+}
