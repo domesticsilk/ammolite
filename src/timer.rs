@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::{credit_day_log, StateFile};
+use crate::model::{credit_day_log, today_key, FocusSession, StateFile};
 
 pub const POMODORO_WORK: u64 = 1500;
 pub const POMODORO_SHORT_BREAK: u64 = 300;
@@ -131,10 +131,15 @@ fn credit_focus(
     secs: u64,
     ts: i64,
     count_pomodoro: bool,
+    mode: Mode,
 ) {
     if secs == 0 {
         return;
     }
+    let tags = task_id
+        .and_then(|id| state.tasks.iter().find(|task| task.id == id))
+        .map(|task| task.tags.clone())
+        .unwrap_or_default();
     credit_day_log(&mut state.day_log, ts, secs);
     if let Some(id) = task_id {
         if let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) {
@@ -144,6 +149,13 @@ fn credit_focus(
             }
         }
     }
+    state.sessions.push(FocusSession {
+        day: today_key(ts),
+        secs,
+        task_id,
+        tags,
+        mode,
+    });
 }
 
 fn reset_idle_focus(state: &mut StateFile, mode: Mode, cycle_done: u32) {
@@ -218,7 +230,7 @@ pub fn stop(state: &mut StateFile, now: i64) -> bool {
     }
     let elapsed = state.timer.now_elapsed(now);
     let task_id = state.timer.task_id;
-    credit_focus(state, task_id, elapsed, now, false);
+    credit_focus(state, task_id, elapsed, now, false, mode);
     reset_idle_focus(state, mode, cycle_done);
     true
 }
@@ -235,7 +247,7 @@ pub fn take_break(state: &mut StateFile, now: i64) -> bool {
         return false;
     }
     let task_id = state.timer.task_id;
-    credit_focus(state, task_id, elapsed, now, false);
+    credit_focus(state, task_id, elapsed, now, false, Mode::Flowtime);
     let timer = &mut state.timer;
     timer.phase = Phase::Break;
     timer.status = Status::Running;
@@ -301,7 +313,7 @@ pub fn advance(state: &mut StateFile, now: i64) -> Vec<Notice> {
                 Mode::Pomodoro => {
                     let secs = state.timer.target_secs;
                     let task_id = state.timer.task_id;
-                    credit_focus(state, task_id, secs, completion_ts, true);
+                    credit_focus(state, task_id, secs, completion_ts, true, mode);
                     state.timer.task_id = state
                         .timer
                         .task_id
@@ -324,7 +336,7 @@ pub fn advance(state: &mut StateFile, now: i64) -> Vec<Notice> {
                 Mode::Countdown => {
                     let secs = state.timer.target_secs;
                     let task_id = state.timer.task_id;
-                    credit_focus(state, task_id, secs, completion_ts, false);
+                    credit_focus(state, task_id, secs, completion_ts, false, mode);
                     let target = if secs == 0 {
                         ready_target(state, Mode::Countdown)
                     } else {
@@ -381,7 +393,7 @@ pub fn fmt_total(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{today_key, StateFile, Task};
+    use crate::model::{today_key, FocusSession, StateFile, Task};
     use chrono::{Local, TimeZone};
 
     const T0: i64 = 1_700_000_000;
@@ -506,6 +518,140 @@ mod tests {
     }
 
     #[test]
+    fn stop_records_session_with_tags_snapshot_and_paused_or_zero_stops() {
+        let mut s = state_with_task();
+        s.tasks[0].tags = vec!["work".into(), "deep".into()];
+        assert!(start(&mut s, Some(1), T0));
+        assert!(stop(&mut s, T0 + 95));
+        assert_eq!(
+            s.sessions,
+            vec![FocusSession {
+                day: today_key(T0 + 95),
+                secs: 95,
+                task_id: Some(1),
+                tags: vec!["work".into(), "deep".into()],
+                mode: Mode::Pomodoro,
+            }]
+        );
+
+        // Later tag edits do not rewrite recorded history.
+        s.tasks[0].tags = vec!["changed".into()];
+        assert_eq!(
+            s.sessions[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+
+        assert!(start(&mut s, Some(1), T0 + 200));
+        assert!(pause(&mut s, T0 + 230));
+        assert!(stop(&mut s, T0 + 900));
+        assert_eq!(
+            s.sessions.last(),
+            Some(&FocusSession {
+                day: today_key(T0 + 900),
+                secs: 30,
+                task_id: Some(1),
+                tags: vec!["changed".into()],
+                mode: Mode::Pomodoro,
+            })
+        );
+
+        assert!(start(&mut s, Some(1), T0 + 1000));
+        assert!(stop(&mut s, T0 + 1000));
+        assert_eq!(s.sessions.len(), 2);
+        assert_eq!(s.day_log.values().sum::<u64>(), 95 + 30);
+    }
+
+    #[test]
+    fn pomodoro_completion_records_work_session_and_breaks_add_none() {
+        let mut s = state_with_task();
+        s.tasks[0].tags = vec!["work".into()];
+        assert!(start(&mut s, Some(1), T0));
+        let work_end = T0 + POMODORO_WORK as i64;
+        assert_eq!(advance(&mut s, work_end), vec![Notice::WorkFinished]);
+        assert_eq!(
+            s.sessions,
+            vec![FocusSession {
+                day: today_key(work_end),
+                secs: POMODORO_WORK,
+                task_id: Some(1),
+                tags: vec!["work".into()],
+                mode: Mode::Pomodoro,
+            }]
+        );
+        let break_end = work_end + POMODORO_SHORT_BREAK as i64;
+        assert_eq!(advance(&mut s, break_end), vec![Notice::BreakOver]);
+        assert_eq!(s.sessions.len(), 1);
+
+        assert!(start(&mut s, Some(1), break_end));
+        let work_end2 = break_end + POMODORO_WORK as i64;
+        assert_eq!(advance(&mut s, work_end2), vec![Notice::WorkFinished]);
+        assert_eq!(s.sessions.len(), 2);
+        // Stopping while on a break leaves history untouched.
+        assert!(stop(&mut s, work_end2 + 60));
+        assert_eq!(s.sessions.len(), 2);
+    }
+
+    #[test]
+    fn countdown_stop_and_completion_record_countdown_sessions() {
+        let mut s = state_with_task();
+        s.tasks[0].tags = vec!["work".into()];
+        assert!(set_mode(&mut s, Mode::Countdown));
+        assert!(start(&mut s, Some(1), T0));
+        assert!(stop(&mut s, T0 + 100));
+        assert_eq!(
+            s.sessions,
+            vec![FocusSession {
+                day: today_key(T0 + 100),
+                secs: 100,
+                task_id: Some(1),
+                tags: vec!["work".into()],
+                mode: Mode::Countdown,
+            }]
+        );
+
+        assert!(start(&mut s, Some(1), T0 + 200));
+        let finish = T0 + 200 + COUNTDOWN_DEFAULT as i64;
+        assert_eq!(
+            advance(&mut s, finish + 500),
+            vec![Notice::CountdownFinished]
+        );
+        assert_eq!(
+            s.sessions.last(),
+            Some(&FocusSession {
+                day: today_key(finish),
+                secs: COUNTDOWN_DEFAULT,
+                task_id: Some(1),
+                tags: vec!["work".into()],
+                mode: Mode::Countdown,
+            })
+        );
+        assert_eq!(s.sessions.len(), 2);
+    }
+
+    #[test]
+    fn flowtime_take_break_records_focus_session_and_break_end_adds_none() {
+        let mut s = state_with_task();
+        s.tasks[0].tags = vec!["work".into(), "deep".into()];
+        assert!(set_mode(&mut s, Mode::Flowtime));
+        assert!(start(&mut s, Some(1), T0));
+        assert!(take_break(&mut s, T0 + 1600));
+        assert_eq!(
+            s.sessions,
+            vec![FocusSession {
+                day: today_key(T0 + 1600),
+                secs: 1600,
+                task_id: Some(1),
+                tags: vec!["work".into(), "deep".into()],
+                mode: Mode::Flowtime,
+            }]
+        );
+        assert!(!take_break(&mut s, T0 + 1700));
+        let break_end = T0 + 1600 + FLOW_BREAK as i64;
+        assert_eq!(advance(&mut s, break_end), vec![Notice::BreakOver]);
+        assert_eq!(s.sessions.len(), 1);
+    }
+
+    #[test]
     fn stop_on_break_skips_log_and_resets_cycle_after_long_break() {
         let mut s = state_with_task();
         assert!(start(&mut s, Some(1), T0));
@@ -598,6 +744,12 @@ mod tests {
         assert_eq!(s.tasks[0].logged_secs, 4 * POMODORO_WORK);
         assert_eq!(total_logged(&s), 4 * POMODORO_WORK);
         assert_eq!(s.day_log.len(), 1);
+        assert_eq!(s.sessions.len(), 4);
+        assert!(s.sessions.iter().all(|session| {
+            session.mode == Mode::Pomodoro
+                && session.secs == POMODORO_WORK
+                && session.task_id == Some(1)
+        }));
     }
 
     #[test]
@@ -630,6 +782,13 @@ mod tests {
         assert_eq!(s.tasks[0].logged_secs, 100 + COUNTDOWN_DEFAULT);
         assert_eq!(s.tasks[0].pomodoros, 0);
         assert_eq!(total_logged(&s), 100 + COUNTDOWN_DEFAULT);
+        assert_eq!(s.sessions.len(), 2);
+        assert_eq!(s.sessions[0].secs, 100);
+        assert_eq!(s.sessions[1].secs, COUNTDOWN_DEFAULT);
+        assert!(s
+            .sessions
+            .iter()
+            .all(|session| session.mode == Mode::Countdown));
     }
 
     #[test]
@@ -679,6 +838,9 @@ mod tests {
         assert_eq!(s.timer.target_secs, 0);
         assert_eq!(s.timer.task_id, None);
         assert_eq!(s.timer.now_elapsed(break_end + 50_000), 0);
+        assert_eq!(s.sessions.len(), 1);
+        assert_eq!(s.sessions[0].mode, Mode::Flowtime);
+        assert_eq!(s.sessions[0].secs, 1600);
     }
 
     #[test]
@@ -849,6 +1011,16 @@ mod tests {
         assert_eq!(s.timer.task_id, None);
         assert_eq!(s.timer.phase, Phase::Break);
         assert_eq!(s.timer.status, Status::Running);
+        assert_eq!(
+            s.sessions,
+            vec![FocusSession {
+                day: today_key(T0 + POMODORO_WORK as i64),
+                secs: POMODORO_WORK,
+                task_id: Some(999),
+                tags: Vec::new(),
+                mode: Mode::Pomodoro,
+            }]
+        );
     }
 
     #[test]
@@ -865,6 +1037,8 @@ mod tests {
             Some(POMODORO_WORK)
         );
         assert_eq!(total_logged(&s), POMODORO_WORK);
+        assert_eq!(s.sessions.len(), 1);
+        assert_eq!(s.sessions[0].day, today_key(completion));
     }
 
     #[test]
@@ -881,5 +1055,8 @@ mod tests {
         assert_eq!(s.timer.elapsed_secs, 0);
         assert_eq!(s.timer.run_started_at, None);
         assert_eq!(total_logged(&s), POMODORO_WORK);
+        assert_eq!(s.sessions.len(), 1);
+        assert_eq!(s.sessions[0].day, today_key(T0 + POMODORO_WORK as i64));
+        assert_eq!(s.sessions[0].secs, POMODORO_WORK);
     }
 }
