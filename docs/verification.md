@@ -231,7 +231,20 @@ Tags render in Instrument Sans muted text on the paper background (no colored ta
 
 ## Whole-branch review
 
-A fresh-context review of the whole branch (`feat/ui-refresh` base `118adf9..HEAD`) is run after this verification commit; its findings and fixes are recorded in the follow-up docs commit and the SDD ledger.
+A fresh-context review of the whole branch (`118adf9..8d010b9`, 14 commits) ran on 2026-12-19 with the review package at `.superpowers/sdd/2026-12-18-ammolite-tags-stats-focus/review-118adf9..8d010b9.diff`. Verdict: **Ready to merge (Yes)**. No Critical or Important findings.
+
+Strengths recorded: pure, well-tested tag and stats helpers with saturating sums and legacy reconciliation; session snapshots taken at credit time so later tag edits cannot rewrite history; breaks and zero-second credits record nothing; Focus view picker absent from layout, Tab order, keys, pointer, and AccessKit while active; Inter clock amendment scoped to the two big clocks; top-strip geometry and drag exclusions pinned by tests; verification docs match the tree (127 tests, 39 screenshots, Inter metadata, no em dash or TODO markers).
+
+Declined to judge by the reviewer:
+
+- Live interactive UI runs (Xvfb/XTest scripts and click-through tables) were not re-executed; judged from source, unit tests, and this document. The implementer ran them on the release build as recorded above.
+- Real screen-reader behavior and native Windows runtime launch were not exercised; only source AccessKit wiring and the `x86_64-pc-windows-gnu` compile check were verified.
+- Screenshot pixel fidelity was not re-inspected; only file existence, dimensions, and documentation mapping were checked.
+
+Minor findings deferred to the SDD ledger (no behavioral or spec impact):
+
+1. `src/ui/mod.rs:232-235`: dead `#[allow(dead_code)] fn today_secs` pre-existing on the base commit, duplicated inline at `src/ui/top_strip.rs:193`. Left untouched on this branch to keep the verified surface stable; delete the helper and its unused `today_key` import in a later cleanup.
+2. `src/ui/focus.rs:166-177` and `src/ui/top_strip.rs:203-209`: painted informational galleys (bound task title in active Focus view, top-strip wordmark and `Focus today` line) do not expose their own AccessKit nodes, unlike the clock, state line, nav buttons, and Stats labels. Not required by the spec; consider adding a hover-sense rect with `WidgetInfo::labeled(Role::Label, ...)` later, or document them as decorative.
 
 ## Antislop Delivery Gate
 
