@@ -8,6 +8,7 @@ use egui::{
 use crate::app::{App, Focus};
 use crate::model::Task;
 use crate::motion;
+use crate::tags;
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::fmt_total;
 use crate::ui::widgets;
@@ -18,6 +19,13 @@ const COMPOSER_HEIGHT: f32 = 48.0;
 const PLUS_WIDTH: f32 = 44.0;
 const ADD_WIDTH: f32 = 64.0;
 const DELETE_WIDTH: f32 = 44.0;
+const TAG_GAP: f32 = 2.0;
+
+fn stacked_line_tops(row_rect: Rect, title_h: f32, tags_h: f32, gap: f32) -> (f32, f32) {
+    let total = title_h + gap + tags_h;
+    let title_top = row_rect.center().y - total / 2.0;
+    (title_top, title_top + title_h + gap)
+}
 
 fn delete_rect(row_rect: Rect) -> Rect {
     Rect::from_min_size(
@@ -130,7 +138,7 @@ fn empty_state(ui: &mut Ui, p: &Palette) {
 }
 
 pub(crate) fn can_add(text: &str) -> bool {
-    !text.trim().is_empty()
+    !tags::parse(text).title.is_empty()
 }
 
 fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
@@ -194,7 +202,7 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         TextEdit::singleline(&mut app.add_text)
             .id(id)
             .hint_text(
-                RichText::new("Add a task…")
+                RichText::new("Add a task… #tag")
                     .font(font(Weight::Medium, 15.0))
                     .color(p.ink_muted),
             )
@@ -305,6 +313,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let bound = active && app.state.timer.task_id == Some(task.id);
     let selected = app.selected == Some(task.id);
     let editing_this = app.editing.as_ref().is_some_and(|e| e.task_id == task.id);
+    let label = tags::labeled(&task.title, &task.tags);
     let sense = Sense::click();
     let (row_rect, row_resp) = widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), sense, !active);
     let row_resp = if !active && !editing_this {
@@ -412,7 +421,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             .max_rect(cb_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let cb_resp = widgets::checkbox(&mut cb_ui, task.done, false, !active, p, &task.title);
+    let cb_resp = widgets::checkbox(&mut cb_ui, task.done, false, !active, p, &label);
     if cb_resp.clicked() && !active {
         app.toggle_done(task.id, now);
         app.focus = Focus::Row;
@@ -434,8 +443,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             app.focus = Focus::Row;
         }
     }
-    row_resp
-        .widget_info(|| WidgetInfo::selected(Role::Button, !active, selected, task.title.clone()));
+    row_resp.widget_info(|| WidgetInfo::selected(Role::Button, !active, selected, label.clone()));
     if active {
         row_resp.on_disabled_hover_text(TOOLTIP);
     }
@@ -455,11 +463,31 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             color,
             title_max_w,
         );
-        let pos = Pos2::new(
-            title_text_x,
-            row_rect.center().y - title_galley.size().y / 2.0,
-        );
-        ui.painter().galley(pos, title_galley, color);
+        if task.tags.is_empty() {
+            let pos = Pos2::new(
+                title_text_x,
+                row_rect.center().y - title_galley.size().y / 2.0,
+            );
+            ui.painter().galley(pos, title_galley, color);
+        } else {
+            let tags_galley = truncated(
+                ui,
+                &tags::hashtags(&task.tags),
+                font(Weight::Medium, 12.5),
+                p.ink_muted,
+                title_max_w,
+            );
+            let (title_top, tags_top) = stacked_line_tops(
+                row_rect,
+                title_galley.size().y,
+                tags_galley.size().y,
+                TAG_GAP,
+            );
+            ui.painter()
+                .galley(Pos2::new(title_text_x, title_top), title_galley, color);
+            ui.painter()
+                .galley(Pos2::new(title_text_x, tags_top), tags_galley, p.ink_muted);
+        }
     }
 
     if !active && (row_hovered || selected) {
@@ -616,6 +644,7 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
 fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &Palette) {
     let active = app.timer_active();
     let focused = !active && app.focus == Focus::DoneRow && app.done_selected == Some(task.id);
+    let label = tags::labeled(&task.title, &task.tags);
     let (row_rect, row_resp) =
         widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), Sense::click(), !active);
     let row_resp = if !active {
@@ -692,22 +721,52 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let title_x = cb_rect.right() + 2.0;
     let title_max_w = (time_left - 8.0 - title_x).max(20.0);
     let title_color = p.ink_muted;
-    let galley = truncated(
+    let title_galley = truncated(
         ui,
         &task.title,
         font(Weight::Medium, 15.0),
         title_color,
         title_max_w,
     );
-    let pos = Pos2::new(title_x, row_rect.center().y - galley.size().y / 2.0);
-    let size = galley.size();
-    ui.painter().galley(pos, galley, title_color);
+    let tags_galley = if task.tags.is_empty() {
+        None
+    } else {
+        Some(truncated(
+            ui,
+            &tags::hashtags(&task.tags),
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+            title_max_w,
+        ))
+    };
+    let (title_pos, tags_pos) = if let Some(tags_galley) = &tags_galley {
+        let (title_top, tags_top) = stacked_line_tops(
+            row_rect,
+            title_galley.size().y,
+            tags_galley.size().y,
+            TAG_GAP,
+        );
+        (
+            Pos2::new(title_x, title_top),
+            Some(Pos2::new(title_x, tags_top)),
+        )
+    } else {
+        (
+            Pos2::new(title_x, row_rect.center().y - title_galley.size().y / 2.0),
+            None,
+        )
+    };
+    let size = title_galley.size();
+    ui.painter().galley(title_pos, title_galley, title_color);
+    if let (Some(tags_galley), Some(tags_pos)) = (tags_galley, tags_pos) {
+        ui.painter().galley(tags_pos, tags_galley, p.ink_muted);
+    }
     if task.title.chars().count() > 0 {
-        let strike_y = pos.y + size.y / 2.0 + 1.0;
+        let strike_y = title_pos.y + size.y / 2.0 + 1.0;
         ui.painter().line_segment(
             [
-                Pos2::new(pos.x, strike_y),
-                Pos2::new(pos.x + size.x, strike_y),
+                Pos2::new(title_pos.x, strike_y),
+                Pos2::new(title_pos.x + size.x, strike_y),
             ],
             Stroke::new(1.0, p.ink_muted),
         );
@@ -718,7 +777,7 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             .max_rect(cb_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let cb_resp = widgets::checkbox(&mut cb_ui, true, false, !active, p, &task.title);
+    let cb_resp = widgets::checkbox(&mut cb_ui, true, false, !active, p, &label);
     if cb_resp.clicked() && !active {
         app.toggle_done(task.id, now);
     }
@@ -731,8 +790,7 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         && row_resp
             .interact_pointer_pos()
             .is_some_and(|pos| !cb_rect.contains(pos) && !del_rect.contains(pos));
-    row_resp
-        .widget_info(|| WidgetInfo::selected(Role::Button, !active, focused, task.title.clone()));
+    row_resp.widget_info(|| WidgetInfo::selected(Role::Button, !active, focused, label.clone()));
     if active {
         row_resp.on_disabled_hover_text(TOOLTIP);
     }
@@ -812,9 +870,13 @@ mod tests {
         assert!(!can_add(""));
         assert!(!can_add("   "));
         assert!(!can_add(" \t\n "));
+        assert!(!can_add("#tag"));
+        assert!(!can_add(" #one #two "));
         assert!(can_add("a"));
         assert!(can_add("  a  "));
+        assert!(can_add("a #tag"));
         assert!(can_add("س"));
+        assert!(can_add("س #کار"));
         assert!(can_add("🦀"));
     }
 
@@ -826,5 +888,19 @@ mod tests {
         assert_eq!(del.height(), 44.0);
         assert_eq!(del.right(), row.right());
         assert_eq!(del.center().y, row.center().y);
+    }
+
+    #[test]
+    fn stacked_row_lines_fit_centered_without_overlap() {
+        let row = Rect::from_min_size(Pos2::new(20.0, 100.0), Vec2::new(390.0, ROW_HEIGHT));
+        let title_h = 18.0;
+        let tags_h = 15.0;
+        let (title_top, tags_top) = stacked_line_tops(row, title_h, tags_h, TAG_GAP);
+        assert!(title_top >= row.top());
+        assert!(title_top + title_h <= tags_top);
+        assert!(tags_top + tags_h <= row.bottom());
+        let top_space = title_top - row.top();
+        let bottom_space = row.bottom() - (tags_top + tags_h);
+        assert!((top_space - bottom_space).abs() < 0.01);
     }
 }

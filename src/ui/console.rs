@@ -408,7 +408,7 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     }
 }
 
-fn mode_label(mode: Mode) -> &'static str {
+pub(crate) fn mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Pomodoro => "Pomodoro",
         Mode::Flowtime => "Flowtime",
@@ -437,7 +437,7 @@ fn flow_hint() -> String {
     format!("{} minutes of focus suggests a break", FLOW_BREAK_CUE / 60)
 }
 
-fn flow_due_text() -> String {
+pub(crate) fn flow_due_text() -> String {
     format!("You have been at it {}m.", FLOW_BREAK_CUE / 60)
 }
 
@@ -449,7 +449,7 @@ fn notice_dial(notice: Notice) -> &'static str {
     }
 }
 
-fn notice_sentence(notice: Notice) -> &'static str {
+pub(crate) fn notice_sentence(notice: Notice) -> &'static str {
     match notice {
         Notice::WorkFinished => "Work finished. Break started.",
         Notice::BreakOver => "Break over.",

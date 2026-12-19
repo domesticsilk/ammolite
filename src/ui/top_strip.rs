@@ -14,13 +14,133 @@ pub const STRIP_WIDTH_FOR_ONE_ROW: f32 = 600.0;
 const ROW_HEIGHT: f32 = 44.0;
 const SIDE_INSET: f32 = 20.0;
 const FOCUS_GAP: f32 = 16.0;
-const SETTINGS_GAP: f32 = 8.0;
+const NAV_GAP: f32 = 4.0;
+const WINDOW_GAP: f32 = 8.0;
+const TWO_ROW_FOCUS_GUARD: f32 = 8.0;
+const ONE_ROW_FOCUS_GUARD: f32 = 12.0;
+const NAV_LABELS: [&str; 3] = ["Stats", "Focus", "Settings"];
+
+#[derive(Clone, Debug, PartialEq)]
+struct StripLayout {
+    two_row: bool,
+    wordmark_rect: Rect,
+    focus_rect: Option<Rect>,
+    nav: [Rect; 3],
+    window_row: Rect,
+    drag_regions: Vec<Rect>,
+}
 
 pub fn height(window_width: f32) -> f32 {
     if window_width < STRIP_WIDTH_FOR_ONE_ROW {
         ROW_HEIGHT * 2.0
     } else {
         ROW_HEIGHT
+    }
+}
+
+fn push_drag(regions: &mut Vec<Rect>, x0: f32, x1: f32, y0: f32, y1: f32) {
+    if x1 > x0 && y1 > y0 {
+        regions.push(Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)));
+    }
+}
+
+fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 3]) -> StripLayout {
+    let two_row = rect.width() < STRIP_WIDTH_FOR_ONE_ROW;
+    let left = rect.left() + SIDE_INSET;
+    let window_row = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW_HEIGHT));
+    let buttons_left = rect.right() - window::BUTTONS_WIDTH;
+    let (nav_y, nav_right) = if two_row {
+        (rect.top() + ROW_HEIGHT, rect.right() - SIDE_INSET)
+    } else {
+        (rect.top(), buttons_left - WINDOW_GAP)
+    };
+    let settings_left = nav_right - nav_widths[2];
+    let focus_nav_left = settings_left - NAV_GAP - nav_widths[1];
+    let stats_left = focus_nav_left - NAV_GAP - nav_widths[0];
+    let nav = [
+        Rect::from_min_size(
+            Pos2::new(stats_left, nav_y),
+            Vec2::new(nav_widths[0], ROW_HEIGHT),
+        ),
+        Rect::from_min_size(
+            Pos2::new(focus_nav_left, nav_y),
+            Vec2::new(nav_widths[1], ROW_HEIGHT),
+        ),
+        Rect::from_min_size(
+            Pos2::new(settings_left, nav_y),
+            Vec2::new(nav_widths[2], ROW_HEIGHT),
+        ),
+    ];
+
+    let (wordmark_center, focus_left, focus_center_y) = if two_row {
+        (
+            Pos2::new(left, rect.top() + ROW_HEIGHT * 0.5),
+            left,
+            rect.top() + ROW_HEIGHT * 1.5,
+        )
+    } else {
+        (
+            Pos2::new(left, rect.center().y),
+            left + wordmark.x + FOCUS_GAP,
+            rect.center().y,
+        )
+    };
+    let wordmark_rect = Align2::LEFT_CENTER.anchor_size(wordmark_center, wordmark);
+    let focus_candidate =
+        Align2::LEFT_CENTER.anchor_size(Pos2::new(focus_left, focus_center_y), focus);
+    let focus_guard = if two_row {
+        TWO_ROW_FOCUS_GUARD
+    } else {
+        ONE_ROW_FOCUS_GUARD
+    };
+    let focus_rect =
+        (focus_candidate.right() + focus_guard <= nav[0].left()).then_some(focus_candidate);
+
+    let mut drag_regions = Vec::new();
+    if two_row {
+        let row1_bottom = rect.top() + ROW_HEIGHT;
+        push_drag(
+            &mut drag_regions,
+            rect.left(),
+            buttons_left,
+            rect.top(),
+            row1_bottom,
+        );
+        let row2_top = row1_bottom;
+        let mut x = rect.left();
+        for &button in &nav {
+            push_drag(&mut drag_regions, x, button.left(), row2_top, rect.bottom());
+            x = button.right();
+        }
+        push_drag(&mut drag_regions, x, rect.right(), row2_top, rect.bottom());
+    } else {
+        let mut x = rect.left();
+        for &button in &nav {
+            push_drag(
+                &mut drag_regions,
+                x,
+                button.left(),
+                rect.top(),
+                rect.bottom(),
+            );
+            x = button.right();
+        }
+        push_drag(
+            &mut drag_regions,
+            x,
+            buttons_left,
+            rect.top(),
+            rect.bottom(),
+        );
+    }
+
+    StripLayout {
+        two_row,
+        wordmark_rect,
+        focus_rect,
+        nav,
+        window_row,
+        drag_regions,
     }
 }
 
@@ -69,7 +189,6 @@ fn drag(ui: &Ui, rect: Rect, index: usize, maximized: bool) {
 
 pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let width = ui.available_width();
-    let two_row = width < STRIP_WIDTH_FOR_ONE_ROW;
     let h = height(width);
     let today_secs = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
     let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
@@ -79,67 +198,52 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
         .frame(egui::Frame::NONE.fill(p.bg))
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            let left = rect.left() + SIDE_INSET;
-            let buttons_left = rect.right() - window::BUTTONS_WIDTH;
-            let settings_width = widgets::text_button_width(ui, "Settings");
-            let settings_rect = if two_row {
-                Rect::from_min_size(
-                    Pos2::new(
-                        rect.right() - SIDE_INSET - settings_width,
-                        rect.top() + ROW_HEIGHT,
-                    ),
-                    Vec2::new(settings_width, ROW_HEIGHT),
-                )
-            } else {
-                Rect::from_min_size(
-                    Pos2::new(buttons_left - SETTINGS_GAP - settings_width, rect.top()),
-                    Vec2::new(settings_width, ROW_HEIGHT),
-                )
-            };
-
             let painter = ui.painter().clone();
             let wordmark =
                 painter.layout_no_wrap("Ammolite".to_owned(), font(Weight::Semibold, 17.0), p.ink);
             let focus = focus_line(ui, today_secs, p);
-            let (wordmark_center, focus_left, focus_y) = if two_row {
-                (
-                    Pos2::new(left, rect.top() + ROW_HEIGHT * 0.5),
-                    left,
-                    rect.top() + ROW_HEIGHT * 1.5,
-                )
-            } else {
-                (
-                    Pos2::new(left, rect.center().y),
-                    left + wordmark.size().x + FOCUS_GAP,
-                    rect.center().y,
-                )
-            };
-            let wordmark_rect = Align2::LEFT_CENTER.anchor_size(wordmark_center, wordmark.size());
-            painter.galley(wordmark_rect.min, wordmark, p.ink);
-            let focus_rect =
-                Align2::LEFT_CENTER.anchor_size(Pos2::new(focus_left, focus_y), focus.size());
-            painter.galley(focus_rect.min, focus, p.ink_muted);
+            let nav_widths = NAV_LABELS.map(|label| widgets::text_button_width(ui, label));
+            let layout = strip_layout(rect, wordmark.size(), focus.size(), nav_widths);
+            painter.galley(layout.wordmark_rect.min, wordmark, p.ink);
+            if let Some(focus_rect) = layout.focus_rect {
+                painter.galley(focus_rect.min, focus, p.ink_muted);
+            }
 
-            let mut button_ui = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("top_strip_settings")
-                    .max_rect(settings_rect)
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            let focused = app.focus == Focus::Settings;
-            let response =
-                widgets::text_button(&mut button_ui, "Settings", p.ink, focused, true, p);
-            if response.clicked() {
-                if app.view == View::Settings {
-                    app.focus = Focus::SettingsBack;
-                    app.reveal_pending = true;
-                } else {
-                    app.open_settings(now);
+            let focus_variants = [Focus::StatsNav, Focus::FocusNav, Focus::Settings];
+            for index in 0..NAV_LABELS.len() {
+                let label = NAV_LABELS[index];
+                let mut button_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("top_strip_nav", index))
+                        .max_rect(layout.nav[index])
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                let focused = app.focus == focus_variants[index];
+                let response = widgets::text_button(&mut button_ui, label, p.ink, focused, true, p);
+                if response.clicked() {
+                    match index {
+                        0 => {
+                            if app.view == View::Stats {
+                                app.focus = Focus::StatsBack;
+                                app.reveal_pending = true;
+                            } else {
+                                app.open_stats(now);
+                            }
+                        }
+                        1 => app.open_focus_view(now),
+                        _ => {
+                            if app.view == View::Settings {
+                                app.focus = Focus::SettingsBack;
+                                app.reveal_pending = true;
+                            } else {
+                                app.open_settings(now);
+                            }
+                        }
+                    }
                 }
             }
 
-            let buttons_row = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW_HEIGHT));
-            window::window_buttons(ui, buttons_row, p);
+            window::window_buttons(ui, layout.window_row, p);
 
             ui.painter().line_segment(
                 [
@@ -149,56 +253,103 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                 Stroke::new(1.0, p.line),
             );
 
-            if two_row {
-                let row1 = Rect::from_min_max(
-                    rect.left_top(),
-                    Pos2::new(rect.right(), rect.top() + ROW_HEIGHT),
-                );
-                drag(
-                    ui,
-                    Rect::from_min_max(row1.min, Pos2::new(buttons_left, row1.bottom())),
-                    0,
-                    maximized,
-                );
-                let row2 = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() + ROW_HEIGHT),
-                    rect.right_bottom(),
-                );
-                drag(
-                    ui,
-                    Rect::from_min_max(row2.min, Pos2::new(settings_rect.left(), row2.bottom())),
-                    1,
-                    maximized,
-                );
-                drag(
-                    ui,
-                    Rect::from_min_max(Pos2::new(settings_rect.right(), row2.top()), row2.max),
-                    2,
-                    maximized,
-                );
-            } else {
-                drag(
-                    ui,
-                    Rect::from_min_max(rect.min, Pos2::new(settings_rect.left(), rect.bottom())),
-                    0,
-                    maximized,
-                );
-                drag(
-                    ui,
-                    Rect::from_min_max(
-                        Pos2::new(settings_rect.right(), rect.top()),
-                        Pos2::new(buttons_left, rect.bottom()),
-                    ),
-                    1,
-                    maximized,
-                );
+            for (index, region) in layout.drag_regions.iter().enumerate() {
+                drag(ui, *region, index, maximized);
             }
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::height;
+    use egui::{Pos2, Rect, Vec2};
+
+    use super::{height, strip_layout, StripLayout, ROW_HEIGHT, SIDE_INSET};
+    use crate::ui::window;
+
+    const WORDMARK: Vec2 = Vec2::new(80.0, 20.0);
+    const FOCUS: Vec2 = Vec2::new(120.0, 16.0);
+    const NAV_WIDTHS: [f32; 3] = [46.0, 51.0, 68.0];
+
+    fn layout_at(width: f32, focus: Vec2) -> (Rect, StripLayout) {
+        let strip = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height(width)));
+        let layout = strip_layout(strip, WORDMARK, focus, NAV_WIDTHS);
+        (strip, layout)
+    }
+
+    fn window_buttons_rect(strip: Rect) -> Rect {
+        Rect::from_min_size(
+            Pos2::new(strip.right() - window::BUTTONS_WIDTH, strip.top()),
+            Vec2::new(window::BUTTONS_WIDTH, ROW_HEIGHT),
+        )
+    }
+
+    fn positive_overlap(a: Rect, b: Rect) -> bool {
+        a.left() < b.right() && b.left() < a.right() && a.top() < b.bottom() && b.top() < a.bottom()
+    }
+
+    fn area(rect: Rect) -> f32 {
+        rect.width() * rect.height()
+    }
+
+    fn inside(outer: Rect, inner: Rect) -> bool {
+        inner.left() >= outer.left()
+            && inner.top() >= outer.top()
+            && inner.right() <= outer.right()
+            && inner.bottom() <= outer.bottom()
+    }
+
+    fn assert_rects_inside(strip: Rect, layout: &StripLayout) {
+        assert!(inside(strip, layout.wordmark_rect));
+        if let Some(focus) = layout.focus_rect {
+            assert!(inside(strip, focus));
+        }
+        for nav in layout.nav.iter().copied() {
+            assert!(inside(strip, nav));
+        }
+        assert!(inside(strip, layout.window_row));
+        for region in &layout.drag_regions {
+            assert!(inside(strip, *region));
+        }
+    }
+
+    fn assert_nav_geometry(strip: Rect, layout: &StripLayout) {
+        let buttons = window_buttons_rect(strip);
+        for (index, nav) in layout.nav.iter().copied().enumerate() {
+            assert!(nav.width() >= 44.0);
+            assert_eq!(nav.height(), ROW_HEIGHT);
+            assert!(!positive_overlap(nav, buttons));
+            for other in layout.nav.iter().copied().skip(index + 1) {
+                assert!(!positive_overlap(nav, other));
+            }
+            if let Some(next) = layout.nav.get(index + 1) {
+                assert!((next.left() - nav.right() - 4.0).abs() < 0.01);
+            }
+        }
+    }
+
+    fn assert_drag_excludes_controls(strip: Rect, layout: &StripLayout) {
+        let buttons = window_buttons_rect(strip);
+        let mut total = 0.0;
+        for region in &layout.drag_regions {
+            assert!(inside(strip, *region));
+            assert!(!positive_overlap(*region, buttons));
+            for nav in layout.nav.iter().copied() {
+                assert!(!positive_overlap(*region, nav));
+            }
+            for other in &layout.drag_regions {
+                if !std::ptr::eq(region, other) {
+                    assert!(!positive_overlap(*region, *other));
+                }
+            }
+            total += area(*region);
+        }
+        let nav_area: f32 = layout.nav.iter().map(|nav| area(*nav)).sum();
+        let expected = area(strip) - area(buttons) - nav_area;
+        assert!(
+            (total - expected).abs() < 0.01,
+            "drag area {total} vs expected {expected}"
+        );
+    }
 
     #[test]
     fn strip_height_switches_at_six_hundred_pixels() {
@@ -206,5 +357,86 @@ mod tests {
         assert_eq!(height(600.0), 44.0);
         assert_eq!(height(430.0), 88.0);
         assert_eq!(height(1200.0), 44.0);
+    }
+
+    #[test]
+    fn two_row_strip_places_nav_and_guards_focus_at_360() {
+        let (strip, layout) = layout_at(360.0, FOCUS);
+        assert!(layout.two_row);
+        assert_eq!(layout.nav[2].right(), 360.0 - SIDE_INSET);
+        for &nav in &layout.nav {
+            assert_eq!(nav.top(), ROW_HEIGHT);
+            assert_eq!(nav.bottom(), ROW_HEIGHT * 2.0);
+        }
+        assert_nav_geometry(strip, &layout);
+        assert_rects_inside(strip, &layout);
+        assert_eq!(layout.window_row.top(), 0.0);
+        assert_eq!(layout.window_row.height(), ROW_HEIGHT);
+        let focus = layout.focus_rect.expect("typical focus line fits");
+        assert!(focus.right() + 8.0 <= layout.nav[0].left());
+        assert_drag_excludes_controls(strip, &layout);
+
+        let (wide_strip, too_wide) = layout_at(360.0, Vec2::new(200.0, 16.0));
+        assert!(too_wide.focus_rect.is_none());
+        assert_drag_excludes_controls(wide_strip, &too_wide);
+    }
+
+    #[test]
+    fn two_row_strip_keeps_focus_and_drag_clear_at_430_and_599() {
+        for width in [430.0, 599.0] {
+            let (strip, layout) = layout_at(width, FOCUS);
+            assert!(layout.two_row);
+            assert_eq!(layout.nav[2].right(), width - SIDE_INSET);
+            for &nav in &layout.nav {
+                assert_eq!(nav.top(), ROW_HEIGHT);
+            }
+            assert_nav_geometry(strip, &layout);
+            assert_rects_inside(strip, &layout);
+            let focus = layout.focus_rect.expect("focus line fits");
+            assert!(focus.right() + 8.0 <= layout.nav[0].left());
+            assert_drag_excludes_controls(strip, &layout);
+        }
+    }
+
+    #[test]
+    fn one_row_strip_at_600_places_nav_before_window_gap() {
+        let (strip, layout) = layout_at(600.0, FOCUS);
+        assert!(!layout.two_row);
+        assert_eq!(layout.nav[2].right(), 600.0 - window::BUTTONS_WIDTH - 8.0);
+        for &nav in &layout.nav {
+            assert_eq!(nav.top(), 0.0);
+            assert_eq!(nav.bottom(), ROW_HEIGHT);
+        }
+        assert_nav_geometry(strip, &layout);
+        assert_rects_inside(strip, &layout);
+        let focus = layout.focus_rect.expect("focus line fits");
+        assert_eq!(focus.left(), layout.wordmark_rect.right() + 16.0);
+        assert!(focus.right() + 12.0 <= layout.nav[0].left());
+        assert_drag_excludes_controls(strip, &layout);
+
+        let (wide_strip, too_wide) = layout_at(600.0, Vec2::new(200.0, 16.0));
+        assert!(too_wide.focus_rect.is_none());
+        assert_drag_excludes_controls(wide_strip, &too_wide);
+    }
+
+    #[test]
+    fn one_row_strip_at_1000_keeps_focus_and_spans_drag() {
+        let (strip, layout) = layout_at(1000.0, FOCUS);
+        assert!(!layout.two_row);
+        assert_nav_geometry(strip, &layout);
+        assert_rects_inside(strip, &layout);
+        let focus = layout.focus_rect.expect("focus line visible");
+        assert!(focus.right() + 12.0 <= layout.nav[0].left());
+        let buttons = window_buttons_rect(strip);
+        assert!(inside(strip, buttons));
+        assert_drag_excludes_controls(strip, &layout);
+        assert!(layout
+            .drag_regions
+            .iter()
+            .any(|region| positive_overlap(*region, layout.wordmark_rect)));
+        assert!(layout
+            .drag_regions
+            .iter()
+            .any(|region| positive_overlap(*region, focus)));
     }
 }

@@ -1,6 +1,8 @@
 use egui::{Context, Event, Key, Modifiers};
 
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme};
+use crate::stats::StatsRange;
+use crate::tags;
 use crate::timer::{self, Mode, Notice, Status, Timer};
 
 pub(crate) fn quick_add_id() -> egui::Id {
@@ -19,6 +21,8 @@ pub enum View {
     #[default]
     Main,
     Settings,
+    Stats,
+    FocusMode,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,11 +37,19 @@ pub enum Focus {
     Stepper,
     Primary,
     Secondary,
+    StatsNav,
+    FocusNav,
     Settings,
     SettingsBack,
     SettingsTheme,
     SettingsMotion,
     SettingsCopy,
+    StatsBack,
+    StatsRange,
+    FocusModeTask,
+    FocusModeBreak,
+    FocusModePrimary,
+    FocusModeSecondary,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +67,7 @@ pub struct App {
     pub add_text: String,
     pub focus: Focus,
     pub view: View,
+    pub stats_range: StatsRange,
     pub editing: Option<Edit>,
     pub done_open: bool,
     pub banner: Option<String>,
@@ -82,6 +95,7 @@ impl App {
             add_text: String::new(),
             focus: Focus::None,
             view: View::Main,
+            stats_range: StatsRange::default(),
             editing: None,
             done_open: false,
             banner,
@@ -135,23 +149,23 @@ impl App {
     }
 
     pub fn add_task(&mut self, now: i64) {
-        let trimmed = self.add_text.trim();
-        if trimmed.is_empty() {
+        let parsed = tags::parse(&self.add_text);
+        if parsed.title.is_empty() {
             return;
         }
         self.notice = None;
-        let title: String = trimmed.chars().take(120).collect();
         let id = self.state.next_id;
         self.state.next_id = self.state.next_id.saturating_add(1);
         self.state.tasks.insert(
             0,
             Task {
                 id,
-                title,
+                title: parsed.title,
                 done: false,
                 created_at: now,
                 logged_secs: 0,
                 pomodoros: 0,
+                tags: parsed.tags,
             },
         );
         self.add_text.clear();
@@ -234,7 +248,7 @@ impl App {
             self.notice = None;
             self.editing = Some(Edit {
                 task_id: id,
-                text: task.title.clone(),
+                text: tags::compose(&task.title, &task.tags),
             });
             self.edit_focus_pending = true;
         }
@@ -250,15 +264,20 @@ impl App {
         };
         self.notice = None;
         self.edit_focus_pending = false;
-        let title: String = edit.text.trim().chars().take(120).collect();
-        if title.is_empty() {
+        let parsed = tags::parse(&edit.text);
+        if parsed.title.is_empty() {
             return;
         }
+        let mut changed = false;
         if let Some(task) = self.state.tasks.iter_mut().find(|t| t.id == edit.task_id) {
-            if task.title != title {
-                task.title = title;
-                self.save();
+            if task.title != parsed.title || task.tags != parsed.tags {
+                task.title = parsed.title;
+                task.tags = parsed.tags;
+                changed = true;
             }
+        }
+        if changed {
+            self.save();
         }
     }
 
@@ -361,12 +380,65 @@ impl App {
         self.reveal_pending = true;
     }
 
+    pub fn open_stats(&mut self, now: i64) {
+        self.commit_edit(now);
+        self.view = View::Stats;
+        self.focus = Focus::StatsBack;
+        self.copied_until = None;
+        self.reveal_pending = true;
+    }
+
+    pub fn close_stats(&mut self) {
+        self.view = View::Main;
+        self.focus = Focus::StatsNav;
+        self.copied_until = None;
+        self.reveal_pending = true;
+    }
+
+    pub fn open_focus_view(&mut self, now: i64) {
+        self.commit_edit(now);
+        self.view = View::FocusMode;
+        self.copied_until = None;
+        self.reveal_pending = true;
+        if self.state.timer.status == Status::Idle
+            && self.selected_open().is_none()
+            && self.has_open_task()
+        {
+            self.ensure_open_selection();
+            self.focus = Focus::FocusModeTask;
+        } else {
+            self.focus = Focus::FocusModePrimary;
+        }
+    }
+
+    pub fn close_focus_view(&mut self) {
+        self.view = View::Main;
+        self.focus = Focus::FocusNav;
+        self.copied_until = None;
+        self.reveal_pending = true;
+    }
+
+    pub fn set_stats_range(&mut self, range: StatsRange) {
+        self.stats_range = range;
+    }
+
+    pub fn next_stats_range(&mut self, delta: i32) {
+        self.stats_range = self.stats_range.adjacent(delta);
+    }
+
     pub fn tick(&mut self, now: i64) {
         if self.state.timer.status == Status::Running {
             let notices = timer::advance(&mut self.state, now);
             if let Some(notice) = notices.last() {
                 self.notice = Some(*notice);
                 self.save();
+            }
+            if !notices.is_empty() && self.view == View::FocusMode {
+                if self.state.timer.status == Status::Idle {
+                    self.focus = Focus::FocusModePrimary;
+                } else {
+                    self.normalize_focus(now);
+                }
             }
         }
         if self.timer_active() {
@@ -405,42 +477,44 @@ impl App {
             let (shift_tab, tab) = consume_tabs(ctx);
             if shift_tab || tab {
                 self.commit_edit(now);
-                self.move_focus(Focus::Row, if shift_tab { -1 } else { 1 });
+                self.move_focus(Focus::Row, if shift_tab { -1 } else { 1 }, now);
             }
             return;
         }
         if self.view == View::Settings {
-            ctx.input_mut(|input| {
-                input
-                    .events
-                    .retain(|event| !matches!(event, Event::Text(_)));
-            });
+            self.drop_text_events(ctx);
             self.route_settings_keys(ctx, now);
+            return;
+        }
+        if self.view == View::Stats {
+            self.drop_text_events(ctx);
+            self.route_stats_keys(ctx, now);
+            return;
+        }
+        if self.view == View::FocusMode {
+            self.drop_text_events(ctx);
+            self.route_focus_keys(ctx, now);
             return;
         }
         if self.focus == Focus::Add {
             let (shift_tab, tab) = consume_tabs(ctx);
             if shift_tab || tab {
-                self.move_focus(Focus::Add, if shift_tab { -1 } else { 1 });
+                self.move_focus(Focus::Add, if shift_tab { -1 } else { 1 }, now);
             }
             return;
         }
         // No text field has focus here; drop text input so a shortcut opening one
         // (A, E) cannot type its own character into the field.
-        ctx.input_mut(|input| {
-            input
-                .events
-                .retain(|event| !matches!(event, Event::Text(_)));
-        });
+        self.drop_text_events(ctx);
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
             self.focus = Focus::None;
             return;
         }
-        self.normalize_focus();
+        self.normalize_focus(now);
 
         let (shift_tab, tab) = consume_tabs(ctx);
         if shift_tab || tab {
-            self.move_focus(self.focus, if shift_tab { -1 } else { 1 });
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
             return;
         }
 
@@ -487,6 +561,16 @@ impl App {
                     self.focus = Focus::Primary;
                 }
             }
+            Focus::StatsNav => {
+                if consume_activate(ctx) {
+                    self.open_stats(now);
+                }
+            }
+            Focus::FocusNav => {
+                if consume_activate(ctx) {
+                    self.open_focus_view(now);
+                }
+            }
             Focus::Settings => {
                 if consume_activate(ctx) {
                     self.open_settings(now);
@@ -496,9 +580,23 @@ impl App {
             | Focus::SettingsBack
             | Focus::SettingsTheme
             | Focus::SettingsMotion
-            | Focus::SettingsCopy => {}
+            | Focus::SettingsCopy
+            | Focus::StatsBack
+            | Focus::StatsRange
+            | Focus::FocusModeTask
+            | Focus::FocusModeBreak
+            | Focus::FocusModePrimary
+            | Focus::FocusModeSecondary => {}
         }
-        self.normalize_focus();
+        self.normalize_focus(now);
+    }
+
+    fn drop_text_events(&self, ctx: &Context) {
+        ctx.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, Event::Text(_)));
+        });
     }
 
     fn route_settings_keys(&mut self, ctx: &Context, now: i64) {
@@ -506,10 +604,10 @@ impl App {
             self.close_settings();
             return;
         }
-        self.normalize_focus();
+        self.normalize_focus(now);
         let (shift_tab, tab) = consume_tabs(ctx);
         if shift_tab || tab {
-            self.move_focus(self.focus, if shift_tab { -1 } else { 1 });
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
             return;
         }
         let activate = consume_activate(ctx);
@@ -550,7 +648,88 @@ impl App {
             }
             _ => {}
         }
-        self.normalize_focus();
+        self.normalize_focus(now);
+    }
+
+    fn route_stats_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            self.close_stats();
+            return;
+        }
+        self.normalize_focus(now);
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
+            return;
+        }
+        let left = consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft);
+        let right = consume_exact(ctx, Modifiers::NONE, Key::ArrowRight);
+        let activate = consume_activate(ctx);
+        match self.focus {
+            Focus::StatsBack => {
+                if activate {
+                    self.close_stats();
+                    return;
+                }
+            }
+            Focus::StatsRange => {
+                if left {
+                    self.next_stats_range(-1);
+                }
+                if right {
+                    self.next_stats_range(1);
+                }
+                if activate {
+                    self.next_stats_range(1);
+                }
+            }
+            _ => {}
+        }
+        self.normalize_focus(now);
+    }
+
+    fn route_focus_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            self.close_focus_view();
+            return;
+        }
+        self.normalize_focus(now);
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
+            return;
+        }
+        match self.focus {
+            Focus::FocusModeTask => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+                    self.move_selection(-1);
+                }
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+                    self.move_selection(1);
+                }
+                if consume_activate(ctx) && self.selected_open().is_some() {
+                    self.toggle_primary(now);
+                    self.focus = Focus::FocusModePrimary;
+                }
+            }
+            Focus::FocusModeBreak => {
+                if consume_activate(ctx) {
+                    self.take_break(now);
+                    self.focus = Focus::FocusModePrimary;
+                }
+            }
+            Focus::FocusModePrimary => {
+                if consume_activate(ctx) {
+                    self.toggle_primary(now);
+                }
+            }
+            Focus::FocusModeSecondary if consume_activate(ctx) => {
+                self.stop_timer(now);
+                self.focus = Focus::FocusModePrimary;
+            }
+            _ => {}
+        }
+        self.normalize_focus(now);
     }
 
     fn handle_row_keys(&mut self, ctx: &Context, now: i64) {
@@ -608,6 +787,10 @@ impl App {
     }
 
     fn handle_global_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::F) {
+            self.open_focus_view(now);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::A) {
             self.focus = Focus::Add;
             return;
@@ -683,7 +866,7 @@ impl App {
         self.state.tasks.iter().any(|t| t.done)
     }
 
-    fn selected_open(&self) -> Option<u64> {
+    pub fn selected_open(&self) -> Option<u64> {
         self.selected
             .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && !t.done))
     }
@@ -693,14 +876,34 @@ impl App {
             .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && t.done))
     }
 
-    fn focus_cycle(&self) -> Vec<Focus> {
-        if self.view == View::Settings {
-            return vec![
-                Focus::SettingsBack,
-                Focus::SettingsTheme,
-                Focus::SettingsMotion,
-                Focus::SettingsCopy,
-            ];
+    fn focus_cycle(&self, now: i64) -> Vec<Focus> {
+        match self.view {
+            View::Settings => {
+                return vec![
+                    Focus::SettingsBack,
+                    Focus::SettingsTheme,
+                    Focus::SettingsMotion,
+                    Focus::SettingsCopy,
+                ];
+            }
+            View::Stats => return vec![Focus::StatsBack, Focus::StatsRange],
+            View::FocusMode => {
+                let mut cycle = Vec::new();
+                if self.timer_active() {
+                    if self.state.timer.break_prompt_due(now) {
+                        cycle.push(Focus::FocusModeBreak);
+                    }
+                    cycle.push(Focus::FocusModePrimary);
+                    cycle.push(Focus::FocusModeSecondary);
+                } else {
+                    if self.has_open_task() {
+                        cycle.push(Focus::FocusModeTask);
+                    }
+                    cycle.push(Focus::FocusModePrimary);
+                }
+                return cycle;
+            }
+            View::Main => {}
         }
         let mut cycle = vec![Focus::Add];
         if self.has_open_task() {
@@ -722,12 +925,14 @@ impl App {
         if self.timer_active() {
             cycle.push(Focus::Secondary);
         }
+        cycle.push(Focus::StatsNav);
+        cycle.push(Focus::FocusNav);
         cycle.push(Focus::Settings);
         cycle
     }
 
-    fn move_focus(&mut self, from: Focus, dir: i32) {
-        let cycle = self.focus_cycle();
+    fn move_focus(&mut self, from: Focus, dir: i32, now: i64) {
+        let cycle = self.focus_cycle(now);
         let next = match cycle.iter().position(|f| *f == from) {
             Some(index) => {
                 let len = cycle.len() as i32;
@@ -745,13 +950,13 @@ impl App {
         }
     }
 
-    fn normalize_focus(&mut self) {
+    fn normalize_focus(&mut self, now: i64) {
         if self.focus == Focus::None {
             return;
         }
-        let cycle = self.focus_cycle();
+        let cycle = self.focus_cycle(now);
         if !cycle.contains(&self.focus) {
-            const MAIN_ORDER: [Focus; 12] = [
+            const MAIN_ORDER: [Focus; 14] = [
                 Focus::Add,
                 Focus::Row,
                 Focus::DoneFold,
@@ -760,6 +965,8 @@ impl App {
                 Focus::Stepper,
                 Focus::Primary,
                 Focus::Secondary,
+                Focus::StatsNav,
+                Focus::FocusNav,
                 Focus::Settings,
                 Focus::SettingsBack,
                 Focus::SettingsTheme,
@@ -771,10 +978,18 @@ impl App {
                 Focus::SettingsMotion,
                 Focus::SettingsCopy,
             ];
-            let (order, fallback): (&[Focus], Focus) = if self.view == View::Settings {
-                (&SETTINGS_ORDER, Focus::SettingsBack)
-            } else {
-                (&MAIN_ORDER, Focus::Settings)
+            const STATS_ORDER: [Focus; 2] = [Focus::StatsBack, Focus::StatsRange];
+            const FOCUS_ORDER: [Focus; 4] = [
+                Focus::FocusModeTask,
+                Focus::FocusModeBreak,
+                Focus::FocusModePrimary,
+                Focus::FocusModeSecondary,
+            ];
+            let (order, fallback): (&[Focus], Focus) = match self.view {
+                View::Settings => (&SETTINGS_ORDER, Focus::SettingsBack),
+                View::Stats => (&STATS_ORDER, Focus::StatsBack),
+                View::FocusMode => (&FOCUS_ORDER, Focus::FocusModePrimary),
+                View::Main => (&MAIN_ORDER, Focus::Settings),
             };
             self.focus = match order.iter().position(|f| *f == self.focus) {
                 Some(pos) => (1..=order.len())
@@ -1096,6 +1311,78 @@ mod tests {
     }
 
     #[test]
+    fn add_task_parses_tags_and_persists_them() {
+        let (store, root) = temp_store("tags-add");
+        let mut app = App::new(store, T0);
+        app.add_text = "  Write   spec #Work #deep  ".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.state.tasks.len(), 1);
+        assert_eq!(app.state.tasks[0].title, "Write spec");
+        assert_eq!(
+            app.state.tasks[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+        assert_eq!(app.add_text, "");
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].title, "Write spec");
+        assert_eq!(
+            loaded.tasks[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+
+        app.add_text = "Cap #One #two #three #four #five #six".to_owned();
+        app.add_task(T0 + 1);
+        let capped = app.state.tasks.iter().find(|t| t.title == "Cap").unwrap();
+        assert_eq!(
+            capped.tags,
+            vec![
+                "one".to_owned(),
+                "two".to_owned(),
+                "three".to_owned(),
+                "four".to_owned(),
+                "five".to_owned()
+            ]
+        );
+
+        app.add_text = format!("Long #dup #DUP #{}", "a".repeat(30));
+        app.add_task(T0 + 2);
+        let long = app.state.tasks.iter().find(|t| t.title == "Long").unwrap();
+        assert_eq!(long.tags, vec!["dup".to_owned(), "a".repeat(24)]);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn add_task_ignores_tag_only_input_without_saving_or_clearing_text() {
+        let (store, root) = temp_store("tags-only");
+        let mut app = App::new(store, T0);
+        for input in ["#onlytag", "#a #b"] {
+            app.add_text = input.to_owned();
+            app.add_task(T0);
+            assert!(app.state.tasks.is_empty());
+            assert_eq!(app.selected, None);
+            assert_eq!(app.add_text, input);
+            assert!(!app.store.path.exists());
+        }
+
+        app.add_text = "Keep me".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.selected, Some(1));
+        std::fs::remove_file(&app.store.path).unwrap();
+        for input in ["#onlytag", "#a #b"] {
+            app.add_text = input.to_owned();
+            app.add_task(T0 + 1);
+            assert_eq!(app.state.tasks.len(), 1);
+            assert_eq!(app.selected, Some(1));
+            assert_eq!(app.add_text, input);
+            assert!(!app.store.path.exists());
+        }
+        cleanup(&root);
+    }
+
+    #[test]
     fn toggle_done_guards_active_timer_and_adjusts_selection() {
         let (store, root) = temp_store("done");
         let mut app = App::new(store, T0);
@@ -1238,6 +1525,85 @@ mod tests {
         app.toggle_primary(T0 + 100);
         app.start_edit(1);
         assert!(app.editing.is_none());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn inline_edit_composes_tags_and_updates_title_and_tags_together() {
+        let (store, root) = temp_store("tags-edit");
+        let mut app = App::new(store, T0);
+        app.add_text = "Write spec #Work #deep".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.state.tasks[0].title, "Write spec");
+        assert_eq!(
+            app.state.tasks[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+
+        app.start_edit(1);
+        assert_eq!(app.editing.as_ref().unwrap().text, "Write spec #work #deep");
+        std::fs::remove_file(&app.store.path).unwrap();
+        app.commit_edit(T0 + 1);
+        assert!(app.editing.is_none());
+        assert!(!app.store.path.exists());
+
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed #deep #new".to_owned();
+        app.commit_edit(T0 + 2);
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Renamed");
+        assert_eq!(task.tags, vec!["deep".to_owned(), "new".to_owned()]);
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].title, "Renamed");
+        assert_eq!(
+            loaded.tasks[0].tags,
+            vec!["deep".to_owned(), "new".to_owned()]
+        );
+
+        // Removing a tag word removes only that tag.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed #new".to_owned();
+        app.commit_edit(T0 + 3);
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Renamed");
+        assert_eq!(task.tags, vec!["new".to_owned()]);
+
+        // A title without tags clears the tag list.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Tagless".to_owned();
+        app.commit_edit(T0 + 4);
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Tagless");
+        assert!(task.tags.is_empty());
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert!(loaded.tasks[0].tags.is_empty());
+
+        // Tag-only edit closes and leaves title and tags untouched.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Keep #work".to_owned();
+        app.commit_edit(T0 + 5);
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "#only".to_owned();
+        app.commit_edit(T0 + 6);
+        assert!(app.editing.is_none());
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Keep");
+        assert_eq!(task.tags, vec!["work".to_owned()]);
+
+        // Cancel leaves title and tags untouched.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Discard #other".to_owned();
+        app.cancel_edit();
+        assert!(app.editing.is_none());
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Keep");
+        assert_eq!(task.tags, vec!["work".to_owned()]);
         cleanup(&root);
     }
 
@@ -1408,6 +1774,7 @@ mod tests {
             created_at: T0,
             logged_secs: 300,
             pomodoros: 2,
+            tags: Vec::new(),
         });
         app.state.tasks.push(Task {
             id: 2,
@@ -1416,6 +1783,7 @@ mod tests {
             created_at: T0,
             logged_secs: 0,
             pomodoros: 0,
+            tags: Vec::new(),
         });
         app.state.next_id = 3;
         app.selected = Some(2);
@@ -1430,7 +1798,7 @@ mod tests {
     fn tab_cycle_matches_focus_order_and_filters_conditions() {
         let (mut app, root) = app_with_open_and_done("cycle");
         let mut seen = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..8 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -1442,6 +1810,8 @@ mod tests {
                 Focus::DoneFold,
                 Focus::Mode,
                 Focus::Primary,
+                Focus::StatsNav,
+                Focus::FocusNav,
                 Focus::Settings
             ]
         );
@@ -1450,7 +1820,9 @@ mod tests {
         press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::Settings);
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::Primary);
+        assert_eq!(app.focus, Focus::FocusNav);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::StatsNav);
 
         app.focus = Focus::None;
         app.reveal_pending = true;
@@ -1461,7 +1833,7 @@ mod tests {
         app.set_mode(Mode::Countdown);
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..7 {
+        for _ in 0..9 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -1474,6 +1846,8 @@ mod tests {
                 Focus::Mode,
                 Focus::Stepper,
                 Focus::Primary,
+                Focus::StatsNav,
+                Focus::FocusNav,
                 Focus::Settings
             ]
         );
@@ -1483,7 +1857,7 @@ mod tests {
         assert!(app.timer_active());
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..8 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -1495,6 +1869,8 @@ mod tests {
                 Focus::DoneFold,
                 Focus::Primary,
                 Focus::Secondary,
+                Focus::StatsNav,
+                Focus::FocusNav,
                 Focus::Settings
             ]
         );
@@ -2196,8 +2572,432 @@ mod tests {
         app.focus = Focus::Mode;
         app.toggle_primary(T0);
         assert_eq!(app.state.timer.status, Status::Running);
-        app.normalize_focus();
+        app.normalize_focus(T0);
         assert_eq!(app.focus, Focus::Primary);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn opening_stats_and_focus_commits_edit_clears_feedback_and_reveals() {
+        let (mut app, root) = app_with_task("view-open");
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed in stats #deep".to_owned();
+        app.copied_until = Some(T0 + 50);
+        app.reveal_pending = false;
+        app.open_stats(T0);
+        assert!(app.editing.is_none());
+        assert_eq!(app.state.tasks[0].title, "Renamed in stats");
+        assert_eq!(app.state.tasks[0].tags, vec!["deep".to_owned()]);
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsBack);
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+
+        app.copied_until = Some(T0 + 60);
+        app.reveal_pending = false;
+        app.close_stats();
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::StatsNav);
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed in focus #work".to_owned();
+        app.copied_until = Some(T0 + 70);
+        app.reveal_pending = false;
+        app.open_focus_view(T0 + 1);
+        assert!(app.editing.is_none());
+        assert_eq!(app.state.tasks[0].title, "Renamed in focus");
+        assert_eq!(app.state.tasks[0].tags, vec!["work".to_owned()]);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+
+        app.copied_until = Some(T0 + 80);
+        app.reveal_pending = false;
+        app.close_focus_view();
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::FocusNav);
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn open_focus_view_picks_initial_focus_from_idle_selection() {
+        let (mut app, root) = app_with_tasks("focus-init");
+        app.open_focus_view(T0);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        app.close_focus_view();
+        app.selected = Some(999);
+        app.open_focus_view(T0 + 1);
+        assert_eq!(app.focus, Focus::FocusModeTask);
+        assert_eq!(app.selected, Some(3));
+
+        app.close_focus_view();
+        app.toggle_done(2, T0 + 2);
+        app.selected = Some(2);
+        app.open_focus_view(T0 + 3);
+        assert_eq!(app.focus, Focus::FocusModeTask);
+        assert_eq!(app.selected, Some(3));
+
+        app.close_focus_view();
+        app.selected = Some(3);
+        app.toggle_primary(T0 + 4);
+        assert_eq!(app.state.timer.status, Status::Running);
+        app.selected = None;
+        app.open_focus_view(T0 + 5);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        app.stop_timer(T0 + 6);
+
+        let (store, root2) = temp_store("focus-init-empty");
+        let mut empty = App::new(store, T0);
+        empty.open_focus_view(T0);
+        assert_eq!(empty.focus, Focus::FocusModePrimary);
+        assert_eq!(empty.selected, None);
+        cleanup(&root2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn strip_nav_buttons_open_stats_and_focus_with_keys() {
+        let (mut app, root) = app_with_task("nav-keys");
+        app.focus = Focus::StatsNav;
+        key(&mut app, Key::Enter, T0 + 1);
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsBack);
+        key(&mut app, Key::Escape, T0 + 2);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::StatsNav);
+
+        app.focus = Focus::FocusNav;
+        key(&mut app, Key::Space, T0 + 3);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        key(&mut app, Key::Escape, T0 + 4);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::FocusNav);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn f_key_opens_focus_only_from_main_neutral() {
+        let (mut app, root) = app_with_task("focus-f");
+        key(&mut app, Key::F, T0);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        key(&mut app, Key::Escape, T0 + 1);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::FocusNav);
+
+        app.focus = Focus::None;
+        assert!(press(&mut app, Key::F, Modifiers::SHIFT, T0 + 2));
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::None);
+
+        app.focus = Focus::Row;
+        assert!(press(&mut app, Key::F, Modifiers::NONE, T0 + 3));
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::Row);
+
+        app.open_settings(T0 + 4);
+        assert!(press(&mut app, Key::F, Modifiers::NONE, T0 + 5));
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+
+        app.open_stats(T0 + 6);
+        assert!(press(&mut app, Key::F, Modifiers::NONE, T0 + 7));
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsBack);
+
+        app.open_focus_view(T0 + 8);
+        assert!(press(&mut app, Key::F, Modifiers::NONE, T0 + 9));
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn stats_keys_cycle_ranges_and_close() {
+        let (mut app, root) = app_with_task("stats-keys");
+        app.open_stats(T0);
+        assert_eq!(app.focus, Focus::StatsBack);
+        assert_eq!(app.stats_range, StatsRange::Today);
+
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::StatsRange);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::StatsBack);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::StatsRange);
+
+        key(&mut app, Key::ArrowRight, T0 + 1);
+        assert_eq!(app.stats_range, StatsRange::SevenDays);
+        key(&mut app, Key::ArrowRight, T0 + 2);
+        assert_eq!(app.stats_range, StatsRange::AllTime);
+        key(&mut app, Key::ArrowRight, T0 + 3);
+        assert_eq!(app.stats_range, StatsRange::Today);
+        key(&mut app, Key::ArrowLeft, T0 + 4);
+        assert_eq!(app.stats_range, StatsRange::AllTime);
+        key(&mut app, Key::ArrowLeft, T0 + 5);
+        assert_eq!(app.stats_range, StatsRange::SevenDays);
+        key(&mut app, Key::ArrowLeft, T0 + 6);
+        assert_eq!(app.stats_range, StatsRange::Today);
+
+        key(&mut app, Key::Enter, T0 + 7);
+        assert_eq!(app.stats_range, StatsRange::SevenDays);
+        key(&mut app, Key::Space, T0 + 8);
+        assert_eq!(app.stats_range, StatsRange::AllTime);
+        key(&mut app, Key::Space, T0 + 9);
+        assert_eq!(app.stats_range, StatsRange::Today);
+
+        key(&mut app, Key::Escape, T0 + 10);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::StatsNav);
+        assert_eq!(app.stats_range, StatsRange::Today);
+
+        app.open_stats(T0 + 11);
+        app.set_stats_range(StatsRange::AllTime);
+        assert_eq!(app.stats_range, StatsRange::AllTime);
+        key(&mut app, Key::Enter, T0 + 12);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::StatsNav);
+
+        app.open_stats(T0 + 13);
+        key(&mut app, Key::Space, T0 + 14);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::StatsNav);
+
+        app.copied_until = Some(T0 + 100);
+        app.reveal_pending = false;
+        app.close_stats();
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::StatsNav);
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn stats_ignores_global_shortcuts() {
+        let (mut app, root) = app_with_tasks("stats-shortcuts");
+        app.open_stats(T0 + 10);
+        app.focus = Focus::None;
+        let before_range = app.stats_range;
+        for key_code in [
+            Key::A,
+            Key::E,
+            Key::S,
+            Key::B,
+            Key::T,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Delete,
+            Key::Enter,
+        ] {
+            let _ = press(&mut app, key_code, Modifiers::NONE, T0 + 11);
+            assert_eq!(app.view, View::Stats);
+            assert_eq!(app.focus, Focus::None);
+            assert_eq!(app.stats_range, before_range);
+            assert_eq!(app.state.settings.theme, Theme::Light);
+            assert_eq!(app.state.timer.mode, Mode::Pomodoro);
+            assert_eq!(app.state.timer.status, Status::Idle);
+            assert_eq!(app.state.tasks.len(), 3);
+            assert_eq!(app.selected, Some(1));
+        }
+        cleanup(&root);
+    }
+
+    #[test]
+    fn focus_view_picker_keys_start_pause_stop_and_cycle() {
+        let (mut app, root) = app_with_tasks("focus-keys");
+        app.selected = Some(2);
+        app.open_focus_view(T0);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeTask);
+        key(&mut app, Key::ArrowUp, T0 + 1);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::ArrowDown, T0 + 2);
+        assert_eq!(app.selected, Some(2));
+        key(&mut app, Key::ArrowUp, T0 + 3);
+        assert_eq!(app.selected, Some(3));
+        key(&mut app, Key::Enter, T0 + 4);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.timer.task_id, Some(3));
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeSecondary);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusModeSecondary);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        key(&mut app, Key::Space, T0 + 10);
+        assert_eq!(app.state.timer.status, Status::Paused);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeSecondary);
+
+        key(&mut app, Key::Space, T0 + 20);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeTask);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        app.focus = Focus::FocusModeTask;
+        app.selected = None;
+        key(&mut app, Key::Space, T0 + 30);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.focus, Focus::FocusModeTask);
+
+        app.selected = Some(2);
+        app.focus = Focus::FocusModePrimary;
+        key(&mut app, Key::Space, T0 + 31);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.timer.task_id, Some(2));
+        app.stop_timer(T0 + 40);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn focus_view_flowtime_break_and_countdown_finish_stay_in_view() {
+        let (mut app, root) = app_with_task("focus-flow");
+        app.set_mode(Mode::Flowtime);
+        app.toggle_primary(T0);
+        assert_eq!(app.state.timer.status, Status::Running);
+        app.open_focus_view(T0 + 5);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        app.tick(T0 + crate::timer::FLOW_BREAK_CUE as i64 - 1);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeSecondary);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        let due = T0 + crate::timer::FLOW_BREAK_CUE as i64;
+        app.tick(due);
+        assert!(!press(&mut app, Key::Tab, Modifiers::SHIFT, due));
+        assert_eq!(app.focus, Focus::FocusModeBreak);
+        key(&mut app, Key::Space, due);
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        assert_eq!(app.state.sessions.len(), 1);
+        assert_eq!(app.state.sessions[0].secs, crate::timer::FLOW_BREAK_CUE);
+        assert_eq!(app.state.sessions[0].mode, Mode::Flowtime);
+
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusModeSecondary);
+        app.stop_timer(due + 10);
+        assert_eq!(app.state.timer.status, Status::Idle);
+
+        app.set_mode(Mode::Countdown);
+        app.selected = Some(1);
+        app.focus = Focus::FocusModePrimary;
+        app.toggle_primary(T0 + 100);
+        app.open_focus_view(T0 + 105);
+        assert_eq!(app.state.timer.status, Status::Running);
+        app.focus = Focus::FocusModeSecondary;
+        app.tick(T0 + 100 + crate::timer::COUNTDOWN_DEFAULT as i64 + 5);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.notice, Some(Notice::CountdownFinished));
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeTask);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn timer_keeps_running_and_records_across_views() {
+        let (mut app, root) = app_with_task("views-timer");
+        app.selected = Some(1);
+        app.toggle_primary(T0);
+        assert_eq!(app.state.timer.status, Status::Running);
+
+        app.open_settings(T0 + 10);
+        let work_end = T0 + POMODORO_WORK as i64;
+        app.tick(work_end + 5);
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+        assert_eq!(app.notice, Some(Notice::WorkFinished));
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.sessions.len(), 1);
+        assert_eq!(app.state.sessions[0].secs, POMODORO_WORK);
+
+        app.open_stats(work_end + 6);
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsBack);
+        let break_end = work_end + crate::timer::POMODORO_SHORT_BREAK as i64;
+        app.tick(break_end + 5);
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsBack);
+        assert_eq!(app.notice, Some(Notice::BreakOver));
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.state.sessions.len(), 1);
+
+        app.open_focus_view(break_end + 6);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        key(&mut app, Key::Space, break_end + 7);
+        assert_eq!(app.state.timer.status, Status::Running);
+        let second_end = break_end + 7 + POMODORO_WORK as i64;
+        app.tick(second_end + 5);
+        assert_eq!(app.view, View::FocusMode);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        assert_eq!(app.notice, Some(Notice::WorkFinished));
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.state.sessions.len(), 2);
+        app.stop_timer(second_end + 10);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn focus_view_ignores_global_shortcuts() {
+        let (mut app, root) = app_with_tasks("focus-shortcuts");
+        app.open_focus_view(T0);
+        app.focus = Focus::None;
+        let mode = app.state.timer.mode;
+        let theme = app.state.settings.theme;
+        for key_code in [
+            Key::A,
+            Key::E,
+            Key::S,
+            Key::B,
+            Key::T,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Delete,
+            Key::Enter,
+            Key::Space,
+            Key::ArrowUp,
+        ] {
+            let _ = press(&mut app, key_code, Modifiers::NONE, T0 + 3);
+            assert_eq!(app.view, View::FocusMode);
+            assert_eq!(app.focus, Focus::None);
+            assert_eq!(app.state.timer.status, Status::Idle);
+            assert_eq!(app.state.timer.mode, mode);
+            assert_eq!(app.state.settings.theme, theme);
+            assert_eq!(app.state.tasks.len(), 3);
+            assert_eq!(app.selected, Some(1));
+            assert!(app.editing.is_none());
+        }
         cleanup(&root);
     }
 }

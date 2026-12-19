@@ -24,6 +24,17 @@ pub struct Task {
     pub created_at: i64,
     pub logged_secs: u64,
     pub pomodoros: u32,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusSession {
+    pub day: String,
+    pub secs: u64,
+    pub task_id: Option<u64>,
+    pub tags: Vec<String>,
+    pub mode: Mode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +65,8 @@ pub struct StateFile {
     pub timer: Timer,
     pub settings: Settings,
     pub day_log: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub sessions: Vec<FocusSession>,
 }
 
 impl Default for StateFile {
@@ -66,6 +79,7 @@ impl Default for StateFile {
             timer: Timer::for_mode(settings.mode, settings.countdown_secs),
             settings,
             day_log: BTreeMap::new(),
+            sessions: Vec::new(),
         }
     }
 }
@@ -237,6 +251,7 @@ mod tests {
         assert_eq!(s.timer.mode, Mode::Pomodoro);
         assert_eq!(s.timer.status, crate::timer::Status::Idle);
         assert_eq!(s.timer.target_secs, 1500);
+        assert!(s.sessions.is_empty());
     }
 
     #[test]
@@ -286,6 +301,7 @@ mod tests {
             created_at: 1_700_000_000,
             logged_secs: 90,
             pomodoros: 1,
+            tags: Vec::new(),
         });
         state.next_id = 2;
         state.day_log.insert("2026-02-10".to_owned(), 90);
@@ -320,6 +336,7 @@ mod tests {
             created_at: 1_700_000_000,
             logged_secs: 90,
             pomodoros: 1,
+            tags: Vec::new(),
         });
         let mut value = serde_json::to_value(&state).unwrap();
         value["settings"]
@@ -344,6 +361,71 @@ mod tests {
             LoadOutcome::Loaded(again) => {
                 assert!(again.settings.reduced_motion);
                 assert_eq!(again.tasks, state.tasks);
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn old_state_without_tags_and_sessions_loads_with_empty_defaults() {
+        let dir = temp_dir("old-tags-sessions");
+        let store = Store::from_dir(dir.clone());
+        let mut state = StateFile {
+            next_id: 3,
+            ..Default::default()
+        };
+        state.tasks.push(Task {
+            id: 1,
+            title: "Tagged".to_owned(),
+            done: false,
+            created_at: 1_700_000_000,
+            logged_secs: 60,
+            pomodoros: 1,
+            tags: vec!["work".to_owned()],
+        });
+        state.tasks.push(Task {
+            id: 2,
+            title: "Plain".to_owned(),
+            done: false,
+            created_at: 1_700_000_000,
+            logged_secs: 0,
+            pomodoros: 0,
+            tags: Vec::new(),
+        });
+        state.sessions.push(FocusSession {
+            day: "2026-02-10".to_owned(),
+            secs: 60,
+            task_id: Some(1),
+            tags: vec!["work".to_owned()],
+            mode: Mode::Pomodoro,
+        });
+
+        let mut value = serde_json::to_value(&state).unwrap();
+        value.as_object_mut().unwrap().remove("sessions");
+        for task in value["tasks"].as_array_mut().unwrap() {
+            task.as_object_mut().unwrap().remove("tags");
+        }
+        std::fs::write(&store.path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let mut loaded = match store.load() {
+            LoadOutcome::Loaded(loaded) => loaded,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.version, STATE_VERSION);
+        assert!(loaded.sessions.is_empty());
+        assert!(loaded.tasks.iter().all(|task| task.tags.is_empty()));
+        assert!(!store.backup_path.exists());
+        assert_eq!(loaded.tasks[0].title, "Tagged");
+        assert_eq!(loaded.tasks[0].logged_secs, 60);
+
+        loaded.tasks[0].tags = vec!["work".to_owned()];
+        loaded.sessions = state.sessions.clone();
+        store.save(&loaded).unwrap();
+        match store.load() {
+            LoadOutcome::Loaded(again) => {
+                assert_eq!(again.tasks[0].tags, vec!["work".to_owned()]);
+                assert_eq!(again.sessions, state.sessions);
             }
             other => panic!("expected Loaded, got {other:?}"),
         }
@@ -384,6 +466,7 @@ mod tests {
             created_at: 1_700_000_000,
             logged_secs: 0,
             pomodoros: 0,
+            tags: Vec::new(),
         });
         fresh.next_id = 2;
         store.save(&fresh).unwrap();

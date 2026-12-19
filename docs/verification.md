@@ -1,11 +1,11 @@
-# Verification: Ammolite UI refresh (Task 8)
+# Verification: Ammolite Sora clock, weekly towers, past-year heatmap, and Stats charts (Task 5)
 
-Date: 2026-12-18
-Branch: `feat/ui-refresh` in worktree `/home/cecropia/projects/ammolite-ui-refresh`, branched from `master` at `3eb175a`; implementation commits `fdac417` through `db5c699`, plus the documentation commits.
-Toolchain: rustc 1.100.1, cargo 1.100.1
-Live checks: release binary (`target/release/ammolite`, 13,780,264 bytes at verification time), Linux, Xvfb `1400x900x24` with no window manager (outer geometry equals inner size), XTest pointer and keyboard input, isolated `AMMOLITE_DATA_DIR` directories per scenario, window title read from `_NET_WM_NAME`, screenshots captured with ffmpeg x11grab and cropped to the window geometry with the pointer hidden. Clipboard checked with an Xlib `CLIPBOARD` selection request (no `xclip`/`xsel` on the host). Window decoration hints checked with `xprop` against `DISPLAY=:99`.
+Date: 2026-12-19
+Branch: `feat/tags-stats-focus` in worktree `/home/cecropia/projects/ammolite-ui-refresh`, branched from `feat/ui-refresh` at `118adf9`; prior branch verification through `8e1f023`; design `bcfcdb2`, plan `a4ffc1d`, implementation commits `15f4355` (Sora clock), `80ddba7` (pure tower and heatmap aggregation), `931ef6f` (weekly towers UI), `dcbd81b` (past-year heatmap UI), `48f8bf1` (month-label overlap fix), plus this verification and docs commit.
+Toolchain: rustc 1.100.1 (20ddd0171 2026-11-25), cargo 1.100.1 (3acc79c0c 2026-11-05)
+Live checks: release binary (`target/release/ammolite`, 14,042,920 bytes at verification time, sha256 prefix `8e737766a8373a1d`), Linux, Xvfb `:99` at `1400x900x24` with no window manager (outer geometry equals inner size), XTest pointer and keyboard input through python-xlib, isolated `AMMOLITE_DATA_DIR` directories per scenario, window title read from `_NET_WM_NAME`, screenshots captured with ffmpeg x11grab (`-draw_mouse 0`) and cropped to the window geometry with PIL. Live scripts and fixtures: `/tmp/opencode/verify10/{harness,seed,round11_fixtures,check_round11,check_tags,check_stats,check_focus,check_strip,shoot_round11}.py`.
 
-This document supersedes the core verification doc for the delivered UI. Tables cover every interactive element in the refreshed app; rows that repeat core behavior were rechecked on the refreshed build where marked live and remain locked by the existing tests.
+This document covers the Sora timer clock face, the weekly task towers, the past-year focus heatmap, and the verification round on top of the tags, Stats, Focus view, and strip navigation branch. The prior branch behaviors were re-exercised on this build: `check_tags.py` 10 / 10 PASS, `check_stats.py` 5 / 5 PASS (legacy migration), `check_strip.py` 23 / 23 PASS, `check_focus.py` 15 / 15 PASS, and screenshots 01 to 39 were refreshed on this build where pixel output changed.
 
 ## Automated checks
 
@@ -14,305 +14,272 @@ Run on the branch HEAD after the final docs edits:
 | Check | Command | Result |
 | :--- | :--- | :--- |
 | Formatting | `cargo fmt --check` | clean |
-| Unit and integration tests | `cargo test` | 85 passed, 0 failed, 0 ignored |
+| Unit tests | `cargo test` | 145 passed, 0 failed, 0 ignored (lib tests); 0 in the binary target; 0 doctests |
 | Lints | `cargo clippy --all-targets -- -D warnings` | 0 warnings |
-| Release build | `cargo build --release` | clean, binary at `target/release/ammolite` (13,780,264 bytes) |
-| Windows cross-check | `cargo check --target x86_64-pc-windows-gnu` | clean (compile check only; not run on Windows) |
-| Em dash check | `git grep -n $'\xe2\x80\x94' -- README.md docs DESIGN.md src` | empty (no U+2014 in README, docs including the updated plan and spec, DESIGN, or src) |
+| Release build | `cargo build --release` | clean, binary at `target/release/ammolite` (14,042,920 bytes) |
+| Windows cross-check | `cargo check --target x86_64-pc-windows-gnu` | clean (compile check only; no Windows executable was built or run) |
+| Em dash check | `git grep -n $'\xe2\x80\x94' -- README.md docs DESIGN.md src` | empty (exit 1; no U+2014 in README, docs including specs and plans, DESIGN, or src) |
 
-Test distribution: `app` 35, `timer` 16, `model` 8, `ui::console` 5, `motion` 4, `theme` 4, `ui::dial` 4, `ui::window` 3, `ui::widgets` 2, `ui::ledger` 2, `ui::settings` 1, `ui::top_strip` 1.
+Test distribution: `app` 48, `timer` 21, `stats` 12, `model` 9, `ui::stats` 17, `ui::console` 5, `ui::top_strip` 5, `motion` 4, `theme` 4, `ui::dial` 4, `tags` 3, `ui::focus` 3, `ui::ledger` 3, `ui::widgets` 3, `ui::window` 3, `ui::tests` 1. Total grew from 127 on the prior branch head to 145 (+5 in `stats`, +13 in `ui::stats`).
 
-Coverage added or updated by the refresh:
+Coverage added or updated by this round:
 
-- Fonts and settings migration: `theme::font_helpers_map_to_named_families`, `old_state_without_reduced_motion_loads_and_migrates_on_save`, `defaults_are_sane`.
-- Motion: `authoritative_durations_and_reduced_motion` (FAST 0.12, PRESS 0.08, STANDARD 0.18, FADE 0.16, SLOW 0.22 and zero under reduced), `progress_reaches_endpoints_and_reduced_is_instant`, `mix_state_hits_rest_hover_and_press_endpoints`, `ring_transition_tracks_growth_shrink_and_steady_state`, `reduced_motion_zeroes_egui_animation_time_and_full_restores_default`.
-- View, Settings, and focus routing: `settings_cycle_and_escape_return_focus_to_settings_button`, `settings_keys_select_toggle_copy_and_persist`, `settings_ignores_global_shortcuts_and_timer_keeps_running`, `opening_settings_commits_inline_edit`, `mode_focus_moves_to_primary_when_timer_starts`, `tab_cycle_matches_focus_order_and_filters_conditions`, `done_fold_and_row_are_skipped_without_matching_tasks`.
-- Composer and ledger: `add_enabled_only_for_non_blank_text`, `row_delete_target_is_at_least_44_px_square_and_flush_right`, `mode_track_collapses_only_for_idle_status`, `phase_fill_crossfades_between_accent_and_rest`.
-- Settings layout: `column_layout_centers_capped_column_at_breakpoint_and_above`.
-- Chrome: `strip_height_switches_at_six_hundred_pixels`, `window_command_maps_actions_and_maximized_state`, `window_glyphs_keep_contrast_across_interpolated_states`, `window_glyph_endpoints_meet_text_contrast`.
-- Contrast: `sampled_widget_state_colors_meet_wcag_aa`, `interactive_text_states_meet_wcag_aa`, plus `window_glyphs_keep_contrast_across_interpolated_states`.
-- Core timer, persistence, task, focus, and copy tests (63 at baseline) still pass; the total grew from 63 to 85.
+- Sora font and fixed-width clock cells: `theme::tests::font_helpers_map_to_named_families` (asserts `clock(72.0)` maps to the `clock` family at size 72) and `ui::widgets::tests::tabular_clock_cells_keep_clock_width_stable` (renders `11:11` and `04:47` in `TabularClock`, checks equal total width, five cells, and fit at widths 10000, 100, and 250).
+- Pure aggregation in `src/stats.rs`: `range_labels_and_adjacent_wrap`, `range_days_resolves_local_calendar_days`, `summarize_today_sessions_and_overlap`, `summarize_seven_days_and_all_time`, `ties_sort_by_tag_label_and_untagged_last`, `old_state_with_only_day_log_has_no_rows`, `last_seven_days_lists_oldest_to_today_with_zeros`, `heat_level_scales_quarters_and_handles_zero_max`, `past_year_heatmap_spans_53_monday_first_weeks_through_today`, `weekly_towers_stack_task_labels_older_focus_and_totals`, `weekly_towers_merge_labels_tie_break_and_ignore_zero_sessions`, `stack_heights_apportions_exact_pixels_with_one_px_floor`.
+- Stats UI helpers in `src/ui/stats.rs`: `bar_height_scales_zero_to_twenty_eight_with_four_px_floor`, `session_count_label_pluralizes`, `bucket_label_distinguishes_untagged_tag_from_untagged_bucket`, `notes_lists_empty_overlap_and_legacy_reasons_in_order`, `tower_color_cycle_pairs_meet_aa_and_fills_stay_distinct`, `tower_width_clamps_to_slot_fraction`, `tower_label_fits_requires_height_and_own_tower_width`, `truncate_legend_label_keeps_24_chars_then_ellipsis`, `tower_tooltip_and_a11y_join_day_and_segments`, `empty_week_note_only_when_all_days_zero`, `tower_plot_height_scales_rounds_and_floors_at_3`, `heat_layout_fits_53_weeks_at_320_390_560`, `heat_fill_levels_are_distinct_in_both_themes`, `active_days_label_pluralizes_days_and_formats_total`, `heatmap_a11y_label_pluralizes_days`, `month_labels_shift_to_avoid_overlap_and_stay_inside_grid`, `heat_cell_at_resolves_present_cells_only`.
+- Prior app, timer, tags, model, motion, and view tests remain unchanged and passing: 127 tests from the tags/Stats/Focus round plus 18 new tests above.
 
-## Click-through: every interactive element
+## Timer clock font: Sora SemiBold
 
-Each row was exercised against the release binary with real pointer or key events, and the resulting `state.json`, window title, X property, clipboard, or screenshot was checked. Inputs are written as `{n}` for a count, `m:ss` for clock digits.
+The owner reviewed contact sheets after the first verified branch and picked Sora SemiBold as the two timer clock faces. Implemented in commit `15f4355`; the 2026-12-18 tags/Stats/Focus spec carries the written amendment.
 
-### Title strip and borderless window chrome
-
-| Element | Action | Observed |
-| :--- | :--- | :--- |
-| Borderless frame | Inspect live X11 window and screenshots | `main.rs` sets `ViewportBuilder::with_decorations(false)`; `xprop` on the live window reports `_MOTIF_WM_HINTS(_MOTIF_WM_HINTS) = 0x2, 0x0, 0x0, 0x0, 0x0` (decorations flag set, decorations 0) and `_NET_WM_WINDOW_TYPE_NORMAL`; screenshots show the in-app strip at the window top with no OS frame. |
-| Title strip layout | Resize across 599 and 600 px | Two rows (88 px) below 600 px, one row (44 px) at 600 px and wider. Live hairline scan: 599 px window bottom hairline rows `[86, 87]`, 600 px rows `[42, 43]`. Test `strip_height_switches_at_six_hundred_pixels` checks 599, 600, 430, 1200. Screenshots 13 (430, two rows) and 08/15 (1000, one row). |
-| Wordmark `Ammolite` | Read and drag | Instrument Sans 17 SemiBold in `ink`. Wordmark and `Focus today` sit inside the drag regions; primary drag sends `StartDrag`; double-click toggles `Maximized`. Under bare Xvfb there is no window manager, so drag and maximize movement cannot be observed here (see Limitations). |
-| `Focus today` readout | Read | Read-only muted label plus Spline Sans Mono duration computed from today's `day_log`: screenshots show `Focus today 1h 55m`, `1h 30m`, `12m`, `0m` matching state. |
-| `Settings` text button | Click at 430 px `(378, 66)`, at wide `(830, 22)`; focused `Enter`; `Esc`/`Back` | Opens the Settings view with `Back` focused (screenshots 13, 15); from main, `Enter` after `Esc` reopens Settings; clicking the top-strip `Settings` button while Settings is open keeps Settings and moves focus to `Back` (screenshot `b-settings-click-again.png` in the live run); focus ring and hover state use the shared text-button motion. |
-| Drag area exclusion | Source and pointer hit test | Settings button and the three window buttons are separate hit regions; drag regions stop at their edges in both rows (`src/ui/top_strip.rs`). The Settings button click and window Close click work without starting a drag. |
-| Minimize window button | Hover and click at `(320, 22)` | 44 x 44 target flush right; hover animates fill to `surface`; click sends `ViewportCommand::Minimized(true)`; process stayed alive under Xvfb (no window manager to minimize). Glyph is a 10 px horizontal line. |
-| Maximize / Restore window button | Hover and click at `(364, 22)` | 44 x 44 target; hover animates fill to `surface`; click maps to `ViewportCommand::Maximized(!maximized)` (test `window_command_maps_actions_and_maximized_state`); process stayed alive under Xvfb. Glyph is a 10 px square outline, or overlapping squares when the viewport reports maximized; AccessKit label switches to `Restore`. |
-| Close window button | Hover, press and hold, release elsewhere, click at `(408, 22)` | Hover fills `danger` with `on_accent` glyph (screenshot 19); pressed deepens the fill and shifts the glyph down 1 px (screenshot 20); pressing and dragging off cancels and the window stays alive; click closed the window and exited the process (`window alive after Close click: False`, `process alive: False`). |
-| Window button Tab ring | Live keyboard pass and focus source | Window buttons render as pointer/AccessKit `Role::Button` (`Minimize`, `Maximize`/`Restore`, `Close window`) and are not in the `Focus` enum or Tab cycle; keyboard users use OS window shortcuts. |
-| Resize edges | Source and live geometry | Invisible 5 px edge strips and 10 px corner squares register last in `ui::frame`, paint no grip, carry resize cursors, and send `BeginResize` on primary drag; skipped while the viewport is maximized. No visual cursor capture is possible under Xvfb and real drag resizing needs a window manager (see Limitations). Content remains clickable adjacent to the zones in every live pass. |
-| Window resizability and layout | Synthetic resizes to 360 x 520, 430 x 760, 599 x 720, 600 x 720, 1000 x 720 | Every size reflows without horizontal overflow: 360 narrow dark screenshot 09, 430 default screenshots 01 to 07 and 13, 1000 two-column screenshot 08, 1000 Settings screenshot 15. |
-| Scroll areas | Inspect screenshots at 430 x 760 and 1000 x 720; wheel at 360 x 520 | All four `ScrollArea`s set `ScrollBarVisibility::AlwaysHidden`: no scrollbar track or gutter paints at the right edge or between the wide columns (screenshots 01 to 21), and content uses the full column width. Scrolling still works: 8 wheel steps at 360 x 520 moved the narrow column (live before/after pixel diff 30,522). |
-
-### Task composer
-
-| Element | Action | Observed |
-| :--- | :--- | :--- |
-| Composer track | Idle, hover, focused | 48 px track, radius 6, `surface` fill, 1 px `line` border: idle screenshot 01, hover border toward `ink_muted` with plus toward `ink` screenshot 17, focused 2 px `accent` ring screenshot 18. |
-| Composer text field | Click, type | Focus ring around the track, hint `Add a task…` replaced by Instrument Sans 15 Medium `ink` text; screenshot 16 shows `Draft launch notes` typed and `Add` enabled. |
-| Composer text alignment | Inspect screenshots 01 and 16; measure pixels | `TextEdit` uses `Align2::LEFT_CENTER`; at 430 x 760 the typed text bbox spans y 660 to 670, centered at 665 inside the 48 px track (center 665), and the hint, caret, and selection share that alignment (screenshots 01, 16, 17, 18). |
-| `Add` button | Click with text at `(375, 657)` | Enabled button fills `accent` (screenshot 16). Live: state tasks became `['Draft launch notes']`; field kept focus. |
-| `Add` button disabled | Empty or spaces only; click/Enter | Stays `surface` fill with 1 px `line` border and `ink_muted` label (screenshot 01); live spaces plus `Add` click left the task count unchanged at 3; `can_add` rejects empty and whitespace in `add_enabled_only_for_non_blank_text`. No pointing cursor when disabled. |
-| `Add` / `Enter` shared path | After Add click, type `Reply to Sami` and press `Enter` | Live: field had kept focus; state tasks became `['Reply to Sami', 'Draft launch notes']`; trimmed, blank rejected, 120 char cap, clear and keep focus all run through `App::add_task` (test `add_task_trims_ignores_blank_and_truncates_unicode`). |
-| Plus mark hit area | Click at `(42, 657)`, type `Review type scale`, `Enter` | 44 px left hit area focuses the field; live: state tasks became `['Review type scale', 'Reply to Sami', 'Draft launch notes']`. |
-| `Esc` in composer | Press with text | Clears the text and leaves focus (live keyboard pass). |
-| Composer click commits inline edit | Open inline edit on a row, click composer field or `+` | Source calls `commit_edit` before focusing the field (`src/ui/ledger.rs`), matching the existing edit commit rule. |
-| Composer while timer active | Add `During focus` while Pomodoro runs at wide | Allowed: composer stays enabled, task added at top, state tasks `['During focus', 'Draft launch notes', 'Reply to Sami', 'Draft launch notes']` equivalent run showed 4 tasks, timer stayed `running`. |
-| Composer accessibility | Inspect source and live pointer | Field is the single Tab stop (`Focus::Add`); `Add` registers `Role::Button`, label `Add task`, enabled state and pointing cursor only when enabled; not a separate Tab stop. Plus registers its own 44 px click hit. |
-
-### Task ledger
-
-| Element | Action | Observed |
-| :--- | :--- | :--- |
-| Task row | Click | Selects the task; selected row gets `surface` fill, 1 px `line` border and a 2 px focus ring when focused; console context updates; row reveals on focus scroll (screenshots 02, 08). |
-| Task row | Hover | Row body paints `surface` overlay over 120 ms and shows a pointing cursor; delete `×` appears at row end. |
-| Task row checkbox | Click, or focused `Enter` / `Space` | Toggles done, persists, row moves into `Done (n)` fold, selection moves to next open task. Live: clicked row 4 checkbox, `done flags` showed only `Draft launch notes` true. |
-| Done fold | Click, or `Tab` + `Enter` / `Space` | Expands/collapses done rows with disclosure triangle, `Done ({n})`; fades opened rows in over 160 ms; focus ring visible when focused (screenshot 08). Fold disappears with zero done tasks. |
-| Done row | Click checkbox, `Enter` / `Space` on focused done row | Restores task to open list with original id, order, and logged time; focus moves to the restored open row (test and core live pass). |
-| Done row | Hover, click row, `Up` / `Down`, `Delete` | Hover paints surface and pointing cursor; click focuses with ring; arrows clamp at ends; `Delete` removes done task and logged time, moving focus to next done row or mode track (test `done_rows_are_keyboard_reachable_restorable_and_deletable`). |
-| Task row `Up` / `Down` | Focused row or neutral | Selects previous or next open task, skipping done tasks. |
-| Task row `E` or double-click | Click row, key `E`, type ` v2`, `Enter` | Live at wide: first row title saved as `Send weekly update v2`; inline edit places a 44 px field over the title. |
-| Inline edit | Type and `Enter`, `Esc`, `Tab` / `Shift+Tab`, click elsewhere, click Start | Enter commits trimmed; Esc cancels; Tab commits and moves focus; clicking elsewhere commits; clicking primary Start commits then starts on the renamed task in both layouts (tests `edit_commits_trims_reverts_empty_and_cancels`, `starting_while_editing_commits_title_before_timer_binds`). Empty commit reverts; over 120 clamps; shortcut letters insert as text. |
-| `D` / `Delete` | Focused row or neutral (idle) | Toggles done or deletes immediately; selection moves to next open task; bound active task delete stops timer without logging (test `delete_active_task_stops_timer_without_logging`). |
-| Row delete `×` | Click on selected or hovered open row; done row `×` | 44 x 44 hit rect flush to the row right edge (test `row_delete_target_is_at_least_44_px_square_and_flush_right`); deletes and saves, selection moves to next open task. |
-| Active timer lock | While Pomodoro runs: click another row, checkbox, `E`, `D`, Delete; live click on locked checkbox at wide `(42, 184)` | Locked rows show tooltip `Stop the timer to change tasks`; live click left all done flags unchanged; bound row keeps accent marker and muted note; adding tasks still works. |
-| Long titles | 120 chars and mixed-script title | Row truncates with ellipsis; context line wraps without horizontal overflow (screenshot 12 shows `Café résumé · Łódź · Straße · São Paulo · Zürich · Ελληνικά · Привет · 🦀`). |
-| Ledger legend | Read-only | `A add · Enter start · E edit · Del delete` in muted 12 Medium. |
-
-### Mode track and focus console
-
-| Element | Action | Observed |
-| :--- | :--- | :--- |
-| Mode track at rest | Idle in all three modes | Three-segment recessed track visible and interactive (screenshots 01, 02, 09, 08). |
-| Mode segment | Click each, or neutral `1` / `2` / `3`, or focused `Left` / `Right` | Switches mode while idle, updates dial and controls, saves `settings.mode`; arrows wrap. |
-| Mode track while active | Start timer; inspect screenshots 03, 04, 05, 06, 07, 11 | Track is collapsed to zero height and hidden; the context line shows the mode (`Pomodoro · Focus`, `Pomodoro · Break`, `Flowtime · Focus`, `Countdown · Focus`). Animation is 180 ms cubic-out, instantly zero under Reduced (test `mode_track_collapses_only_for_idle_status`; screenshots after settle show no track). |
-| Mode track interaction while active | While running: press `2`; click old track location `(349, 410)` | Both ignored: state mode stayed `pomodoro`, status `running`; no hover, cursor, focus ring, or AccessKit entries once collapsed; `mode_track` returns early when hidden height is 0. |
-| Mode focus on start | Focus `Mode`, start timer by key | Focus normalizes to `Primary` (test `mode_focus_moves_to_primary_when_timer_starts`), so Tab skips the hidden track. |
-| Mode track on stop / pause | Stop timer; pause while active | Stop is a timer action and does not expand the track while paused (status is not idle); returning to idle expands and fades it back over 180 ms (source condition `status == Idle`; visible in idle screenshots after Stop in live runs). |
-| Countdown stepper `−` / `+` | Click while idle Countdown; focused `Left` / `Right` | Changes target by 5 minutes, clamps 5 to 180, updates dial digits, saves; disabled while active; screenshots 09 (`25 min`). |
-| Primary button | Start / Pause / Resume via click, neutral `Enter` / `Space`, focused `Enter` / `Space` | Live: neutral `Enter` started Pomodoro, title `24:59 · Ammolite`; Pause click froze at `24:54`; Resume click continued at `24:53`; Stop returned idle `Ammolite` and logged partial time. Disabled with no selected open task, tooltip `Select a task first`. |
-| Secondary button | `Stop` / `Skip break` via click or neutral `S` | Stops running or paused focus logging elapsed; on break resets without logging; returns idle. `s` is ignored in Settings. |
-| Pomodoro completion | Preload a running focus started 1501 s ago, launch | Live: catch-up logged the session, `state.timer` became break `running`, `cycle_done` 1, task 18m -> 43m (`2580` s), day 90m -> 1h 55m (`6900` s); screenshot 04 shows `Work finished`, moss ring start, notice `Work finished. Break started.`, `Pause` and `Skip break`. |
-| Flowtime break due | Preload Flowtime focus started 1562 s ago, launch | Screenshot 05: elapsed dial `26:06`, moss `Break is due` dial line, `You have been at it 25m.` with `Take a break` text action; state still `running flowtime`. |
-| `Take a break` | Click text action at `(215, 420)` | Live: state timer became `flowtime break running`, `target_secs` 300, title `05:00 · Ammolite`, task logged 18m -> 2644 s (1080 + 1564), day 5400 -> 6964 s; saved. |
-| Countdown completion | Preload Countdown target 300 s started 302 s ago, launch | Live: catch-up returned idle with notice; task 18m -> 23m (`1380` s), day 90m -> 1h 35m (`5700` s), title `Ammolite`; screenshot 06 shows `Countdown finished`. |
-| Completion notices | Next user action after a notice | Cleared on task add/edit/select/complete/delete, theme change, selection move, and timer actions (test `next_user_action_clears_stale_notice`; timer actions replace or clear notices in live runs). |
-| Dial ring and digits | Watch running, pause, break, phase change | 60-block ring fills by elapsed fraction or minutes (Flowtime capped at 60 blocks); digits are Spline Sans Mono Bold 72 auto-shrinking; phase fill crossfades accent/moss over 220 ms and block fill/clear over 180 ms (tests `phase_fill_crossfades_between_accent_and_rest`, `ring_transition_tracks_growth_shrink_and_steady_state`, `filled_blocks_tracks_ring_fraction`); digits never animate; active dial line shows `Paused` before break states (test `paused_line_wins_over_break_and_due_states`). |
-| Window title | Running, paused, idle | `{mm:ss} · Ammolite` when running or paused (for example `24:59 · Ammolite`, `13:18 · Ammolite` in dark run, `05:00 · Ammolite` on Flowtime break); `Ammolite` when idle. |
-
-### Settings view
-
-| Element | Action | Observed |
-| :--- | :--- | :--- |
-| Open Settings | Click top-strip `Settings` at `(378, 66)` | Main content replaced by the Settings view; title strip stays; `Back` focused with 2 px accent ring and visible in screenshot 13; entry fades and slides 10 px from the right over 220 ms (instant under Reduced; no entry animation on launch). |
-| Settings layout narrow | 430 x 760 and 360 x 520 | Full-width single column (screenshots 13, 14; 360 x 520 verified in the Task 6 live run). Sections Appearance, Motion, Data separated by hairlines; header `Settings` 24 SemiBold with `Back` right. |
-| Settings layout wide | 1000 x 720 | Column capped at 560 px and centered: live pixel width 560 at x 220 to 780 (screenshot 15); title strip stays one row; `column_layout_centers_capped_column_at_breakpoint_and_above` locks breakpoint cases. |
-| `Back` | Click, or focused `Enter` / `Space` | Returns immediately to the main view; focus lands on the top-strip `Settings` button (visible ring, screenshot `b-main-after-back.png`); wide Back click at `(754, 126)` closed Settings. |
-| `Esc` in Settings | Press | Closes Settings and returns focus to the `Settings` button; pressing `Enter` then reopens Settings (live and test `settings_cycle_and_escape_return_focus_to_settings_button`). |
-| Theme track | Click `Dark` or `Light`; or focus and `Left` / `Right` / `Enter` / `Space` | Applies immediately, saves `settings.theme`, restyles window; live click `Dark` persisted `dark`; keyboard Left/Right and Space verified in live settings run and test `settings_keys_select_toggle_copy_and_persist`. Theme change is instant (no color crossfade). |
-| Motion track | Click `Reduced` or `Full`; or focus and `Left` / `Right` / `Enter` / `Space` | Persists `reduced_motion` (live `true`, back to `false` via Space), sets egui animation time to 0.0 and all custom durations to 0 (tests `reduced_motion_zeroes_egui_animation_time_and_full_restores_default`, `authoritative_durations_and_reduced_motion`); screenshot 14 shows Dark and Reduced selected. |
-| Save location box | Read | Shows the active data folder in Spline Sans Mono 12.5 Medium with wrap-anywhere inside a `surface` box with 1 px `line` border; screenshots 13 to 15 show `/tmp/opencode/verify/live-settings` and `/tmp/opencode/verify/live-settings`/`live-copy`; updates when `AMMOLITE_DATA_DIR` changes. |
-| `Copy path` button | Click, or focused `Enter` / `Return` / `Space` | Copies the exact data folder to `CLIPBOARD`: live Xlib selection read returned `/tmp/opencode/verify/live-copy` matching the data dir (`True`). Button label changes to `Copied` and stays focused (screenshot 21), then reverts to `Copy path` after about 1.5 seconds (whole-second stamps give 1 to 2 seconds; live wait of 2.1 s, `d-copy-cleared.png`). |
-| Footer hint | Read | `Esc returns to the timer.` in muted 12 Medium. |
-| Settings focus cycle | `Tab` / `Shift+Tab`; Tab from empty background | `Back` -> Theme -> Motion -> `Copy path` -> wraps to `Back`; Shift+Tab reverses; click on empty Settings background clears focus and Tab enters at `Back` (live and test). Every focused control paints the 2 px accent ring. |
-| Global shortcuts in Settings | Press `t`, `a`, `1`; `s`, arrows, `Enter` start | Inactive while Settings is open: live `t/a/1` left theme, mode, and tasks unchanged; test `settings_ignores_global_shortcuts_and_timer_keeps_running` covers shortcut suppression and timer ticking. |
-| Timer while Settings open | Start Pomodoro, open Settings, wait, click Dark, click Back | Live: title kept counting while Settings stayed open (`23:56 · Ammolite` -> `23:54 · Ammolite`), `Dark` persisted with timer still `running`, Back returned to main at `23:53 · Ammolite` in dark theme; timer state stayed `running` and continuing. |
-| Settings clicked while already open | Click top-strip `Settings` again | Stays in Settings and focuses `Back` (live screenshot `b-settings-click-again.png`). |
-| Opening Settings while editing | Start inline row edit, open Settings | Pending edit is committed first (test `opening_settings_commits_inline_edit`). |
-| Banners over Settings | Recovery or save error banner present | Banner row renders above the Settings content inside the same central panel, under the title strip. |
-
-### Banners, persistence, and window behavior
-
-| Element | Action | Observed |
-| :--- | :--- | :--- |
-| Recovery banner | Launch with truncated `state.json` (`{"version": 1, "tasks": [`) | Original moved to `state.json.bak` (byte-identical to corrupt input, `True`), fresh state not yet written, banner shows exact copy `Saved data could not be read, so Ammolite started fresh. The old file is kept as state.json.bak.` with `Dismiss` (screenshot 10). |
-| Recovery banner `Dismiss` | Click at `(357, 130)`, type `a`, add `Recovered task` | Banner closes; `.bak` stays intact; new valid `state.json` contains `Recovered task`. |
-| Wrong version / corrupt JSON | Launch with unsupported version; tests | Same recovery path; test `wrong_version_and_non_objects_are_recovered` and `corrupt_json_is_backed_up_and_replaced`. |
-| Missing file | First launch | Fresh state, no banner (`missing_file_loads_fresh`). |
-| Save error banner | `chmod 555` data folder, launch, neutral `Enter` to start timer | Timer runs (title `24:58 · Ammolite` after about 2 s), in-memory state continues, banner shows `Could not save to <path>/state.json: Permission denied (os error 13)` with `Dismiss` (screenshot 11). |
-| Save error recovery | Dismiss banner at `(346, 128)`, stop timer while folder still read-only (banner returns), `chmod 755`, add `After fix` | Error banner cleared on next successful save; saved state has timer `idle`, tasks `After fix` (0 s) and `Write the core` (1083 s, up from preloaded 1080), day log 5403 s (up from 5400): elapsed time was preserved through the failed saves. |
-| Running timer across close | Kill and relaunch while running | Timer resumes from `run_started_at`; title matches real remaining time (tests `full_start_pause_resume_stop_logs_partial_and_saves`, timer catch-up tests). |
-| Completion while closed | Kill before target, relaunch after | Catch-up logs the full session and returns idle (screenshots 04 and 06 runs plus timer tests `catch_up_across_work_and_short_break`, `long_closure_ends_idle_and_counts_only_work`, `midnight_crossing_work_credits_completion_day`). |
-| Default data directory | Launch with `XDG_DATA_HOME` and no `AMMOLITE_DATA_DIR`, add task | State written to `$XDG_DATA_HOME/ammolite/state.json` (core live run; `Store` path test `store_roundtrip_and_paths`). |
-| Settings persistence | Toggle Dark and Reduced, relaunch with same data dir | `settings.theme: dark`, `settings.reduced_motion: true` reloaded; old state files without `reduced_motion` load as `false` and save the field (model test). |
-
-### Keyboard and focus pass
-
-Live keyboard-only exercises were repeated on the refreshed build for: neutral `Enter` start, `Tab` to composer/rows/fold/mode/stepper/primary/secondary/`Settings`, composer typing and Enter, inline edit with Enter, done fold and row focus, mode collapse and focus normalization, Settings open/Tab cycle/Left/Right/Space/Return/Esc, top-strip Settings focus after Esc, flowtime `Take a break` and `B`, theme `T` on main and its suppression in Settings, and paste/copy path readout.
-
-| Behavior | Evidence |
+| Item | Evidence |
 | :--- | :--- |
-| Main Tab order and wrapping | `tab_cycle_matches_focus_order_and_filters_conditions`, `done_fold_and_row_are_skipped_without_matching_tasks`, live Tab pass: composer, open rows, done fold, done row when fold open and idle, mode track only when idle, countdown stepper only when idle Countdown, primary, secondary when active, `Settings`, then wrap. |
-| Hidden controls skipped | Mode track is skipped when active and focus moves to Primary on start (`mode_focus_moves_to_primary_when_timer_starts`, `mode_track_collapses_only_for_idle_status`). |
-| Settings focus and keys | `settings_cycle_and_escape_return_focus_to_settings_button`, `settings_keys_select_toggle_copy_and_persist`; live Tab/Shift+Tab/Left/Right/Space/Return/Esc pass including `Copied` state and focus return to the title strip `Settings` button. |
-| Focus visibility | 2 px `accent` ring on every focused control; visible in screenshots 08 (done fold), 13 and 15 (Back and Motion), 18 (composer), 21 (Copied). |
-| Text fields capture shortcuts | `text_field_focus_leaves_typing_keys_to_the_field`, `shortcut_opening_text_field_drops_its_text_event`; letters such as `A`, `D`, `E`, `S`, `T`, digits and spaces insert as text. |
-| Pointer focus clearing | `pointer_click_clears_focus_and_reveal`; clicking empty Settings background clears focus and Tab re-enters at Back. |
-| Inline edit outcomes | `starting_while_editing_commits_title_before_timer_binds`, `opening_settings_commits_inline_edit`, `edit_commits_trims_reverts_empty_and_cancels`. |
+| Font and license | `assets/fonts/Sora-SemiBold.ttf` (static SemiBold, weight 600, no variable axis, 46,216 bytes) under SIL OFL 1.1 with `assets/fonts/OFL-Sora.txt`. The prior timer font and its license file were removed in the same commit. |
+| Scope | Only the two large clocks: Main dial clock and Focus view clock. `theme::clock(size)` returns family `"clock"` registered as `"clock-semibold"` with the sans fallback (`src/theme.rs`). Spline Sans Mono stays on the Stats big total, tag durations, 7-day day numbers, task logged time, `Focus today` duration, countdown value, and save path; Instrument Sans stays on all prose and labels. |
+| Stable width | Sora digits are proportional, so `ui::widgets::TabularClock` centers each digit in a fixed-width cell sized to the widest digit 0 through 9 and lays out the colon at natural width. `fit_clock_size` / `clock_width` measure that same tabular width for auto-shrink. Main dial starts at 72 px (min 20), Focus clock starts at 112 px (min 36). The clock never animates or rolls. |
+| Live tick check | `check_round11.py` clock group, 11 / 11 PASS: Main idle `25:00`; running ticks change text (`24:59` to `24:58`), retain four digit glyphs plus colon, and keep digit cell positions within 0.5 px with total width stable at 172 px; Focus running clock reads `24:57`, Focus idle reads `25:00`, four digit cells with maximum shift 1.0 px, fitted width stable. |
+| Visual check | Screenshots 02, 03, 05, 07, 08, 09, 17, 25 to 39 show the Sora clock in light and dark at 430 x 760, 600 x 720, 1000 x 720, and 360 x 520; 09 and 35 show auto-shrink at the minimum width; 31 to 34, 38, 39 show the Focus clock idle, running, paused, due, wide, and empty. |
+
+## Live click-through: weekly towers, past year heatmap, and Stats integration
+
+Main live suite: `check_round11.py` 106 / 106 PASS on the release build. Raw output: `/tmp/opencode/verify10/out11-round11.txt`. Fixture: `/tmp/opencode/verify10/round11_fixtures.py` (multi-day, multi-task sessions with overlapping tags, done task sessions, duplicate task titles, missing task ids, `None` task id, zero-second session, legacy `day_log` remainders, today's sessions exceeding `day_log`, an out-of-window `day_log` day, and separate empty-week, empty-year, legacy-only, and many-label fixtures).
+
+Rich fixture towers (last 7 local days ending 2026-12-19): day totals `[3600, 1500, 2400, 0, 2100, 2850]` over days 13 to 19, with day 15 zero, giving scaled tower heights `[0, 132, 55, 88, 0, 77, 105]` against the 132 px plot. Weekly legend totals: Write spec 45m, Read docs 40m, Review PR 40m, Plan week 20m, No task 15m, Shared 15m, Deleted task 9m, Older focus 23m. Rich fixture heatmap: 11 active days, total 20700 s (`5h 45m · 11 active days`); the out-of-window day with 99999 s is excluded from total, active count, and maximum. Today's heatmap cell reads 2000 s (`2026-12-19 · 33m`).
+
+### Weekly towers
+
+| Element | Action | Observed |
+| :--- | :--- | :--- |
+| Block order and baseline | Open Stats at 600 x 900, read screenshot 40 and live pixels | `Weekly towers` sits below the existing compact `Last 7 days` bars and above `Past year`. Baseline is a 1 px `line` rule at y 536, spanning the content width; day numbers 13 to 19 render below under each slot in mono Medium 12 (today `ink`, others `ink_muted`). A day with zero focus (`15`) draws no tower and keeps its day number. |
+| Tower geometry and heights | Measure rendered towers in the 600 px fixture | Seven equal slots; tower width is `(slot * 0.62).clamp(28, 46)` px centered in each slot; tower heights measured `[0, 132, 55, 88, 0, 77, 105]`, matching `max(3, round(132 * day_total / max_total))`. Locked by `tower_width_clamps_to_slot_fraction`, `tower_plot_height_scales_rounds_and_floors_at_3`, `stack_heights_apportions_exact_pixels_with_one_px_floor`. |
+| Stack order and task fills | Sample segment pixels in the fixture and dark theme | Segments stack bottom-up in weekly legend order with no gaps, square corners. Live pixel colors match the 6-color cycle: Write spec `accent` (201, 69, 24), Review PR `ink` (30, 28, 24), Read docs `rest` (88, 107, 84), Plan week `ink_muted` (107, 101, 88), `accent` blended 50% toward `rest` (145, 88, 54), `rest` blended 50% toward `ink` (59, 68, 54); today's stack samples `(accent, ink, accent-rest blend, accent)`. Grouping follows the task's current title; duplicate titles merge, missing ids merge under `Deleted task`, `None` merges under `No task`, and the zero-second session produces no segment (`weekly_towers_*` tests). Today's sessions total 2850 s over `day_log` 2000 s, so the tower shows the sessions honestly and adds no `Older focus` remainder. Locked by `tower_color_cycle_pairs_meet_aa_and_fills_stay_distinct`. |
+| `Older focus` remainder and hatching | Inspect columns for days -5 and -4, and the legacy-only fixture; count hatch pixels | `Older focus` sits on top with `line` fill, 1 px `ink_muted` diagonal hatch lines clipped to the segment at 5 px spacing, and `ink` text. Hatch pixels appear only on `Older focus` segments (520 line-like and 302 dark hatch samples on the rich fixture; zero hatch samples on solid task fills); legacy-only fixture draws one maximal 132 px hatched tower. Locked by `weekly_towers_stack_task_labels_older_focus_and_totals`. |
+| Inline duration labels | OCR tower interiors in the rich fixture and inspect short segments | Only durations appear inside towers (`15m`, `15m`, `25m`, `40m`, `30m`, `7m`, `20m`, `15m` recognized across segments; no task names). Labels are Spline Sans Mono Medium 10.5 in the paired segment text color, drawn only when the segment is at least 13 px tall and the galley width is at most tower width minus 4 px; short segments and segments too narrow at the current width omit the label while keeping the exact value in hover, AccessKit, and the legend. Locked by `tower_label_fits_requires_height_and_own_tower_width`. |
+| Legend order, totals, swatches | Read screenshot 40, pixel swatches, and live OCR | Order follows weekly total descending, ties by label ascending, with `Older focus` last: Write spec 45m, Read docs 40m, Review PR 40m, Plan week 20m, No task 15m, Shared 15m, Deleted task 9m, Older focus 23m. `No task` and `Deleted task` are first-class labels in that ordering. Swatches are 10 x 10 px rounded-2 blocks in the same 6-color cycle, and the `Older focus` swatch carries the same hatch. Weekly totals render in mono Medium 11.5 `ink_muted`. |
+| Legend wrapping, truncation, cycle wrap | Many-labels fixture (screenshot 50) and long-title fixture | More than 6 task labels wrap across legend rows and repeat the 6-color cycle from index 6 (`towers/six-color-cycle-wraps`). Labels longer than 24 characters truncate to 24 characters plus `…` in the visible legend while the full title stays in hover text and AccessKit (`truncate_legend_label_keeps_24_chars_then_ellipsis`, screenshot 50). |
+| Hover and AccessKit | Hover column 1 (14th), column 5 zero day (17th), leave the chart, check tests | Tooltip for 2026-12-14 shows `2026-12-14 · 1h 00m`, then `Write spec 30m`, `Review PR 15m`, `Older focus 15m` in stack order; the zero day shows `2026-12-17 · 0m` with no task lines and a compact tooltip; tooltip disappears on leave. AccessKit label uses the same content joined by ` · ` (`tower_day_tooltip_and_a11y_join_day_and_segments`). The chart is hover only and not a Tab stop. |
+| Empty week | Fresh state, 600 x 900 (screenshot 48) | Baseline and day numbers 13 to 19 still draw; `No focus time in the last 7 days.` appears in muted Instrument Sans Medium 12.5; no legend swatches render (`empty_week_note_only_when_all_days_zero`). |
+| Legacy-only fixture | `day_log` seeded on day -1 with no sessions (screenshot 49) | Single `Older focus` tower at maximal 132 px with full hatching and inline duration; legend contains only `Older focus 30m` with its hatched swatch; tooltip reads `2026-12-18 · 30m` plus `Older focus 30m`. |
+| Dark theme | Seeded dark fixture (screenshots 41, 44) | Tower segment and legend swatch samples match the dark palette tokens: accent (226, 106, 54), rest (143, 164, 135), ink (242, 236, 223), ink_muted (167, 158, 142), accent-rest blend (185, 135, 95), rest-ink blend (193, 200, 179); legend order and totals unchanged. |
+
+### Past year heatmap
+
+| Element | Action | Observed |
+| :--- | :--- | :--- |
+| Title, summary, and window math | Read screenshot 40 and fixture state | `Past year` on the left, `5h 45m · 11 active days` on the right. Live aggregation matches fixture math: 11 active days, 20700 s, 53 Monday-first week columns ending with the week containing today (2026-12-19), cells after today absent. The out-of-window `day_log` entry (99999 s, 380 days back) is excluded. Locked by `past_year_heatmap_spans_53_monday_first_weeks_through_today`, `heat_level_scales_quarters_and_handles_zero_max`, `active_days_label_pluralizes_days_and_formats_total`, `heatmap_a11y_label_pluralizes_days`. |
+| Grid geometry and breakpoints | Measure rendered grids at 600, 430, 360, and 1000 widths | 600 x 900 and 1000 x 900 (content 560 px): weekday labels shown, `grid_left = 30` from content left, gap 2 px, cell `(530 - 2 * 52) / 53 = 8.0377` px. 430 x 760 (content 390 px): weekdays shown (`Mon`, `Wed`, `Fri`), grid left offset 30 px, gap 1 px, cell 5.8113 px, pitch 6.8113 px, grid edges inside the window (screenshot 45). 360 x 520 (content 320 px): weekday labels hidden, grid left offset 0, gap 1 px, cell 5.0566 px, pitch 6.0566 px, grid edges inside the window (screenshot 47). 1000 x 900 (screenshot 51) centers the 560 px column with equal side margins. Locked by `heat_layout_fits_53_weeks_at_320_390_560`. |
+| Levels and fills | Compare every expected present cell against rendered pixels in light and dark fixtures | Five distinct fills in both themes. Light: level 0 `line` #D8D0C2, level 1 `bg.lerp_to_gamma(accent, 0.28)` #E7BEAB, level 2 t = 0.50 #DE997E, level 3 t = 0.74 #D4714D, level 4 `accent` #C94518. Dark: level 0 #35302A, level 1 #502D1C, level 2 #7D4024, level 3 #AD542D, level 4 #E26A36. Every expected cell matches its computed level; all five levels appear in the rich fixture; future cells after today are absent (background pixels) in 600, 430, 360, 1000, and dark runs; out-of-window history does not affect levels. Locked by `heat_fill_levels_are_distinct_in_both_themes` and `heat_cell_at_resolves_present_cells_only`. |
+| Month labels | OCR month row at 600, 430, and 360 widths; live owner check of gaps | Month abbreviations appear in chronological order with no duplicate month label and at least 8 px of clear gap between adjacent labels in the rich fixture (15 gaps measured); late-year crowding drops or shifts labels via `next_month_label_x` so labels never overlap or pass the grid edge. Locked by `month_labels_shift_to_avoid_overlap_and_stay_inside_grid` (commit `48f8bf1`). |
+| Weekday labels | OCR at 600, 430, 1000; verify hidden at 360 | `Mon`, `Wed`, `Fri` render in Instrument Sans Medium 9.5 `ink_muted`, right-aligned 6 px left of the grid when content width is at least 360 px; hidden at 360 x 520 so cells stay larger. |
+| Hover caption | Hover today's cell, a zero present cell, a grid gap, and a future area | Today shows `2026-12-19 · 33m` right-aligned below the grid near the lower right in mono Medium 11 `ink`; the first present zero day shows `YYYY-MM-DD · 0m`; hovering a cell gap or future area shows no caption. Hover is tracked by one interactive rect over the grid; no per-cell widgets and no Tab stop. |
+| Caption and legend | Read lower caption row and sample swatches | Left: `Less`, five 8 x 8 px rounded-2 swatches for levels 0 through 4 in order, then `More`, in Instrument Sans Medium 11 `ink_muted`. Right: hover caption when a present cell is hovered, empty otherwise. |
+| Empty year | Fresh empty state (screenshot 48) | All 53 x 7 present cells use level 0, cells after today absent, summary `0m · 0 active days`, `Less` / `More` legend still visible, no extra note. |
+| Legacy-only data | `day_log` only, no sessions (screenshot 49) | Heatmap reads `day_log` directly: summary `1h 20m · 4 active days`, total 4800 s, four active days; cells match day-log-only expectations including days with no recorded sessions. |
+| Dark theme | Seeded dark fixture (screenshots 41, 44) | All expected cells match the dark level fills, summary matches, hover caption reads `2026-12-19 · 33m`, and all five levels appear. |
+
+### Layout, keyboard, theme, and regression
+
+| Check | Action | Observed |
+| :--- | :--- | :--- |
+| Range tabs stay independent of both charts | Change Today -> 7 days -> All time and pixel-diff the Stats top section and chart regions | Total and session count change (`45m` / `3 sessions` -> `1h 36m` / `6 sessions` -> `2h 36m` / `7 sessions`) while the compact 7-day bars, weekly towers, and heatmap regions are pixel-identical across ranges (`stats/range-tabs-leave-towers-heatmap-fixed`: no diff for 7 days or All time). Both charts always cover their fixed windows. |
+| Stats keyboard cycle unchanged | `Tab`, `Shift+Tab`, `Right`, `Left`, `Enter`, `Esc`, `Back`, open/close/reopen | `StatsBack` -> range track wraps; Tab from `Back` reaches the range track; Right changes range; Enter/Space advances range; Back click returns to Main focusing `StatsNav`; `Esc` returns to Main focusing `StatsNav`; reopening Stats keeps the chosen transient range and focuses `Back`; opening Stats differs from Main. Charts add no Tab stops. Locked by `stats_keys_cycle_ranges_and_close` and live `stats/keys-*` (6 / 6). |
+| Widths and overflow | 360 x 520, 430 x 760, 600 x 900, 1000 x 900 in light and dark | Screenshots 40 to 51: no horizontal overflow or clipping; at 430 the Stats column scrolls to towers, legend, and heatmap (44, 45); at 360 the towers and legend and heatmap fit with weekday labels hidden (46, 47); at 600 and 1000 all Stats blocks fit in one column with 560 px cap (40, 41, 51). |
+| Tab strip and other views | Re-run `check_strip.py` and `check_focus.py` on this build | `check_strip.py` 23 / 23 PASS across 360, 430, 599, 600, 1000; `check_focus.py` 15 / 15 PASS (Sora Focus clock idle/running/paused/due/empty, picker, skip break, countdown, Flowtime). |
+| Tags and legacy migration | Re-run `check_tags.py` and `check_stats.py` on this build | `check_tags.py` 10 / 10 PASS (mixed-case tags, Unicode tag, punctuation rules, 5-tag cap, 24-char cap, tag-only no-op, replace, row display, save/reload); `check_stats.py` 5 / 5 PASS (old state file without tags/sessions loads with no `.bak`, session records tags snapshot, legacy `day_log` stays in totals). |
+| Prior branches | Full `cargo test` | All 127 prior tests plus 18 new tests pass; no palette tokens or schema fields added; `STATE_VERSION` stays 1. |
+
+Live limitation note: `check_focus.py` expects two recorded sessions when it stops after a short wait; if the synthetic stop lands before one second has elapsed, no session is credited by design and that check can flake. It passed 15 / 15 on rerun; no app change was made for it.
 
 ## Layout and visual checks
 
-Screenshots are in `docs/screenshots/` and were captured from the release build with a clean window crop (1400 x 900 display, pointer hidden). Pixel sizes were verified with PIL.
+Screenshots are in `docs/screenshots/`, captured from the release build with a clean window crop (1400 x 900 display, pointer hidden). Pixel sizes verified with PIL. Screenshots 01 to 39 were refreshed on this build where output changed (13, 14, 15, 21, and 24 were byte-identical and left unchanged); screenshots 40 to 51 are new.
 
 | File | Size and theme | Scenario |
 | :--- | :--- | :--- |
-| `01-empty-light.png` | 430 x 760 light | Empty state: two-row strip, disabled composer, dial prompt `Select a task to begin`, empty ledger copy |
-| `02-tasks-light.png` | 430 x 760 light | Tasks with composer and focused selected row, dark Done row visible in fold |
-| `03-pomodoro-running-light.png` | 430 x 760 light | Pomodoro running, mode track collapsed, locked rows, Pause and Stop |
-| `04-break-auto-light.png` | 430 x 760 light | Break auto-started after work completion, moss break progress, notice |
-| `05-flowtime-due-light.png` | 430 x 760 light | Flowtime 26:06 with moss `Break is due` and `Take a break` |
-| `06-countdown-finished-light.png` | 430 x 760 light | Countdown finished, idle, logged task and day totals |
-| `07-dark-running.png` | 430 x 760 dark | Dark theme, Pomodoro running with collapsed track |
-| `08-wide-light.png` | 1000 x 720 light | One-row strip, ledger left 42 percent and console right 58 percent with 28 px gutter, focused done fold, open selected row with delete |
-| `09-min-dark.png` | 360 x 520 dark | Minimum size dark, narrow layout, stepper and primary visible, no horizontal overflow |
-| `10-recovery-banner.png` | 430 x 760 light | Recovery banner with exact copy and Dismiss |
-| `11-save-error-banner.png` | 430 x 760 light | Save error banner with OS permission error while timer runs |
-| `12-unicode-wrap-light.png` | 430 x 760 light | Mixed-script long title wrapping and truncating |
-| `13-settings-light.png` | 430 x 760 light | Settings view open light, Back focused, three sections and footer |
-| `14-settings-dark-reduced.png` | 430 x 760 dark | Settings Dark selected and Reduced selected |
-| `15-settings-wide.png` | 1000 x 720 light | Settings centered at 560 px under a one-row strip, Motion focused |
-| `16-composer-typing.png` | 430 x 760 light | Composer typing `Draft launch notes`, Add enabled in accent |
-| `17-composer-hover.png` | 430 x 760 light | Composer hover border and plus mark in ink |
+| `01-empty-light.png` | 430 x 760 light | Empty state with refreshed two-row strip, disabled composer, idle dial, empty ledger copy |
+| `02-tasks-light.png` | 430 x 760 light | Tasks with composer, done fold open, change-task tooltip, and Sora dial |
+| `03-pomodoro-running-light.png` | 430 x 760 light | Pomodoro running with collapsed mode track and Sora dial |
+| `04-break-auto-light.png` | 430 x 760 light | Break auto-started after work completion with notice |
+| `05-flowtime-due-light.png` | 430 x 760 light | Flowtime with `Break is due` and `Take a break` |
+| `06-countdown-finished-light.png` | 430 x 760 light | Countdown finished and logged, idle |
+| `07-dark-running.png` | 430 x 760 dark | Dark theme running with Sora dial |
+| `08-wide-light.png` | 1000 x 720 light | Wide two-column layout, one-row strip, tag rows on open and done rows |
+| `09-min-dark.png` | 360 x 520 dark | Minimum size dark, two-row strip, countdown stepper, shrunk Sora dial |
+| `10-recovery-banner.png` | 430 x 760 light | Recovery banner after corrupt state |
+| `11-save-error-banner.png` | 430 x 760 light | Save error banner with OS message while timer runs |
+| `12-unicode-wrap-light.png` | 430 x 760 light | Long mixed-script title wrapping |
+| `13-settings-light.png` | 430 x 760 light | Settings view light, Back focused |
+| `14-settings-dark-reduced.png` | 430 x 760 dark | Settings Dark and Reduced selected |
+| `15-settings-wide.png` | 1000 x 720 light | Settings centered at 560 px under one-row strip |
+| `16-composer-typing.png` | 430 x 760 light | Composer typing, Add enabled in accent |
+| `17-composer-hover.png` | 430 x 760 light | Composer hover state over the Sora dial |
 | `18-composer-focused.png` | 430 x 760 light | Empty composer focused with 2 px accent ring |
 | `19-window-close-hover.png` | 430 x 760 light | Close button hover: danger fill, on-accent glyph |
 | `20-window-close-pressed.png` | 430 x 760 light | Close button pressed: deeper fill, glyph shifted down |
-| `21-settings-copied.png` | 430 x 760 light | Settings Copy path after activation: `Copied` label, focus ring, clipboard verified |
+| `21-settings-copied.png` | 430 x 760 light | Settings Copy path after activation: `Copied` label, focus ring |
+| `22-tags-light.png` | 430 x 760 light | Tag rows in light theme with Done fold open (`#work #deep`, `#reading`, `#کار`, Done `Plan week` with `#work`) |
+| `23-tags-dark.png` | 430 x 760 dark | Tag rows in dark theme with Done fold open |
+| `24-inline-edit-tags.png` | 430 x 760 light | Inline edit composing `Write spec #work #deep` over tag rows |
+| `25-stats-today-light.png` | 430 x 760 light | Stats Today: `45m`, `3 sessions`, compact 7-day bars, weekly towers with duration labels, legend, and past-year heatmap header and grid |
+| `26-stats-7days-light.png` | 430 x 760 light | Stats 7 days: `1h 36m`, `6 sessions`, compact bars, weekly towers, legend, heatmap top (tag rows below the fold at 430 x 760) |
+| `27-stats-alltime-light.png` | 430 x 760 light | Stats All time: `2h 36m`, `7 sessions`, compact bars, weekly towers, legend, heatmap top |
+| `28-stats-legacy-light.png` | 430 x 760 light | Legacy-only Stats: `30m`, `0 sessions`, single `Older focus 40m` hatched tower, heatmap `40m · 2 active days` |
+| `29-stats-overlap-untagged-dark.png` | 430 x 760 dark | Stats 7 days dark: weekly towers with dark fills, legend, heatmap; `#untagged` row and overlap note are below the fold at 430 x 760 and were verified live in `check_stats` |
+| `30-stats-empty-light.png` | 430 x 760 light | Empty Stats: `0m`, `0 sessions`, `No focus time in the last 7 days.`, all-zero heatmap `0m · 0 active days` |
+| `31-focus-idle-light.png` | 430 x 760 light | Focus idle: Sora `25:00`, `Pomodoro · Ready`, Start, idle picker |
+| `32-focus-running-light.png` | 430 x 760 light | Focus running: `24:59`, `Pomodoro · Focus`, bound task, Pause and Stop |
+| `33-focus-paused-dark.png` | 430 x 760 dark | Focus paused dark: `23:25`, `Paused`, bound task, Resume and Stop |
+| `34-focus-due-light.png` | 430 x 760 light | Focus Flowtime break due: `26:05`, `Break is due`, bound task, `You have been at it 25m.`, `Take a break` |
+| `35-focus-min-light.png` | 360 x 520 light | Focus at minimum size with 4 open tasks, picker scrolling, Sora clock fitted |
+| `36-strip-600-light.png` | 600 x 720 light | One-row strip at 600 px with Stats focused and all three nav buttons visible |
+| `37-stats-wide-light.png` | 1000 x 720 light | Stats centered at 560 px with `45m`, compact bars, weekly towers, legend, and heatmap |
+| `38-focus-wide-light.png` | 1000 x 720 light | Focus running wide: `23:27`, Pause focused, Stop |
+| `39-focus-empty-light.png` | 430 x 760 light | Focus idle with no open tasks: empty picker copy and disabled Start |
+| `40-stats-towers-heatmap-light.png` | 600 x 900 light | Full Stats page with rich fixture: weekly towers, 8-item legend, heatmap with month labels, weekdays, summary, and `Less` / `More` legend |
+| `41-stats-towers-heatmap-dark.png` | 600 x 900 dark | Full Stats page dark with rich fixture |
+| `42-stats-tower-hover-light.png` | 600 x 900 light | Tower hover on column 1: `2026-12-14 · 1h 00m` with Write spec 30m, Review PR 15m, Older focus 15m |
+| `43-stats-heatmap-hover-light.png` | 600 x 900 light | Heatmap hover on today: `2026-12-19 · 33m` caption at lower right |
+| `44-stats-towers-heatmap-430-dark.png` | 430 x 760 dark | Dark Stats scrolled to weekly towers and heatmap at 430 width |
+| `45-stats-towers-heatmap-430-light.png` | 430 x 760 light | Light Stats scrolled to weekly towers and heatmap at 430 width |
+| `46-stats-towers-360-light.png` | 360 x 520 light | Weekly towers and legend at minimum width, scrolled |
+| `47-stats-heatmap-360-light.png` | 360 x 520 light | Past-year heatmap at minimum width with weekday labels hidden |
+| `48-stats-empty-week-600-light.png` | 600 x 900 light | Empty week note with no tower legend and all-zero heatmap `0m · 0 active days` |
+| `49-stats-legacy-hatch-600-light.png` | 600 x 900 light | Legacy-only `Older focus` maximal hatched tower and day-log-only heatmap levels |
+| `50-stats-many-labels-600-light.png` | 600 x 900 light | Eight task labels wrapping the legend, 6-color cycle repeat, and a 24-character truncated title with `…` |
+| `51-stats-towers-heatmap-wide-light.png` | 1000 x 900 light | Centered 560 px Stats column with towers, legend, and full heatmap including weekday labels |
 
-Live captures not stored in the repo (kept in `/tmp/opencode`): `b-main-after-back.png` (Settings focus ring after Back), `b-settings-click-again.png` (Settings re-click keeps view, focuses Back), `b-copied-after.png` and `d-copy-cleared.png` (Copy path reverted), `a2-paused-wide.png` and `a2-idle-wide.png` (paused/idle wide), `d-recovery-dismissed.png`, `d-saveerr-dismissed.png`, `d-saveerr-still-bad.png`, `d-saveerr-fixed.png`, `d-599.png`, `d-600.png` (strip hairline threshold), and `b-settings-360.png` (Settings at minimum size).
+Additional live captures kept outside the repo in `/tmp/opencode/verify10/shots` and `/tmp/opencode/verify10/final-shots`: round 11 captures of every range, hover, empty, legacy, many-label, dark, and layout scenario, plus prior tags, migration, Focus, and strip captures.
 
 ## Live limitations
 
-- Xvfb has no window manager. Borderless decoration hints were verified with `_MOTIF_WM_HINTS` and source, window buttons were clicked and Close exited the process, and synthetic X configure resized the window across all breakpoints. Real dragging, double-click maximize, minimize/restore state, and BeginResize edge drags cannot be observed without a desktop window manager, and are recorded as requiring a desktop check in `README.md`.
-- No cursor image capture under Xvfb; pointing-hand and resize cursors are verified in source and by hover behavior tests rather than screen pixels.
-- Xvfb has no screen reader bridge; AccessKit roles, labels, enabled and selected states are verified by code and unit tests, not a full screen-reader pass.
-- Windows was compile-checked only.
-- The clipboard was read through an Xlib selection request because xclip/xsel are not installed.
-- Scrollbar tracks are intentionally hidden, so there is no persistent scroll position indicator; wheel/touchpad scrolling and keyboard focus reveal still scroll the content (verified live at 360 x 520).
+- Xvfb has no window manager: real dragging, double-click maximize, minimize/restore visuals, and `BeginResize` edge drags need a desktop check. Borderless hints and window buttons were exercised (Minimize and Maximize left the process alive; Close exited), and synthetic resizes covered 360 x 520 through 1000 x 900.
+- No cursor image capture under Xvfb; cursor choices are verified in source and tests.
+- No screen-reader bridge under Xvfb; AccessKit roles, labels, enabled/selected states for rows, tags, Stats bars, tower columns, heatmap grid, Focus clock, picker, nav, and window buttons are verified in source and unit tests, not a full screen-reader pass.
+- Clipboard paste used a Python Xlib selection owner because `xclip`/`xsel` are not installed.
+- Windows was compile-checked only (`cargo check --target x86_64-pc-windows-gnu`); no Windows executable was built or run.
+- Scrollbars are intentionally hidden, so there is no persistent scroll position indicator; wheel and focus reveal still scroll (seen in screenshots 44 to 47 and live scroll checks).
+- Sora digits are proportional and centered in fixed-width cells sized to the widest digit; this keeps tick widths stable but is not SF Pro or glyph-outline rounding. No digit roll or clock animation is implemented.
+- The Sora override is limited to the Main dial and Focus view clocks; Spline Sans Mono stays on all other numeric readouts, including tower inline durations and heatmap hover captions.
+- Weekly towers use each task's current title; renaming relabels earlier sessions, duplicate titles merge, missing ids merge under `Deleted task`, and `No task` is separate. More than 6 distinct labels in a week repeat the 6-color cycle. No breakdown table, task names inside towers, zoom, or pan exists; inline labels are omitted for segments shorter than 13 px or wider than their tower minus 4 px, with exact values remaining in hover, AccessKit, and the legend.
+- Legend labels longer than 24 characters truncate with `…` in the visible legend; the full title is in hover text and AccessKit.
+- The Stats range resets to `Today` on launch and never changes the 7-day tower window or the trailing 53-week heatmap. Heatmap cells are hover/AccessKit only, not clickable or Tab stops; month labels shift or drop to avoid overlap at narrow widths; the grid cells are about 5 px at 320 px content width and weekday labels are hidden below 360 px content width.
+- No new palette tokens were added; tower blends and heatmap levels use existing tokens. Chart baselines and hairlines reuse the decorative `line` token, same as the compact 7-day chart.
 
 ## Contrast audit
 
-Thresholds: 4.5:1 for normal text, 3:1 for large text and non-text UI indicators (WCAG 2.2 AA). Ratios were computed from the hex tokens in `DESIGN.md` and are locked by unit tests for interactive states, including sampled hover/press interpolation grids for buttons, segments, checkboxes, text buttons, and window glyphs.
+Thresholds: 4.5:1 for normal text and 3:1 for large text and non-text UI indicators (WCAG 2.2 AA). Existing token pairs and interactive state mixes are unchanged from the prior branch and remain locked by theme, widget-state, and window-glyph tests. Chart data fills (heatmap cells and tower segments) are exempt from the 3:1 non-text rule against `bg` per the approved design: they must be visually distinct in both themes and are backed by text equivalents (inline tower durations, hover text, legend totals, and AccessKit labels).
 
 | Pair (foreground on background) | Light | Dark | Result |
 | :--- | ---: | ---: | :--- |
-| Ink on background | 14.59 | 15.48 | Pass |
-| Ink on surface | 15.90 | 14.11 | Pass |
-| Muted on background | 4.96 | 6.88 | Pass |
-| Muted on surface | 5.41 | 6.27 | Pass |
-| On accent on accent (primary rest) | 4.61 | 5.51 | Pass |
-| On accent on primary hover | 5.27 | 6.10 | Pass |
-| On accent on primary pressed | 5.88 | 6.59 | Pass |
-| Background on ink (active segment rest) | 14.59 | 15.48 | Pass |
-| Active segment hover | 11.80 | 13.19 | Pass |
-| Active segment pressed | 8.61 | 10.62 | Pass |
-| On rest on rest | 5.28 | 6.79 | Pass |
-| Rest on background (`Take a break`, break cue) | 4.94 | 6.79 | Pass |
-| Rest on surface (status line) | 5.38 | 6.19 | Pass |
-| Accent on surface (Dismiss text button) | 4.51 | 5.02 | Pass |
+| Ink on background (titles, clock digits, tag labels, active text) | 14.59 | 15.48 | Pass |
+| Ink on surface (selected picker row, typed composer text) | 15.90 | 14.11 | Pass |
+| Muted on background (tag line, Stats notes and chart labels, state line, bound task, hints, inactive day numbers) | 4.96 | 6.88 | Pass |
+| Muted on surface (selected picker secondary text, disabled controls) | 5.41 | 6.27 | Pass |
+| Rest on background (break label, `Break is due`, `Take a break` text button, due prompt) | 4.94 | 6.79 | Pass |
+| Rest on surface (break status on surface) | 5.38 | 6.19 | Pass |
+| On accent on accent (enabled Start/Pause/Resume) | 4.61 | 5.51 | Pass |
+| Background on ink (active Stats range segment, active mode segment) | 14.59 | 15.48 | Pass |
 | Accent on background (focus ring, non-text) | 4.14 | 5.51 | Pass (non-text, at least 3:1) |
-| Muted path and hint text on surface | 5.41 | 6.27 | Pass |
-| Danger on background (error banner text) | 6.49 | 7.29 | Pass |
-| Danger on surface (delete hover) | 7.08 | 6.59 | Pass |
-| Active row title on background (ink, bg at 0.38) | 4.54 | 6.51 | Pass |
-| Active row title on surface | 4.94 | 5.94 | Pass |
-| Disabled primary label (muted on surface) | 5.41 | 6.27 | Pass |
-| Disabled checked checkbox (on accent on muted, non-text check mark) | 5.53 | 6.88 | Pass (non-text, at least 3:1) |
-| Disabled segment label (muted on surface) | 5.41 | 6.27 | Pass |
-| Window Minimize/Maximize glyph rest (ink on bg) | 14.59 | 15.48 | Pass |
-| Window Minimize/Maximize glyph hover (ink on surface) | 15.90 | 14.11 | Pass |
-| Window Minimize/Maximize glyph pressed (ink on surface mixed 18 percent toward ink) | 11.02 | 8.34 | Pass |
-| Window Close glyph rest (ink on bg) | 14.59 | 15.48 | Pass |
-| Window Close glyph hover (on accent on danger) | 7.23 | 7.23 | Pass |
-| Window Close glyph pressed (on accent on danger mixed 18 percent toward ink) | 8.66 | 8.30 | Pass |
-| Window glyph sampled interpolations, all actions and themes | at least 3:1 | at least 3:1 | Pass (`window_glyphs_keep_contrast_across_interpolated_states`, 5 x 5 hover/press samples per action) |
-| Hairline on background (non-text decorative) | 1.31 | 1.39 | Exempt, decorative separators only |
-| Hairline on surface (non-text decorative) | 1.43 | 1.27 | Exempt, decorative separators only |
+| Accent on surface (picker focus ring, non-text) | 4.51 | 5.02 | Pass (non-text, at least 3:1) |
+| On rest on rest (break segment) | 5.28 | 6.79 | Pass |
+| Danger on background (error banner, delete hover) | 6.49 | 7.29 | Pass |
+| Tower 1: `on_accent` on `accent` | 4.61 | 5.51 | Pass |
+| Tower 2: `on_rest` on `rest` | 5.28 | 6.79 | Pass |
+| Tower 3: `bg` on `ink` | 14.59 | 15.48 | Pass |
+| Tower 4: `bg` on `ink_muted` | 4.96 | 6.88 | Pass |
+| Tower 5: `bg` on `accent` blended 50% toward `rest` (#915836 / #B9875F) | 4.93 | 5.81 | Pass |
+| Tower 6: `bg` on `rest` blended 50% toward `ink` (#3B4436 / #C1C8B3) | 8.72 | 10.57 | Pass |
+| `Older focus` text `ink` on `line` | 11.11 | 11.10 | Pass |
+| Hatch lines `ink_muted` on `line` (non-text boundary) | 3.78 | 4.93 | Pass (at least 3:1) |
+| Decorative hairline / chart baseline `line` on `bg` | 1.31 | 1.39 | Exempt decorative rule, not a data carrier |
+| Heatmap level 0 `line` on `bg` | 1.31 | 1.39 | Data fill, distinct from levels 1 to 4 and backed by caption and hover |
+| Heatmap level 1 blend #E7BEAB / #502D1C on `bg` | 1.46 | 1.50 | Data fill, distinct and backed by hover, summary, AccessKit |
+| Heatmap level 2 blend #DE997E / #7D4024 on `bg` | 2.01 | 2.28 | Data fill, distinct and backed by hover, summary, AccessKit |
+| Heatmap level 3 blend #D4714D / #AD542D on `bg` | 2.87 | 3.54 | Data fill, distinct and backed by hover, summary, AccessKit |
+| Heatmap level 4 `accent` on `bg` | 4.14 | 5.51 | Data fill, distinct and backed by hover, summary, AccessKit |
 
-Earlier core iterations failed primary hover/pressed and disabled segments; they were fixed by mixing hover and pressed fills toward ink and using `ink_muted` for disabled labels and checked boxes. The refresh keeps those values and adds no new text pair outside the table.
+All six tower fills are pairwise distinct in both themes, all five heatmap fills are pairwise distinct in both themes, and all six tower text pairings pass 4.5:1 in both themes (`tower_color_cycle_pairs_meet_aa_and_fills_stay_distinct`, `heat_fill_levels_are_distinct_in_both_themes`). Every text pairing in the new charts uses at least 4.5:1. Focus rings, selected states, controls, and hatch lines exceed 3:1; the hairline baseline is the same decorative `line` token as the compact 7-day chart and carries no data by itself.
 
-## Fresh-context whole-branch review
+## Whole-branch review
 
-A fresh-context reviewer read `git diff 3eb175a..1db03d5` against the approved spec, plan, `DESIGN.md`, and this verification record. Outcome: 0 Critical, 0 Important, 1 Minor. Tool checks rerun by the reviewer matched this record: `cargo fmt --check` clean, `cargo test` 85 passed, `cargo clippy --all-targets -- -D warnings` clean, `cargo check --target x86_64-pc-windows-gnu` clean.
+Review target: `8e1f023..HEAD` on `feat/tags-stats-focus` against `docs/superpowers/specs/2026-12-19-ammolite-sora-towers-heatmap-design.md` and integration with prior branch `118adf9..8d010b9`.
 
-- Minor, fixed in this documentation update: README and DESIGN described `Copied` feedback as about 2 seconds, while the spec says about 1.5 seconds and the whole-second `copied_until = now + 2` implementation holds for 1 to 2 seconds. Both docs and the click-through row now describe about 1.5 seconds (1 to 2 seconds range).
-- Verified by the reviewer: motion constants and reduced behavior, state version 1 and `reduced_motion` migration, no timer or dependency changes, Settings focus cycle and Escape return, timer running and global shortcuts inert in Settings, Settings width rules, mode collapse and AccessKit removal, title strip 600 px threshold and drag exclusions, window commands and glyph contrast grid (worst case about 4.03 light and 3.93 dark, above 3:1), resize edges and maximized early return, composer target geometry and disabled/enabled states, hidden scrollbar gutters, no em dashes, contrast and 44 px targets, fonts/licenses, doc test names, screenshot files, and release binary size.
-- Not rerun by the reviewer: live GUI/X11 interaction, real window-manager drag/resize/maximize, and a screen-reader pass; those remain covered by the live notes above, unit tests, screenshots, and the Xvfb limitations.
+Fresh-context subagent runs were dispatched for this review, but the provider free-usage limit stopped both before they returned a verdict. The review was therefore completed inline in a separate pass over the full diff, spec, plan, source, tests, docs, and static checks.
+
+Verdict: Ready to merge.
+
+- Critical: 0.
+- Important: 0.
+- Minor (resolved): the design spec wrote `.lerp` shorthand for the tower blend fills and heatmap levels while the approved plan and implementation use `Color32::lerp_to_gamma`. The implementation follows the approved plan and the recorded contrast audit; a dated interpolation-helper amendment was added to the spec so design, plan, and code agree. No code change was needed.
+- Declined to judge: real desktop window manager drag/maximize/minimize visuals, real Windows runtime behavior (compile check only), real screen reader output, and subjective visual taste beyond the verified geometry, contrast, copy, and screenshots.
+
+Static gate rerun on the reviewed HEAD: `cargo fmt --check` clean; `cargo test` 145 passed, 0 failed, 0 ignored, 0 doctests; `cargo clippy --all-targets -- -D warnings` 0 warnings; em dash grep empty (exit 1); `git diff --check 8e1f023..HEAD` clean. No source fixes were required by the review.
 
 ## Antislop Delivery Gate
 
-Mode: DURING, run before delivery against the refreshed build and rechecked after the 44 px delete-target fix. Every item below is PASS. No FAIL items.
+Mode: DURING, run before delivery against the branch diff, live checks, and refreshed docs. Every item below is PASS. No FAIL items.
 
 ### Block 1: Hard Gate (all answers must be no)
 
-- R-02 PASS: no em dash (U+2014) in UI copy, `README.md`, `docs/` (including spec and plan), `DESIGN.md` or `src/`; verified with `git grep -n $'\xe2\x80\x94' -- README.md docs DESIGN.md src` returning empty. The plan line that previously quoted the character was reworded to the byte-escaped grep.
-- R-03 PASS: no horizontal overflow or clipped text at 360 x 520, 430 x 760, 599 x 720, 600 x 720 or 1000 x 720 in light or dark; screenshots 01 to 21; 120 character and mixed-script titles wrap or ellipsize (02, 12); 44 px targets on composer, Add, plus, rows, checkboxes, row delete (`row_delete_target_is_at_least_44_px_square_and_flush_right`), segments, stepper, fold, Settings controls, and window buttons.
-- R-17 PASS: every displayed number comes from real state (clock, logged times, `day_log` totals, open/done counts, cycle count, countdown minutes, characters cap not displayed); no marketing or performance statistics appear.
-- R-18 PASS: no testimonials, avatars, names, job titles or reviews anywhere in app, README or docs.
-- R-23 PASS: no invented logo, icon, photo, illustration, or avatar. The wordmark is plain text `Ammolite` per the approved spec; fonts are owner-approved OFL families specified in the refresh spec with their license files; painted glyphs are functional controls (window glyphs, plus, delete `×`, stepper `−` `+`, checkbox, disclosure triangle).
-- R-24 PASS: single window app; no navbar, links, or routes. The only view change is the in-window Settings view with `Back` and `Copy path`.
-- R-25 PASS: contrast table above; all text pairs at 4.5:1 or higher in both themes and window glyphs at 3:1 or higher across hover/press samples; locked by `theme::tests::light_theme_text_tokens_meet_wcag_aa`, `theme::tests::dark_theme_text_tokens_meet_wcag_aa`, `interactive_text_states_meet_wcag_aa`, `sampled_widget_state_colors_meet_wcag_aa`, `window_glyphs_keep_contrast_across_interpolated_states`.
-- R-26 PASS: every interactive element in the click-through tables has real behavior; disabled `Start` shows `Select a task first`; disabled `Add` ignores clicks; no dead controls and no TODO/FIXME stubs in `src/`.
-- R-27 PASS: empty state (screenshots 01, 09), disabled composer Add, disabled Start, recovery banner for corrupt and wrong-version files (screenshot 10), save error banner with OS text (screenshot 11), focus, hover, pressed, selected, done and locked states all exist and were exercised live or by test.
+- R-02 PASS: no em dash (U+2014) in UI copy, `README.md`, `docs/` (including specs and plans), `DESIGN.md`, or `src/`; verified with `git grep -n $'\xe2\x80\x94' -- README.md docs DESIGN.md src` returning empty. New copy uses hyphens, colons, commas, and middle dots (`·`) for captions and separators.
+- R-03 PASS: no horizontal overflow or clipped text at 360 x 520, 430 x 760, 600 x 720, 600 x 900, or 1000 x 900/720 in light or dark; screenshots 01 to 51. Weekly towers and heatmap fit at 320 px content width (360 window) with weekday labels hidden; legend wraps; long labels truncate at 24 characters plus `…`; month labels shift or drop to prevent overlap; Stats column stays capped at 560 px at wide widths. All targets stay at least 44 px; the charts are hover/AccessKit surfaces, not pointer controls.
+- R-17 PASS: every displayed number comes from real state: timer clock, `Focus today`, task logged times, `day_log` totals, session counts, tag durations, 7-day bars, tower heights and inline durations, legend weekly totals, heatmap total, active-day count, level fills, and hover captions. No invented or marketing statistics appear; fixtures are sample task data, and computed figures are locked by tests and live math checks (20700 s / 11 active days; tower heights `[0,132,55,88,0,77,105]`; legend totals sum to 12450 s).
+- R-18 PASS: no testimonials, avatars, names, job titles, or reviews anywhere in the app, README, or docs.
+- R-23 PASS: no invented logo, icon, photo, illustration, or avatar. The wordmark is plain text `Ammolite`; fonts are open-licensed OFL families with license files (Instrument Sans, Spline Sans Mono, Sora); painted marks are functional controls or data marks (window glyphs, plus, delete `×`, stepper `−`/`+`, checkbox, disclosure triangle, bars, towers, hatches, heatmap cells).
+- R-24 PASS: single-window app; no navbar, links, or routes. In-window Stats, Focus, and Settings views open from the top strip or shortcuts and close with `Back`/`Esc`; the new charts add no navigation.
+- R-25 PASS: contrast audit above; all text pairings meet at least 4.5:1, including inline tower durations on all six paired fills, `Older focus` text, and chart labels in both themes; focus rings, controls, and hatch lines exceed 3:1; data fills are distinct in both themes and backed by text; chart baselines reuse the documented decorative hairline token. Locked by theme, widget, tower, and heatmap tests.
+- R-26 PASS: every interactive element works: composer and inline edit tags, row selection, checkbox, done fold, delete, mode track, stepper, primary, secondary, `Take a break`, strip nav, Back, range track, Focus picker rows, Focus buttons, Settings controls, banners, and window buttons. Charts are deliberately hover-only by approved design and their column/grid labels are exposed through AccessKit; empty-week caption and `Less` / `More` legend are informational. No dead controls and no TODO/FIXME stubs in `src/`.
+- R-27 PASS: empty states cover the ledger (01, 39), Stats totals and tag rows (30, 29), empty week towers (`No focus time in the last 7 days.`, 48), empty year heatmap (`0m · 0 active days`, 48), and Focus picker (39); recovery banner (10), save error banner (11), disabled Add and Start states, focus, hover, pressed, selected, done, locked, break, paused, legacy-only, and dark states were exercised live or by test.
 - R-28 PASS: no FAQ exists.
-- R-32 PASS: full keyboard operation: Tab and Shift+Tab order with 2 px accent ring, Enter and Space activation, arrows for selection and stepping, Esc to neutral or back from Settings, letter shortcuts, composer Enter/Esc, inline edit keys, done fold and done rows, Settings cycle and toggles; verified live and by `tab_cycle_matches_focus_order_and_filters_conditions`, `settings_cycle_and_escape_return_focus_to_settings_button`, `settings_keys_select_toggle_copy_and_persist`, `focused_row_navigates_selects_edits_and_deletes`, `done_rows_are_keyboard_reachable_restorable_and_deletable`, `global_shortcuts_work_from_neutral_focus_only_when_applicable`. Window buttons are an intentional pointer/AccessKit exception documented in `DESIGN.md` with OS window shortcuts as the keyboard path.
-- R-33 PASS: all UI and behavior are written in `src/`; no external script or runtime style patching exists. Fonts are embedded at compile time; no network use.
-- R-34 PASS: light theme exercised in 01 to 06, 08, 10 to 13, 15 to 21; dark theme exercised in 07, 09, 14 and live Dark/Reduced run; both themes render Settings, composer, dial, ledger, banners, and minimum/wide layouts without broken contrast or layout.
-- R-35 PASS: release binary built and run; click-through tables record every element with live state, title, clipboard, X property, or screenshot checks; 85 tests pass, clippy is clean, fmt is clean, Windows cross-check passes.
-- R-36 PASS: no security, compliance, performance, or customer claims appear in app or README; only measured facts are recorded (binary size, test count, compile check status) and unverified platform behavior is marked as a limitation.
-- R-37 PASS: `DESIGN.md` declares direction, brief, semantic tension, and dials `Dial: ENERGY 2 / RHYTHM 2 / MOTION 2`, with the design references and translation table; the refresh spec was written and approved before implementation, and its Status now reads implemented.
-- R-38 PASS: no fabricated testimonials, features, statistics, ghost links, or team content; sample task titles in screenshots are user-entered task text, not claims.
-- R-39 PASS: native desktop controls use egui widgets and AccessKit `widget_info`: window buttons report `Role::Button` with labels `Minimize`, `Maximize`/`Restore`, `Close window` and pointing cursors; composer `Add` reports `Role::Button`, label `Add task`, enabled state and pointing cursor only when enabled; segments report radio role and selected state; Settings buttons, tracks, and rows report labels and focus rings; text fields expose values and hints. Hover, pressed, focused, selected, and disabled states exist throughout (tests and screenshots 16 to 21). Reduced motion is a first-class setting: custom durations and egui `animation_time` become zero (tests and live toggle), transitions are at most 220 ms and never loop. Native window title is `Ammolite` or `{m:ss} · Ammolite`; no web document, media, or zoom concerns apply.
-- R-40 PASS: no media elements, third-party scripts, or late content; repaint is requested only during active timers, active transitions, or the 2 second copied feedback; no unmeasured performance claim is shown.
+- R-32 PASS: full keyboard operation: Tab and Shift+Tab order and wrap in Main, Stats, Focus, and Settings with a visible 2 px accent ring; Enter/Space activation; arrows for selection, stepping, and range switching; `Esc` back to neutral or to Main focusing the owning strip button; letter shortcuts (`A`, `F`, `E`, `D`, `S`, `B`, `T`, `1/2/3`); composer and inline edit keys; picker keys. Stats cycle remains `Back` -> range track with no chart stops. Locked by `tab_cycle_matches_focus_order_and_filters_conditions`, `stats_keys_cycle_ranges_and_close`, live `stats/keys-*` (6 / 6), `focus_view_picker_keys_start_pause_stop_and_cycle`, `strip_nav_buttons_open_stats_and_focus_with_keys`, `f_key_opens_focus_only_from_main_neutral`, and `settings_keys_select_toggle_copy_and_persist`. Window buttons remain the documented pointer/AccessKit exception with OS window shortcuts as the keyboard path.
+- R-33 PASS: all UI and behavior are written in `src/`; no external script or runtime style patching; fonts are embedded at compile time; no network use. Live and screenshot scripts live only in `/tmp/opencode` and are not runtime dependencies.
+- R-34 PASS: light and dark themes both exercised for the new charts: light in 01 to 06, 08, 10 to 13, 15 to 32, 34 to 37, 39 to 43, 45 to 51; dark in 07, 09, 14, 23, 29, 33, 41, 44; tower and heatmap fills, legend labels, summaries, hover captions, and layouts pass live and unit checks in both themes.
+- R-35 PASS: release binary built and run; click-through tables record every changed element with live state, saved JSON, screenshots, or test evidence; `check_round11` 106/106, `check_tags` 10/10, `check_stats` 5/5, `check_strip` 23/23, `check_focus` 15/15 (159 live checks); 145 tests pass, clippy clean, fmt clean, Windows cross-check compiles (compile check only).
+- R-36 PASS: no security, compliance, performance, or customer claims appear in the app or README; only measured facts are recorded, and unverified platform behavior (window manager, screen reader, Windows runtime) is marked as a limitation.
+- R-37 PASS: `DESIGN.md` declares direction, brief, semantic tension, and dials `Dial: ENERGY 2 / RHYTHM 2 / MOTION 2` with references and translation table; both the tags/Stats/Focus spec (with Sora amendment) and the Sora/towers/heatmap spec were approved before implementation.
+- R-38 PASS: no fabricated testimonials, features, statistics, ghost links, or team content; task titles and fixtures are sample user data, not claims, and all displayed figures are computed from fixture `day_log` and `sessions`.
+- R-39 PASS: native desktop controls use egui and AccessKit `widget_info`: nav buttons are labelled text buttons with hover underline and focus rings; Stats segments report radio role and selected state; task rows include tags in their labels; Stats bars expose `YYYY-MM-DD · <duration>`; tower columns expose the day total plus per-segment `{label} {duration}` entries; heatmap grid exposes `Past year focus heatmap, {n} active day(s), {total} total`; legend items expose full label plus weekly total on hover and AccessKit; Focus view exposes clock text and state line; picker rows expose labels and are absent from AccessKit while active; buttons report labels and enabled/disabled states with pointing cursors where clickable; text fields expose values and hints; hover, pressed, focused, selected, disabled, and empty states exist throughout (screenshots 01 to 51, tests). Reduced motion is a first-class setting: custom durations and egui `animation_time` become zero; transitions are at most 220 ms and never loop. Native window title is `Ammolite` or `{m:ss} · Ammolite`. No web document, media, or zoom concerns apply.
+- R-40 PASS: no media elements, third-party scripts, or late content; repaint is requested only during active timers, active transitions, hover tooltips, or the 2 second copied feedback; no unmeasured performance claim is shown.
 
-### Block 2: Purpose-Gate (technique plus written reason, or not used)
+### Block 2: Purpose-Gate (technique allowed, reason required)
 
-- R-01 PASS: no gradients and no glows; flat palette tokens from `DESIGN.md`; no ambient or glow animation.
-- R-04 PASS: no icon library and no decorative icons; only functional glyphs: plus, delete `×`, stepper `−` `+`, disclosure triangle, checkbox mark, and painted window Minimize/Maximize/Restore/Close marks, each a direct control; relevance and geometry written in `DESIGN.md`.
-- R-06 PASS: Instrument Sans is chosen for a clean contemporary grotesque voice on warm paper, and Spline Sans Mono for fixed-width instrument readouts; both are written in `DESIGN.md` with the owner's font choice, restricted to standalone numeric readouts, with no uppercase tracked labels. No large monospace headings.
-- R-07 PASS: no background pattern, grid, graph paper, or texture; warm paper and dim room surfaces are flat.
-- R-08 PASS: no decorative arrows on buttons; primary actions are words `Start`, `Pause`, `Resume`, `Stop`, `Skip break`, `Take a break`, `Add`, `Back`, `Copy path`. The disclosure triangle is functional.
-- R-09 PASS: no capsule badges or pills; radii are 6 px for controls and tracks, 2 px for fields, ticks, and rows, and square for window buttons.
+- R-01 PASS: no gradients or glows; flat palette tokens from `DESIGN.md`; tower blends and heatmap levels interpolate token pairs only for data encoding; no ambient or glow animation.
+- R-04 PASS: no icon library and no decorative icons; only functional glyphs: plus, delete `×`, stepper `−`/`+`, disclosure triangle, checkbox mark, 7-day bars, weekly towers, heatmap cells, and painted window Minimize/Maximize/Restore/Close marks, each a direct control or data mark; geometry written in `DESIGN.md` and the approved spec.
+- R-06 PASS: Instrument Sans is the UI voice, Spline Sans Mono is reserved for standalone numeric readouts outside the big clocks, and Sora SemiBold is the owner-selected face for the two large timer clocks only. All three choices, the contact-sheet review, the fixed-width cell rationale, and the OFL licenses are written in `DESIGN.md`, README, and the specs; no uppercase tracked labels and no large monospace headings.
+- R-07 PASS: no background pattern, grid, graph paper, or texture; warm paper and dim room surfaces are flat; the 60-block dial ring and the heatmap grid are functional instruments, not decoration.
+- R-08 PASS: no decorative arrows on buttons; primary actions are words `Start`, `Pause`, `Resume`, `Stop`, `Skip break`, `Take a break`, `Add`, `Back`, `Copy path`, `Stats`, `Focus`, `Settings`, `Dismiss`. The disclosure triangle and stepper marks are functional.
+- R-09 PASS: no capsule badges or pills; tags are plain text on a second line, not chips; radar-like capsules are absent; radii are 6 px for controls and tracks, 4 px for inline Add, 2 px for fields/ticks/rows/banners/swatches/chart cells, and square for window buttons.
 - R-10 PASS: no glassmorphism, blur, or transparency; window is opaque and square.
-- R-12 PASS: no shadows; depth comes from surface tint and 1 px hairlines.
-- R-13 PASS: no glow effects; motion is limited to color/opacity/height crossfades and a 10 px Settings slide.
-- R-14 PASS: no feature-card grid; ledger rows are hairline list rows, console is one focal dial, Settings is a ruled form column.
-- R-19 PASS: no template animations (no fade-up, float, bounce, scale loops, digit roll, or looping motion). Motion follows MOTION 2 with the five authoritative durations in `src/motion.rs`; mode track collapses with a state reason; theme switch stays instant; Reduced makes every duration and egui animation instant.
-- R-22 PASS: no illustrations or stock art; only painted functional marks and the 60-block ring.
+- R-12 PASS: no shadows; depth comes from surface tint and 1 px hairlines, including Stats rows, picker rows, chart baselines, and tag rows.
+- R-13 PASS: no glow effects; motion is limited to color/opacity/height crossfades and a 10 px view entry slide.
+- R-14 PASS: no feature-card grid; ledger rows are hairline list rows, Stats is a ruled single column with data charts and tag rows, Focus is one clock plus quiet picker rows, Settings is a ruled form column.
+- R-19 PASS: no template animations (no fade-up, float, bounce, scale loops, digit roll, or looping motion). Motion follows `MOTION 2` with the five authoritative durations in `src/motion.rs`; Stats charts, including towers and heatmap, appear at final state with no grow or fade; mode track collapse and view entry have state reasons; Reduced makes every duration and egui animation instant.
+- R-22 PASS: no illustrations or stock art; only painted functional marks, the 60-block ring, and data bars/cells/towers.
 
 ### Block 3: Liveliness (all answers must be yes)
 
 - Dials explicit: YES, `DESIGN.md` sets `Dial: ENERGY 2 / RHYTHM 2 / MOTION 2` and lists authoritative motion constants.
-- Output consistent with dials: YES, one focal dial or Settings title per view, stable two-column shell at wide sizes with mode collapse reducing layout only while active, short functional transitions with stated reasons, no looping motion.
-- Focal point per screen: YES, the 60-block dial and Spline Sans Mono digits dominate the main view; the `Settings` title leads the Settings view; composer and ledger are secondary.
-- Whitespace structural: YES, spacing separates context, dial, mode row, controls, composer, and rows; Settings sections use hairlines and consistent rhythm.
-- One deliberate accent: YES, signal orange is reserved for focus progress, primary buttons, active segment, Add enabled, bound marker, focus ring, and break-due cue; moss marks rest and breaks; danger marks delete hover, Close hover, and error text.
-- Identity motif: YES, the 60-block segmented ring repeats as break progress and cycle squares in the same square language; Spline Sans Mono instrument numerals, warm paper hairlines, and the painted window glyphs extend the desk-instrument identity.
-- Design Read declared before generation: YES, `DESIGN.md` records the brief, semantic tension (Swiss editorial clarity and instrument precision vs warm low-pressure calm), references and translation table, palette, type roles, and dials before code; the refresh spec was approved before implementation.
+- Output consistent with dials: YES, one focal point per view (dial, Stats total, Focus clock, Settings title), stable two-column shell at wide sizes, quiet picker and ruled rows, short functional transitions with stated reasons, no looping motion.
+- Focal point per screen: YES, the 60-block dial and Sora clock dominate Main, the big total leads Stats above compact bars and the two charts, the big Sora clock leads Focus view, and the `Settings` title leads Settings.
+- Whitespace structural: YES, spacing separates clock, state, controls, picker, notes, chart blocks, and rows; Stats and Settings use hairlines and consistent rhythm; tag lines sit quietly under titles.
+- One deliberate accent: YES, signal orange is reserved for focus progress, primary buttons, active segments, Add enabled, bound marker, focus ring, break-due cue, the accent tower fill, and the hottest heatmap level; moss marks rest, breaks, and the Flowtime due prompt; danger marks delete hover, Close hover, and error text.
+- Identity motif: YES, the 60-block segmented ring repeats as break progress and cycle squares; Spline Sans Mono readouts, Sora clocks, warm paper hairlines, plain-text `#tag` rows, duration-only tower labels with hatched legacy remainders, and a calendar heatmap extend the desk-instrument identity.
+- Design Read declared before generation: YES, `DESIGN.md` records brief, semantic tension, references and translation table, palette, type roles, and dials; both the tags/Stats/Focus spec and this round's spec were approved before implementation.
 
 ### Block 4: Craftsmanship and Quality Locks (all answers must be no)
 
-- C-1 PASS: every visual and copy choice traces to `DESIGN.md` or the approved refresh spec: Instrument Sans and Spline Sans Mono by owner choice, composer row with inline Add, mode collapse while active, in-window Settings, borderless chrome, warm paper tokens, hairlines, 60-block dial; no AI-default styling.
-- C-2 PASS: every interactive element works and appears in the click-through tables: composer field, plus, Add, rows, checkboxes, edit, delete, done fold, done rows, mode track, stepper, primary, secondary, `Take a break`, Settings button, Back, Theme, Motion, Copy path, Dismiss, Minimize, Maximize/Restore, Close; no dead controls.
-- C-3 PASS: no filler sections; every area has a product job (title strip, console, ledger, banners, Settings Appearance/Motion/Data).
-- C-4 PASS: verified across empty, tasks, running, paused, break, Flowtime due and Take a break, Countdown finished, recovery, save error, Settings light/dark/reduced/copied, narrow/wide/600 threshold/minimum, both themes, and keyboard-only; desktop window manager drag/resize/maximize is documented as an environment limitation with the X11 decoration hint verified.
-- C-5 PASS: no fabricated testimonials, statistics, or claims; all copy is labels, hints, real timer state, or OS errors.
-- R-05 PASS: no web landing template; layout is an instrument console and ledger with a ruled Settings view, matching RHYTHM 2.
-- R-11 PASS: radii vary by role: 6 px controls and tracks, 4 px inline Add, 2 px fields/ticks/rows/banners, 0 px window buttons; not all pill-shaped.
-- R-15 PASS: CTAs are specific: `Start`, `Pause`, `Resume`, `Stop`, `Skip break`, `Take a break`, `Add`, `Back`, `Copy path`, `Settings`, `Dismiss`.
+- C-1 PASS: every visual and copy choice traces to `DESIGN.md` or the approved specs: warm paper tokens, hairlines, Instrument Sans/Spline Sans Mono split, Sora clock, plain-text tags on a second row, ruled Stats column with compact bars, weekly towers, past-year heatmap, quiet Focus view with idle-only picker, text-button strip nav; no AI-default styling.
+- C-2 PASS: every interactive element works and appears in the click-through tables: composer, Add, rows, checkboxes, inline edit, delete, done fold, done rows, mode track, stepper, primary, secondary, `Take a break`, strip `Stats`/`Focus`/`Settings`, Back, range track, Focus picker, Focus buttons, Settings controls, Dismiss, Minimize, Maximize/Restore, Close; no dead controls. Charts are hover/AccessKit surfaces by approved design.
+- C-3 PASS: no filler sections; every area has a product job (strip, banners, Main console/ledger, Stats ranges/7-day compare/compact bars/weekly towers/past-year heatmap/tag breakdown, Focus clock/picker, Settings Appearance/Motion/Data).
+- C-4 PASS: verified across empty, tasks, running, paused, break, Flowtime due, Take a break, countdown finished, tags light/dark, inline edit with tags, Stats ranges light/dark, legacy-only, overlap, empty week, many labels, long labels, Tower hover and heatmap hover, 360 x 520, 430 x 760, 600 x 900, 1000 x 900, both themes, and keyboard-only; desktop window manager behavior and real screen reader are documented as environment limitations.
+- C-5 PASS: no fabricated testimonials, statistics, or claims; all copy is labels, hints, real computable timer/Stats state, or OS errors; README and verification distinguish measured facts from unverified platform checks.
+- R-05 PASS: no web landing template; layout is an instrument console, paper ledger, ruled Stats column, and single-clock Focus view matching RHYTHM 2.
+- R-11 PASS: radii vary by role: 6 px controls and tracks, 4 px inline Add, 2 px fields/ticks/rows/banners/swatches/chart cells, 0 px window buttons and tower segments; tags are not chips.
+- R-15 PASS: CTAs are specific: `Start`, `Pause`, `Resume`, `Stop`, `Skip break`, `Take a break`, `Add`, `Back`, `Copy path`, `Settings`, `Stats`, `Focus`, `Dismiss`.
 - R-16 PASS: no buzzwords or marketing language in UI copy or README; copy is plain labels, hints, and OS errors.
-- R-20 PASS: removing the name still leaves the segmented ring instrument, warm paper palette, Spline Sans Mono numerals, hairline ledger, and painted window glyphs; not a generic timer template.
-- R-21 PASS: light warm paper is the default; dark is an explicit Settings choice and `T` shortcut, persisted and fully exercised in 07, 09, 14 and live runs; not forced or deferred.
-- R-29 PASS: palette is a defined token system in `DESIGN.md`: two surfaces, ink, muted, hairline, accent, on-accent, rest, on-rest, danger, unchanged from core and contrast-checked in both themes.
-- R-30 PASS: no resemblance to a known product clone; direction is a precision desk timer and paper ledger, not a dashboard or web app template.
-- R-31 PASS: each major refresh decision has a one-line reason in `DESIGN.md` or the spec: composer row plus inline Add for a visible action without a second control; hidden scrollbar gutters to keep columns clean; mode collapse to quiet the focus state; MOTION 2 constants for functional feedback; Instrument Sans/Spline Sans Mono split for UI voice vs instrument numerals; in-window Settings to keep one window and simple focus; borderless custom chrome with one cross-platform code path.
+- R-20 PASS: removing the name still leaves the segmented ring instrument, warm paper palette, Sora clock, plain-text tag rows, hairline ledger, ruled Stats charts, and painted window glyphs; not a generic timer or analytics template.
+- R-21 PASS: light warm paper is the default; dark is an explicit Settings choice and `T` shortcut, persisted and exercised in 07, 09, 14, 23, 29, 33, 41, 44 and live runs; both themes work for the new charts.
+- R-29 PASS: palette remains the defined token system in `DESIGN.md`: ink, muted, line, on-accent, rest, on-rest, danger, bg, surface, accent; no new tokens were added for Sora, towers, or the heatmap. Tower blends and heatmap levels are token interpolations.
+- R-30 PASS: no resemblance to a known product clone; the heatmap uses the familiar calendar-grid idiom at the approved design's direction while towers use vertical stacked task bars with duration-only labels and hatched legacy remainders; direction remains a precision desk timer and paper ledger.
+- R-31 PASS: each major branch decision has a one-line reason in `DESIGN.md` or the specs: per-session tag snapshots keep Stats honest after edits; tags as plain second-line text avoid chip clutter; legacy `day_log` kept in general totals and shown as `Older focus` hatch in towers and day-log cells in the heatmap; hybrid Stats with a transient range; Focus view as an in-window presentation with an idle-only picker; strip text buttons at both widths; Sora SemiBold on fixed-width cells for a stable owner-selected clock; duration-only tower labels with exact breakdown in hover and AccessKit to keep the chart quiet; a fixed trailing 53-week heatmap independent of range tabs so the annual view stays comparable; month labels shift or drop to avoid overlap at narrow widths.
