@@ -136,6 +136,10 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     range_track(ui, app, width, p);
     ui.add_space(20.0);
     general_block(ui, &summary, width, p);
+    if app.state.settings.daily_goal_mins > 0 {
+        ui.add_space(20.0);
+        goal_block(ui, app, now, width, p);
+    }
     ui.add_space(20.0);
     week_block(ui, &week, now, width, p);
     ui.add_space(20.0);
@@ -148,6 +152,12 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     rule(ui, width, p);
     ui.add_space(20.0);
     tag_block(ui, &summary, width, p);
+    if let Some(accuracy) = stats::estimate_accuracy(&app.state) {
+        ui.add_space(20.0);
+        rule(ui, width, p);
+        ui.add_space(20.0);
+        accuracy_block(ui, &accuracy, width, p);
+    }
 
     ui.add_space(20.0);
     ui.add(
@@ -175,7 +185,7 @@ fn header(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
                     .color(p.ink),
             ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let response = widgets::text_button(ui, "Back", p.ink, focused, true, p);
+                let response = widgets::text_button(ui, "Back", p.ink, true, p);
                 back_rect = Some(response.rect);
                 back_clicked = response.clicked();
             });
@@ -199,7 +209,7 @@ fn rule(ui: &mut Ui, width: f32, p: &Palette) {
 fn range_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let focused = app.focus == Focus::StatsRange;
     let options = StatsRange::ALL.map(|range| (range.label(), app.stats_range == range));
-    let (rect, chosen) = widgets::segmented_track(ui, width, &options, focused, p);
+    let (rect, chosen) = widgets::segmented_track(ui, width, &options, p);
     if focused {
         app.reveal_focus(ui, rect);
     }
@@ -228,6 +238,46 @@ fn general_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
         RichText::new(session_count_label(summary.session_count))
             .font(font(Weight::Medium, 12.5))
             .color(p.ink_muted),
+    ));
+}
+
+fn goal_block(ui: &mut Ui, app: &App, now: i64, width: f32, p: &Palette) {
+    let goal_secs = app.state.settings.daily_goal_mins as u64 * 60;
+    let today_secs = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
+    let fraction = (today_secs as f32 / goal_secs as f32).clamp(0.0, 1.0);
+    let reached = today_secs >= goal_secs;
+    ui.add(Label::new(
+        RichText::new("Daily goal")
+            .font(font(Weight::Medium, 12.5))
+            .color(p.ink_muted),
+    ));
+    ui.add_space(8.0);
+    let (track, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(track, 4.0, p.line);
+    if fraction > 0.0 {
+        let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * fraction, 8.0));
+        painter.rect_filled(fill, 4.0, if reached { p.rest } else { p.accent });
+    }
+    ui.add_space(6.0);
+    let text = if reached {
+        format!(
+            "Goal reached · {} of {}",
+            timer::fmt_total(today_secs),
+            timer::fmt_total(goal_secs)
+        )
+    } else {
+        format!(
+            "{} of {} · {}%",
+            timer::fmt_total(today_secs),
+            timer::fmt_total(goal_secs),
+            (fraction * 100.0).round() as u32
+        )
+    };
+    ui.add(Label::new(
+        RichText::new(text)
+            .font(font(Weight::Medium, 12.5))
+            .color(if reached { p.rest } else { p.ink_muted }),
     ));
 }
 
@@ -802,6 +852,81 @@ fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, p: &Palette) {
             format!("{} · {}", day, timer::fmt_total(secs)),
             mono(Weight::Medium, 11.0),
             p.ink,
+        );
+    }
+}
+
+fn accuracy_block(ui: &mut Ui, accuracy: &stats::EstimateAccuracy, width: f32, p: &Palette) {
+    ui.add(Label::new(
+        RichText::new("Estimate accuracy")
+            .font(font(Weight::Semibold, 16.0))
+            .color(p.ink),
+    ));
+    ui.add_space(6.0);
+    if accuracy.done_count == 0 {
+        ui.add(
+            Label::new(
+                RichText::new("Finish a task with an estimate to see how close you land.")
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+        return;
+    }
+    let verdict = if accuracy.ratio > 1.1 {
+        "estimates run optimistic"
+    } else if accuracy.ratio < 0.9 {
+        "estimates run pessimistic"
+    } else {
+        "estimates land close"
+    };
+    let mut summary = format!(
+        "{} done · logged {:.2}\u{00d7} the estimate · median {:.2}\u{00d7} · {}",
+        accuracy.done_count, accuracy.ratio, accuracy.median_ratio, verdict
+    );
+    if accuracy.open_over > 0 {
+        summary.push_str(&format!(" · {} open over estimate", accuracy.open_over));
+    }
+    ui.add(
+        Label::new(
+            RichText::new(summary)
+                .font(font(Weight::Medium, 12.5))
+                .color(p.ink_muted),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    for row in accuracy.rows.iter().take(5) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
+        let painter = ui.painter();
+        let title: String = if row.title.chars().count() > 28 {
+            row.title.chars().take(27).collect::<String>() + "\u{2026}"
+        } else {
+            row.title.clone()
+        };
+        painter.text(
+            Pos2::new(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            &title,
+            font(Weight::Medium, 15.0),
+            p.ink,
+        );
+        painter.text(
+            Pos2::new(rect.right(), rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!(
+                "{} / est {} · {:.2}\u{00d7}",
+                timer::fmt_total(row.logged_secs),
+                timer::fmt_total(row.estimate_secs),
+                row.ratio
+            ),
+            mono(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+        painter.line_segment(
+            [Pos2::new(rect.left(), rect.bottom()), rect.right_bottom()],
+            Stroke::new(1.0, p.line),
         );
     }
 }

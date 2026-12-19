@@ -129,6 +129,14 @@ fn ready_target(state: &StateFile, mode: Mode) -> u64 {
     }
 }
 
+/// Record focus time the timer did not measure, for a task the user worked
+/// on without starting it. Counts toward today, the task, and sessions,
+/// but never as a pomodoro.
+pub fn log_manual(state: &mut StateFile, task_id: u64, mins: u32, now: i64) {
+    let mode = state.settings.mode;
+    credit_focus(state, Some(task_id), mins as u64 * 60, now, false, mode);
+}
+
 fn credit_focus(
     state: &mut StateFile,
     task_id: Option<u64>,
@@ -419,6 +427,7 @@ mod tests {
             logged_secs: 0,
             pomodoros: 0,
             tags: Vec::new(),
+            estimate_mins: None,
         }
     }
 

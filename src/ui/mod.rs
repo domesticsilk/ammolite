@@ -118,13 +118,21 @@ fn sync_style(ctx: &Context, app: &mut App) {
 fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     let recovery = app.banner.clone();
     let save_error = app.save_error.clone();
+    let deleted = app
+        .undo_delete
+        .as_ref()
+        .map(|(task, _, _)| format!("Deleted \u{201c}{}\u{201d}", task.title));
     let mut dismiss_banner = false;
     let mut dismiss_error = false;
+    let mut undo = false;
     if let Some(text) = recovery {
-        banner_row(ui, &text, p, &mut dismiss_banner);
+        banner_row(ui, &text, "Dismiss", p, &mut dismiss_banner);
     }
     if let Some(text) = save_error {
-        banner_row(ui, &text, p, &mut dismiss_error);
+        banner_row(ui, &text, "Dismiss", p, &mut dismiss_error);
+    }
+    if let Some(text) = deleted {
+        banner_row(ui, &text, "Undo", p, &mut undo);
     }
     if dismiss_banner {
         app.banner = None;
@@ -132,12 +140,15 @@ fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     if dismiss_error {
         app.save_error = None;
     }
+    if undo {
+        app.undo_delete();
+    }
     if dismiss_banner || dismiss_error {
         ui.add_space(12.0);
     }
 }
 
-fn banner_row(ui: &mut Ui, text: &str, p: &Palette, dismissed: &mut bool) {
+fn banner_row(ui: &mut Ui, text: &str, action: &str, p: &Palette, dismissed: &mut bool) {
     Frame::NONE
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0, p.line))
@@ -162,7 +173,7 @@ fn banner_row(ui: &mut Ui, text: &str, p: &Palette, dismissed: &mut bool) {
                         );
                     },
                 );
-                if widgets::text_button(ui, "Dismiss", p.accent, false, true, p).clicked() {
+                if widgets::text_button(ui, action, p.accent, true, p).clicked() {
                     *dismissed = true;
                 }
             });

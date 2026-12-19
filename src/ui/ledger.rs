@@ -5,7 +5,7 @@ use egui::{
     WidgetInfo,
 };
 
-use crate::app::{App, Focus};
+use crate::app::{App, EditKind, Focus};
 use crate::model::Task;
 use crate::motion;
 use crate::tags;
@@ -202,7 +202,7 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         TextEdit::singleline(&mut app.add_text)
             .id(id)
             .hint_text(
-                RichText::new("Add a task… #tag")
+                RichText::new("Add a task… #tag t1.5h")
                     .font(font(Weight::Medium, 15.0))
                     .color(p.ink_muted),
             )
@@ -303,8 +303,30 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         app.focus = Focus::Add;
     }
     if app.focus == Focus::Add || response.has_focus() {
-        widgets::focus_ring(ui.painter(), track_rect, 6, p);
         app.reveal_focus(ui, track_rect);
+    }
+}
+
+/// Right-hand time readout: logged time, the `t1.5h` estimate, or both as
+/// `logged / estimate` so progress against the plan is visible at a glance.
+fn time_meta(task: &Task) -> Option<String> {
+    match (task.logged_secs, task.estimate_mins) {
+        (0, None) => None,
+        (logged, None) => Some(fmt_total(logged)),
+        (0, Some(mins)) => Some(format!("est {}", fmt_total(mins as u64 * 60))),
+        (logged, Some(mins)) => Some(format!(
+            "{} / {}",
+            fmt_total(logged),
+            fmt_total(mins as u64 * 60)
+        )),
+    }
+}
+
+fn task_label(task: &Task) -> String {
+    let label = tags::labeled(&task.title, &task.tags);
+    match task.estimate_mins {
+        Some(mins) => format!("{label}, estimated {}", fmt_total(mins as u64 * 60)),
+        None => label,
     }
 }
 
@@ -313,7 +335,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     let bound = active && app.state.timer.task_id == Some(task.id);
     let selected = app.selected == Some(task.id);
     let editing_this = app.editing.as_ref().is_some_and(|e| e.task_id == task.id);
-    let label = tags::labeled(&task.title, &task.tags);
+    let label = task_label(task);
     let sense = Sense::click();
     let (row_rect, row_resp) = widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), sense, !active);
     let row_resp = if !active && !editing_this {
@@ -347,7 +369,6 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         }
     }
     if selected && app.focus == Focus::Row && !editing_this {
-        widgets::focus_ring(painter, row_rect.shrink(1.0), 2, p);
         app.reveal_focus(ui, row_rect);
     }
     let separator_y = row_rect.bottom() - 0.5;
@@ -365,15 +386,8 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     );
     let del_rect = delete_rect(row_rect);
     let time_right = del_rect.left() - 6.0;
-    let time_galley = if task.logged_secs > 0 {
-        Some(painter.layout_no_wrap(
-            fmt_total(task.logged_secs),
-            mono(Weight::Medium, 12.5),
-            p.ink_muted,
-        ))
-    } else {
-        None
-    };
+    let time_galley = time_meta(task)
+        .map(|meta| painter.layout_no_wrap(meta, mono(Weight::Medium, 12.5), p.ink_muted));
     let time_left = time_galley
         .as_ref()
         .map(|g| time_right - g.size().x)
@@ -421,7 +435,7 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             .max_rect(cb_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let cb_resp = widgets::checkbox(&mut cb_ui, task.done, false, !active, p, &label);
+    let cb_resp = widgets::checkbox(&mut cb_ui, task.done, !active, p, &label);
     if cb_resp.clicked() && !active {
         app.toggle_done(task.id, now);
         app.focus = Focus::Row;
@@ -552,8 +566,14 @@ fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        let hint = if edit.kind == EditKind::Log {
+            "Log time\u{2026} 25m, 1h30m"
+        } else {
+            ""
+        };
         let output = TextEdit::singleline(&mut edit.text)
             .id(edit_id)
+            .hint_text(hint)
             .font(font(Weight::Medium, 15.0))
             .text_color(p.ink)
             .frame(
@@ -581,8 +601,6 @@ fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
         app.cancel_edit();
     } else if enter || response.lost_focus() {
         app.commit_edit(now);
-    } else if response.has_focus() {
-        widgets::focus_ring(ui.painter(), response.rect, 2, p);
     }
 }
 
@@ -624,7 +642,6 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
         label_color,
     );
     if app.focus == Focus::DoneFold {
-        widgets::focus_ring(ui.painter(), rect.shrink(1.0), 2, p);
         app.reveal_focus(ui, rect);
     }
     let state = if app.done_open {
@@ -644,7 +661,7 @@ fn done_fold(ui: &mut Ui, app: &mut App, done_count: usize, width: f32, p: &Pale
 fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &Palette) {
     let active = app.timer_active();
     let focused = !active && app.focus == Focus::DoneRow && app.done_selected == Some(task.id);
-    let label = tags::labeled(&task.title, &task.tags);
+    let label = task_label(task);
     let (row_rect, row_resp) =
         widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), Sense::click(), !active);
     let row_resp = if !active {
@@ -687,7 +704,6 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         Stroke::new(1.0, p.line),
     );
     if focused {
-        widgets::focus_ring(painter, row_rect.shrink(1.0), 2, p);
         app.reveal_focus(ui, row_rect);
     }
 
@@ -697,15 +713,8 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
     );
     let del_rect = delete_rect(row_rect);
     let time_right = del_rect.left() - 6.0;
-    let time_galley = if task.logged_secs > 0 {
-        Some(painter.layout_no_wrap(
-            fmt_total(task.logged_secs),
-            mono(Weight::Medium, 12.5),
-            p.ink_muted,
-        ))
-    } else {
-        None
-    };
+    let time_galley = time_meta(task)
+        .map(|meta| painter.layout_no_wrap(meta, mono(Weight::Medium, 12.5), p.ink_muted));
     let time_left = time_galley
         .as_ref()
         .map(|g| time_right - g.size().x)
@@ -777,7 +786,7 @@ fn done_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             .max_rect(cb_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let cb_resp = widgets::checkbox(&mut cb_ui, true, false, !active, p, &label);
+    let cb_resp = widgets::checkbox(&mut cb_ui, true, !active, p, &label);
     if cb_resp.clicked() && !active {
         app.toggle_done(task.id, now);
     }

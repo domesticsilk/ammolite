@@ -1,6 +1,6 @@
 # Ammolite
 
-A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, 124 built-in themes (44 light, 80 dark) with a searchable picker, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
+A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, one-file export and import, 124 built-in themes (44 light, 80 dark) with a searchable picker, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
 
 ![Ammolite in light theme with tasks and the composer](docs/screenshots/02-tasks-light.png)
 
@@ -14,10 +14,14 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
   - Rows show tags as plain muted `#tag #tag` text on a second line under the title, never as chips or pills. Done rows keep the muted title and strikethrough; tag text is not struck through.
   - Inline edit opens with the title followed by its stored tags (`Write spec #work #deep`). Adding, removing, or renaming a `#tag` word commits through the same parser and saves once. Inline edit is locked while a timer is active, so a credited session always sees the locked tags.
   - `#untagged` is an ordinary tag and stays separate from the Stats `Untagged` bucket.
+- Task time estimates with inline `t` syntax: type `t90m`, `t2h`, `t1.5h`, or `t1h30m` in the composer or inline edit, for example `Study calculus #math t1.5h`. The token is stored as whole minutes (1 to 1440) and removed from the title; a later token replaces an earlier one, and invalid tokens such as `t0m`, `t25h`, or `tea` stay in the title. Rows show `est 1h 30m` on the right, or `25m / 1h 30m` once time is logged against the task. Inline edit opens with the canonical token (`t45m`, `t1.5h`, `t2h`) after the tags; deleting it clears the estimate.
 - Focus console with three modes:
   - Pomodoro: 25 minute work sessions, 5 minute breaks, and a 15 minute long break after every 4 completed work sessions. Breaks start automatically.
   - Flowtime: counts up; after 25 minutes a moss "Break is due" line and a "Take a break" action appear. Taking a break logs the session and starts a 5 minute break.
   - Countdown: 5 to 180 minutes in 5 minute steps, adjustable while idle.
+  - The 60-block ring speaks each mode's language. Pomodoro groups blocks into five 5-minute chunks with elapsed-minute labels; Flowtime is open-ended with only a break-cue marker at 25 and the hour at the top; Countdown drains, starting full, with labels counting the minutes left. All three share a head dot on the moving edge, an inner arc sweeping once per minute, a boundary ripple, and a last-minute drift toward the rest colour. The line under the clock reads like `7:28 done · next 10 in 2:32` (Pomodoro), `break cue in 17:32` (Flowtime), or `7:28 done · of 25:00 total` (Countdown).
+- Daily goal: an optional focus-time target in half-hour steps (Settings > Goal, off by default). When set, the top strip reads `Focus today 3h 20m / 8h 00m` and Stats shows a progress bar that turns moss when the goal is reached.
+- Phase-end alerts: a short synthesized chime (rising for work finished, falling for break over, three beeps for countdown) played through the platform player, plus a system notification (`notify-send` on Linux, a toast on Windows). Both default on, toggle under Settings > Alerts, and stay silent when a phase ended while the app was closed.
 - Active timers collapse the mode switcher: while the timer is running or paused, the mode track fades and collapses over 180 ms and is removed from pointer, Tab, and AccessKit navigation. The current mode stays visible in the context line (`Pomodoro · Focus`). Stopping expands it again.
 - Top strip navigation: `Stats`, `Focus`, and `Settings` text buttons sit left to right in the title strip, after `Focus today` on the two-row layout and before the window buttons on the one-row layout. All three are 44 px targets with 4 px gaps, 8 px before the window buttons, and 20 px side insets.
   - Below 600 px width the strip is two rows, 88 px tall: wordmark and window buttons on row 1; `Focus today` left and the nav group right on row 2. If the `Focus today` readout would leave less than 8 px before the nav group, it is omitted for that frame instead of clipping.
@@ -28,6 +32,7 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
   - A `Last 7 days` mini row shows seven bars ending today from `day_log`, scaled from 4 to 28 px against the largest day in the window, with day-of-month numbers and today highlighted. Non-zero days expose hover text and AccessKit labels `YYYY-MM-DD · <duration>`; the row is not interactive.
   - A `Weekly towers` chart below it shows the same seven days as 132 px stacked columns, one segment per task display label plus a hatched `Older focus` remainder for `day_log` time not covered by sessions. Sessions group by the task's current title, with `No task` for untagged sessions and `Deleted task` when the task id is missing; zero-second sessions are ignored and repeated titles merge. Segment fills cycle through six token-derived colors in weekly-total order (ties by label), with `No task` and `Deleted task` treated as first-class labels; `Older focus` sits on top with a `line` fill and 1 px `ink_muted` diagonal hatch at 5 px spacing. Inline labels are durations only (`25m`, `1h 05m`), drawn in Spline Sans Mono 10.5 only when a segment is at least 13 px tall and the label fits inside its tower width minus 4 px. Hovering a day shows `YYYY-MM-DD · <duration>` plus one `{label} {duration}` line per segment; AccessKit exposes the same content joined by ` · `. The legend below lists labels in color order with 10 x 10 swatches, titles truncated to 24 characters plus `…`, and weekly totals in muted mono; `Older focus` is always last. An empty week shows `No focus time in the last 7 days.` and hides the legend. The chart is hover/AccessKit only and not a Tab stop.
   - A `Past year` heatmap shows 53 Monday-first week columns ending with the current week, with cells after today absent. Each present day reads `day_log` seconds and falls into five levels: zero uses `line`; nonzero days scale against the year's maximum at ratios up to 0.25, 0.50, 0.75, and above, filled with gamma-interpolated blends of `bg` and `accent`. The header shows `{total} · {n} active day(s)`, month abbreviations sit above the grid without overlap, and `Mon` / `Wed` / `Fri` appear beside it when the content is at least 360 px wide. Hovering a cell shows `YYYY-MM-DD · <duration>` at the lower right; a `Less` / `More` five-swatch legend sits below. The heatmap always covers the trailing year regardless of the Stats range tabs. AccessKit exposes `Past year focus heatmap, {n} active day(s), {total} total`. The chart is hover/AccessKit only and not a Tab stop.
+  - Estimate accuracy, shown when any task carries an estimate: done tasks compare logged time against their estimate (total and median ratio, an optimistic/pessimistic verdict, and the five furthest-off tasks), and open tasks already over their estimate are counted separately.
   - Tag breakdown rows list `#tag` durations plus an `Untagged` bucket for sessions credited without tags, sorted by duration descending, then label, with `Untagged` last on a tie. A session with multiple tags counts under each tag, so rows can add up to more than the general total; a note appears whenever any session in range has more than one tag.
   - Legacy `day_log` time without recorded sessions has no tag rows; it stays in the general total and bars, and the note `Older focus time stays in the total and has no tag rows.` appears with `0 sessions` when only legacy time exists. With no tag rows, `No tag rows in this range yet.` appears.
   - Footer `Esc returns to the timer.` closes to Main focusing the top-strip `Stats` button. View focus cycle is `Back` -> range track; Left/Right changes range with wrap, Enter/Space advances range, Back or Escape closes.
@@ -41,13 +46,13 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
 - Settings view: a `Settings` button in the title strip replaces the main content while the title strip and banners stay visible. It has three sections:
   - Appearance: a searchable theme picker with All/Light/Dark filter over 124 built-in themes, applied immediately and saved.
   - Motion: Full or Reduced. Reduced makes every transition instant, including built-in egui animations.
-  - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds.
-  - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`) keep the view keyboard operable. The timer keeps running and saving while Settings, Stats, or Focus view is open.
+  - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds. `Export` writes everything (tasks, sessions, day totals, settings) to one JSON file through the native save dialog; the timer is stored idle, never running. `Import` reads an export (or a bare `state.json` copy) through the native open dialog, validates it, and shows what it contains before anything changes; confirming first backs the current data up in the save folder as `state-before-import-YYYYMMDD-HHMMSS.json`, then replaces it. Import is disabled while a timer is running, and invalid files are rejected with a reason and change nothing.
+  - `Back`, `Esc`, and the Tab cycle (`Back`, Theme, Motion, `Copy path`, `Export`, `Import`, plus `Replace data` and `Cancel` while an import waits for confirmation) keep the view keyboard operable. `Esc` cancels a pending import before it closes Settings, and the confirmation starts focused on `Cancel`. The timer keeps running and saving while Settings, Stats, or Focus view is open.
 - Borderless window chrome: the app uses a custom title strip instead of OS decorations. The strip is 88 px tall below 600 px window width (two 44 px rows) and 44 px tall at 600 px and wider, with a 1 px hairline. Dragging anywhere on the strip outside the nav and window buttons moves the window; double-clicking toggles maximize and restore. Minimize, Maximize/Restore, and Close are 44 x 44 painted buttons (pointer and AccessKit, outside the Tab ring), and invisible 5 px edge and 10 px corner zones resize the window with matching cursors.
 - Focus time is credited to the selected task and to today's total, and each credited focus stretch also appends an immutable `FocusSession` (local day, credited seconds, task id, tag snapshot, mode). A running timer keeps counting from its real start time if the app is closed and reopened; completion that happened while closed is caught up on the next launch. While a timer is active the window title shows the remaining or elapsed time.
 - Active timers lock task changes (rows, checkboxes, edit, and delete controls are disabled; adding tasks still works). The bound task stays visible while other tasks are locked with the tooltip `Stop the timer to change tasks`.
 - Local persistence: `state.json` is written atomically through `state.json.tmp` and rename. If the file is unreadable or has an unsupported version, it is moved to `state.json.bak`, the app starts fresh, and shows a dismissible recovery banner. A failed save keeps the app usable, shows the OS error in a dismissible banner, and retries on the next change. Older state files without task `tags` or `sessions` load normally without recovery or a backup file; defaults are empty vectors and the new fields are written on the next save. Old task titles are not retroactively parsed for tags until edited; old `day_log` time remains in general totals.
-- Keyboard and mouse operation, 44 px targets (including row delete, composer plus/Add, top-strip nav, window buttons, Stats range, and Settings controls), visible 2 px accent focus rings, 124 built-in themes, narrow layout below 780 px and two-column layout at or above 780 px. Default window is 430 x 760; minimum is 360 x 520.
+- Keyboard and mouse operation, 44 px targets (including row delete, composer plus/Add, top-strip nav, window buttons, Stats range, and Settings controls), 124 built-in themes, narrow layout below 780 px and two-column layout at or above 780 px. Default window is 430 x 760; minimum is 360 x 520.
 
 ## Typography and motion
 
@@ -87,7 +92,7 @@ Ammolite stores everything in one local JSON file and never uses the network. Th
 - Windows: `%APPDATA%\ammolite\data\state.json`
 - Override: set `AMMOLITE_DATA_DIR` to a directory, and Ammolite reads and writes `state.json` there.
 
-Backups from recovery are written next to it as `state.json.bak`.
+Backups from recovery are written next to it as `state.json.bak`. An export file wraps the same state with a small header (`app`, `export_version`, `exported_at`); importing one replaces the current data after writing a `state-before-import-YYYYMMDD-HHMMSS.json` backup next to `state.json`, which can itself be imported to undo. There is no merge: an import is a restore, not a sync.
 
 ## Shortcuts
 
@@ -105,6 +110,9 @@ Global shortcuts work from neutral focus on the Main view only and require no mo
 | Neutral | `E` | Edit the selected task title and tags |
 | Neutral | `D` | Toggle done for the selected task (idle only) |
 | Neutral | `Delete` | Delete the selected task (deleting the bound task while active stops the timer without logging) |
+| Neutral / focused row | `Ctrl+Z` | Undo the last delete (within 10 seconds; also the banner's Undo button) |
+| Neutral / focused row | `Alt+Up` / `Alt+Down` | Move the selected open task up or down among open tasks |
+| Neutral / focused row | `L` | Log time manually on the selected task: type `25m`, `1h30m`, `1.5h`, or plain minutes, then Enter. Counts toward today, the task, and sessions, never as a pomodoro |
 | Neutral | `S` | Stop the timer, or skip a break |
 | Neutral | `B` | Take a break when a Flowtime break is due |
 | Neutral | `1` / `2` / `3` | Switch to Pomodoro / Flowtime / Countdown (idle only) |
@@ -156,11 +164,11 @@ Global shortcuts work from neutral focus on the Main view only and require no mo
 
 | Context | Key | Action |
 | :--- | :--- | :--- |
-| Any Settings control | `Tab` / `Shift+Tab` | Cycle focus through `Back`, Theme, Motion, `Copy path` (wraps) |
-| Focused control | `Enter` / `Space` | Activate `Back` or `Copy path`; open Theme picker; toggle Motion |
+| Any Settings control | `Tab` / `Shift+Tab` | Cycle focus through `Back`, Theme, Motion, `Copy path`, `Export`, `Import` (wraps; `Import` is skipped while a timer runs, and `Replace data` / `Cancel` join while an import waits) |
+| Focused control | `Enter` / `Space` | Activate `Back`, `Copy path`, `Export`, `Import`, `Replace data`, or `Cancel`; open Theme picker; toggle Motion |
 | Theme picker open | type, `Up` / `Down`, `Tab`, `Enter`, `Esc` | Search, move highlight, cycle All/Light/Dark filter, apply theme, close |
 | Focused Motion track | `Left` / `Right` | Select Full or Reduced |
-| Settings view | `Esc` | Close Settings and return focus to the `Settings` button in the title strip |
+| Settings view | `Esc` | Cancel a pending import, or close Settings and return focus to the `Settings` button in the title strip |
 
 The window buttons are outside the app Tab ring; use the operating system's window shortcuts for keyboard minimize, maximize, and close. The ledger legend shows four common Main-view shortcuts: `A add · Enter start · E edit · Del delete`.
 
@@ -180,20 +188,20 @@ The earlier Archivo font and the prior clock font, with their license files, wer
 - Tag syntax is whitespace-delimited and applies to new or edited input, so a literal `#word` typed into a title becomes a tag; use punctuation attached to the word (`#word,`) or a non-tag context (`C#`) when literal text is intended.
 - Tags have no manager, rename, delete, color, picker, filter, search, or ordering UI. Tags beyond the 5-tag cap and tag-only inputs are dropped on commit.
 - Old `day_log` data has no tag breakdown and no session count. Legacy time stays in the general total and 7-day bars, but produces no tag rows and is explained by the legacy note. The only way to add historical tag seconds is to run new focus sessions.
-- `sessions` is append-only: there is no edit, backfill, pruning, export, or import. Every recorded session is kept for the life of the file.
+- `sessions` is append-only inside the app: there is no edit, backfill, or pruning, and every recorded session is kept for the life of the file. Export and import move the whole file at once; import replaces rather than merges, resets the timer to idle, and keeps a timestamped backup of the replaced data in the save folder.
 - The Stats range selection is transient and resets to `Today` on launch. `Weekly towers` always covers the last 7 local days and `Past year` always covers the trailing 53 calendar weeks; neither follows the range tabs.
 - Weekly towers use each task's current title, so renaming a task relabels its earlier sessions in the chart; duplicate titles merge, missing ids merge under `Deleted task`, and `No task` is separate. More than 6 distinct labels in a week repeat the 6-color cycle. Inline segment labels are omitted when a segment is shorter than 13 px or the time does not fit inside its tower width minus 4 px; the exact values remain in the hover tooltip and AccessKit label. No breakdown table, task-name labels inside towers, zoom, pan, or heatmap navigation exists.
 - Legend labels longer than 24 characters are truncated with `…` in the visible legend while the full title appears in the hover tooltip and AccessKit. The heatmap month labels shift or drop to avoid overlap at narrow widths; heatmap cells are hover/AccessKit only, not clickable or Tab stops.
 - Single instance only: two Ammolite processes sharing the same data directory are last-writer-wins. There is no single-instance lock (recorded as a `shortcut:` comment in `src/model.rs`).
 - English-only interface. RTL layout is not implemented.
 - A session is credited wholly to the local day in which it ends, including sessions that cross midnight.
-- Settings covers only Appearance, Motion, and the save location readout. Timer lengths, sounds, tray, idle detection, accounts, and sync remain out of scope.
+- Settings covers Appearance, Motion, Alerts, the daily goal, the save location readout, and export/import. Timer lengths, tray, idle detection, accounts, and sync remain out of scope. File dialogs are native (XDG Desktop Portal on Linux, so a portal backend or zenity is needed there).
 - Borderless window behavior depends on the window manager. Linux verification ran under Xvfb, which has no window manager, so drag, double-click maximize, minimize, maximize and restore visuals, and real edge resize still need a desktop check. Under Xvfb the window buttons were exercised for hover, pressed, and Close; `Minimize` and `Maximize` sent their viewport commands without crashing the process, and `Close` exited it.
 - Clock jumps that would replay more than 64 timer transitions are clamped back to idle and focus instead of catching up indefinitely.
-- The Windows atomic replace path uses `MoveFileExW`. It passes `cargo check --target x86_64-pc-windows-gnu` on this host, but runtime verification was done on Linux only; no Windows executable was built or run.
+- The Windows atomic replace path uses `MoveFileExW`. A Windows executable is built and published with each release, but runtime verification so far was done on Linux only.
 - Custom-painted controls expose AccessKit roles, labels, and selected/disabled states, but a full screen-reader test pass is out of scope.
 - Hidden scrollbars keep columns clean but show no persistent scroll position; wheel, touchpad, and keyboard focus reveal still scroll the content.
-- Hairline borders (approximately 1.3:1 to 1.4:1 against the background by design) carry the quiet paper look; text, focus rings, and non-text indicators meet the contrast targets documented in `docs/verification.md`.
+- Hairline borders (approximately 1.3:1 to 1.4:1 against the background by design) carry the quiet paper look; text and non-text indicators meet the contrast targets documented in `docs/verification.md`.
 
 ## More
 
@@ -259,3 +267,7 @@ The earlier Archivo font and the prior clock font, with their license files, wer
 | `49-stats-legacy-hatch-600-light.png` | Legacy-only `Older focus` hatched tower and heatmap levels at 600 x 900 |
 | `50-stats-many-labels-600-light.png` | More than 6 task labels wrapping the 6-color legend at 600 x 900 |
 | `51-stats-towers-heatmap-wide-light.png` | Centered 560 px Stats column at 1000 x 900 with towers and heatmap |
+
+## License
+
+Ammolite is free software under the GNU General Public License, version 3. See [LICENSE](LICENSE).

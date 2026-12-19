@@ -179,6 +179,9 @@ pub struct Task {
     pub pomodoros: u32,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Planned duration from a `t1.5h` token in the title, in minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_mins: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +200,10 @@ pub struct Settings {
     pub mode: Mode,
     pub countdown_secs: u64,
     pub reduced_motion: bool,
+    pub sound: bool,
+    pub notifications: bool,
+    /// Daily focus goal in minutes; 0 means no goal.
+    pub daily_goal_mins: u32,
 }
 
 impl Default for Settings {
@@ -206,6 +213,9 @@ impl Default for Settings {
             mode: Mode::Pomodoro,
             countdown_secs: crate::timer::COUNTDOWN_DEFAULT,
             reduced_motion: false,
+            sound: true,
+            notifications: true,
+            daily_goal_mins: 0,
         }
     }
 }
@@ -338,7 +348,7 @@ impl Store {
 
 /// Rename `from` over `to`, replacing an existing `to` atomically.
 /// `std::fs::rename` refuses to replace an existing file on Windows.
-fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     #[cfg(not(windows))]
     {
         let _ = to;
@@ -455,6 +465,7 @@ mod tests {
             logged_secs: 90,
             pomodoros: 1,
             tags: Vec::new(),
+            estimate_mins: None,
         });
         state.next_id = 2;
         state.day_log.insert("2026-02-10".to_owned(), 90);
@@ -490,6 +501,7 @@ mod tests {
             logged_secs: 90,
             pomodoros: 1,
             tags: Vec::new(),
+            estimate_mins: None,
         });
         let mut value = serde_json::to_value(&state).unwrap();
         value["settings"]
@@ -536,6 +548,7 @@ mod tests {
             logged_secs: 60,
             pomodoros: 1,
             tags: vec!["work".to_owned()],
+            estimate_mins: None,
         });
         state.tasks.push(Task {
             id: 2,
@@ -545,6 +558,7 @@ mod tests {
             logged_secs: 0,
             pomodoros: 0,
             tags: Vec::new(),
+            estimate_mins: None,
         });
         state.sessions.push(FocusSession {
             day: "2026-02-10".to_owned(),
@@ -733,6 +747,7 @@ mod tests {
             logged_secs: 0,
             pomodoros: 0,
             tags: Vec::new(),
+            estimate_mins: None,
         });
         fresh.next_id = 2;
         store.save(&fresh).unwrap();

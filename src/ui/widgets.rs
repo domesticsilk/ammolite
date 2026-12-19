@@ -122,15 +122,6 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-pub fn focus_ring(painter: &Painter, rect: Rect, radius: u8, p: &Palette) {
-    painter.rect_stroke(
-        rect.expand(2.0),
-        CornerRadius::same(radius.saturating_add(2)),
-        Stroke::new(2.0, p.accent),
-        StrokeKind::Middle,
-    );
-}
-
 pub(crate) fn button_width(ui: &Ui, label: &str, kind: Kind) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -144,14 +135,7 @@ pub(crate) fn button_width(ui: &Ui, label: &str, kind: Kind) -> f32 {
     (galley.size().x + 36.0).max(min_width)
 }
 
-pub fn button(
-    ui: &mut Ui,
-    label: &str,
-    kind: Kind,
-    focused: bool,
-    enabled: bool,
-    p: &Palette,
-) -> Response {
+pub fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, p: &Palette) -> Response {
     let width = button_width(ui, label, kind);
     let sense = if enabled {
         Sense::click()
@@ -195,9 +179,6 @@ pub fn button(
     if stroke.width > 0.0 {
         painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
     }
-    if focused {
-        focus_ring(painter, rect, 6, p);
-    }
     let shift = if pressed { 1.0 } else { 0.0 };
     painter.text(
         rect.center() + Vec2::new(0.0, shift),
@@ -214,14 +195,7 @@ pub fn button(
     }
 }
 
-pub fn checkbox(
-    ui: &mut Ui,
-    checked: bool,
-    focused: bool,
-    enabled: bool,
-    p: &Palette,
-    label: &str,
-) -> Response {
+pub fn checkbox(ui: &mut Ui, checked: bool, enabled: bool, p: &Palette, label: &str) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
@@ -252,9 +226,6 @@ pub fn checkbox(
         painter.rect_stroke(box_rect, radius, Stroke::new(1.5, mark), StrokeKind::Inside);
     }
 
-    if focused {
-        focus_ring(painter, box_rect, 2, p);
-    }
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, checked, label));
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand)
@@ -263,19 +234,12 @@ pub fn checkbox(
     }
 }
 
-pub fn segment(
-    ui: &mut Ui,
-    label: &str,
-    active: bool,
-    focused: bool,
-    enabled: bool,
-    p: &Palette,
-) -> Response {
+pub fn segment(ui: &mut Ui, label: &str, active: bool, enabled: bool, p: &Palette) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font(Weight::Semibold, 13.5), p.ink);
     let width = (galley.size().x + 32.0).max(88.0);
-    segment_sized(ui, label, width, active, focused, enabled, p)
+    segment_sized(ui, label, width, active, enabled, p)
 }
 
 pub fn segment_sized(
@@ -283,7 +247,6 @@ pub fn segment_sized(
     label: &str,
     width: f32,
     active: bool,
-    focused: bool,
     enabled: bool,
     p: &Palette,
 ) -> Response {
@@ -320,9 +283,6 @@ pub fn segment_sized(
         font(weight, 13.5),
         text_color,
     );
-    if focused {
-        focus_ring(painter, inner, 4, p);
-    }
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, active, label));
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand)
@@ -335,7 +295,6 @@ pub(crate) fn segmented_track(
     ui: &mut Ui,
     width: f32,
     options: &[(&str, bool)],
-    focused: bool,
     p: &Palette,
 ) -> (Rect, Option<usize>) {
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
@@ -347,9 +306,6 @@ pub(crate) fn segmented_track(
         Stroke::new(1.0, p.line),
         StrokeKind::Inside,
     );
-    if focused {
-        focus_ring(painter, track_rect, 6, p);
-    }
     let cells = Rect::from_min_size(
         Pos2::new(track_rect.left() + 2.0, track_rect.top() + 2.0),
         Vec2::new(track_rect.width() - 4.0, 44.0),
@@ -366,7 +322,7 @@ pub(crate) fn segmented_track(
                 .max_rect(cell_rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let response = segment_sized(&mut cell_ui, label, cell_width, *active, false, true, p);
+        let response = segment_sized(&mut cell_ui, label, cell_width, *active, true, p);
         if response.clicked() {
             chosen = Some(index);
         }
@@ -477,7 +433,6 @@ pub fn text_button(
     ui: &mut Ui,
     label: &str,
     color: Color32,
-    focused: bool,
     enabled: bool,
     p: &Palette,
 ) -> Response {
@@ -512,9 +467,6 @@ pub fn text_button(
             ],
             Stroke::new(1.0, overlay(text_color, hover_t)),
         );
-    }
-    if focused {
-        focus_ring(painter, rect.shrink(8.0), 2, p);
     }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     if enabled {
