@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use ammolite::app::{unix_now, App};
 use ammolite::model::Store;
 use ammolite::theme;
