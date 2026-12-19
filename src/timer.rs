@@ -105,6 +105,10 @@ impl Timer {
             && self.status != Status::Idle
             && self.now_elapsed(now) >= FLOW_BREAK_CUE
     }
+
+    pub fn break_prompt_due(&self, now: i64) -> bool {
+        self.status == Status::Running && self.break_due(now)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -841,6 +845,25 @@ mod tests {
         assert_eq!(s.sessions.len(), 1);
         assert_eq!(s.sessions[0].mode, Mode::Flowtime);
         assert_eq!(s.sessions[0].secs, 1600);
+    }
+
+    #[test]
+    fn break_prompt_due_only_while_running_flowtime_focus_at_cue() {
+        let mut s = state_with_task();
+        assert!(!s.timer.break_prompt_due(T0));
+        assert!(set_mode(&mut s, Mode::Flowtime));
+        assert!(start(&mut s, Some(1), T0));
+        assert!(!s.timer.break_prompt_due(T0 + FLOW_BREAK_CUE as i64 - 1));
+        assert!(s.timer.break_prompt_due(T0 + FLOW_BREAK_CUE as i64));
+
+        assert!(pause(&mut s, T0 + FLOW_BREAK_CUE as i64 + 10));
+        assert!(!s.timer.break_prompt_due(T0 + FLOW_BREAK_CUE as i64));
+        assert!(!s.timer.break_prompt_due(T0 + FLOW_BREAK_CUE as i64 + 20));
+
+        assert!(resume(&mut s, T0 + FLOW_BREAK_CUE as i64 + 30));
+        assert!(s.timer.break_prompt_due(T0 + FLOW_BREAK_CUE as i64 + 40));
+        assert!(take_break(&mut s, T0 + FLOW_BREAK_CUE as i64 + 50));
+        assert!(!s.timer.break_prompt_due(T0 + FLOW_BREAK_CUE as i64 + 60));
     }
 
     #[test]
