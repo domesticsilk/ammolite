@@ -94,7 +94,7 @@ Vertical rhythm uses the existing 20 px gaps between blocks. Section labels use 
 ### Geometry and scaling
 
 - `TOWER_CHART_HEIGHT = 132.0` px plot height; baseline is a 1 px `line` rule across the content width (same visual language as the compact chart).
-- Slot width = content width / 7; tower width = `(slot * 0.62).clamp(28.0, 46.0)` px, centered in the slot. At 320 px content width slots are about 45.7 px and towers about 28.3 px; at 390 px towers about 34.5 px; at 560 px towers 34.7 px (clamped 46 px).
+- Slot width = content width / 7; tower width = `(slot * 0.62).clamp(28.0, 46.0)` px, centered in the slot. At 320 px content width slots are about 45.7 px and towers about 28.3 px; at 390 px towers about 34.5 px; at 560 px the formula gives 49.6 px before clamping, so towers are 46 px.
 - Max seconds = the largest day tower total across the 7 days. A non-zero day's tower height = `max(3.0, plot_height * day_total / max)` rounded to whole pixels; zero days draw no tower. A helper `stack_heights(secs, total_px)` apportions the tower height by cumulative fractions so segment heights sum exactly to the tower height, and every positive segment gets at least 1 px when the tower height allows (if segments outnumber pixels, allocate 1 px to the largest ones). Heights are proportional and testable.
 - Day numbers below the baseline use the existing mono Medium 12 style, `ink` for today and `ink_muted` for other days, aligned under each slot.
 
