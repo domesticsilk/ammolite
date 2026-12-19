@@ -1,7 +1,7 @@
 # Ammolite tags, Stats, and Focus view: design
 
 Date: 2026-12-18
-Status: approved (approach approved by owner; builder check returned no open questions)
+Status: implemented (2026-12-19, including the owner timer font amendment below)
 Scope: task tags with inline `#tag` syntax, a hybrid Stats view (general totals plus per-tag breakdown), a Focus view (big timer with Start/Stop and an idle-only task picker), and the top-strip navigation needed for both views.
 
 ## Intent and why
@@ -418,6 +418,10 @@ Commands and evidence:
 - `cargo fmt --check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`, `cargo check --target x86_64-pc-windows-gnu`.
 - Grep for U+2014 (`git grep -n $'\xe2\x80\x94' -- README.md docs DESIGN.md src`) returns empty.
 - Update `docs/verification.md` with session/range test evidence, click-through tables for tags, Stats, Focus, and nav, contrast confirmation for new pairings, known limits (old data has no tag rows or session count; tag parsing on edited old titles; no pruning of sessions; Xvfb limits; Windows compile-only), screenshot table, and the Antislop Delivery Gate report with a PASS/FAIL line per applicable item for this feature branch.
+
+## Amendment: timer clock font (owner override, 2026-12-19)
+
+After reviewing the branch, the owner asked for the timer clock to use a face like the iOS Clock font instead of Spline Sans Mono. The two big timer clocks (the Main dial clock and the Focus view big clock) now use Inter SemiBold (static 600, SIL OFL 1.1, `assets/fonts/OFL-Inter.txt`), chosen as the closest open-licensed match to SF Pro after a contact-sheet comparison against Instrument Sans, Heebo, Noto Sans, Roboto, IBM Plex Sans, Mulish, Geist, and Figtree. Inter's digits are proportional, so each glyph is laid out in a fixed-width cell sized to the widest digit 0 through 9, with the colon at its natural width, and the auto-shrink fit measures that same tabular width. This is the only override to the font constraint above: the palette, all other typography roles, and Spline Sans Mono on the remaining numeric readouts (Stats big total, tag durations, 7-day day numbers, task logged time, `Focus today` duration, countdown value, save path) are unchanged. The clock implementation lives in `src/theme.rs` (`theme::clock`) and `src/ui/widgets.rs` (`TabularClock`, `fit_clock_size`), and is locked by `theme::tests::font_helpers_map_to_named_families` and `ui::widgets::tests::tabular_clock_cells_keep_clock_width_stable`.
 
 ## Builder check resolutions (author calls)
 

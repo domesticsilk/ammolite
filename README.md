@@ -1,33 +1,58 @@
 # Ammolite
 
-A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, light and dark themes, and a small in-window Settings view.
+A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, light and dark themes, task tags, a hybrid Stats view, a Focus view, and a small in-window Settings view.
 
 ![Ammolite in light theme with tasks and the composer](docs/screenshots/02-tasks-light.png)
 
 ## What it does
 
-- Task composer and ledger: the composer sits at the top of the ledger with a plus mark, a text field, and an inline `Add` button that enables when text exists. `Enter` and `Add` share the same path: trim, ignore blanks, cap at 120 characters, clear, and keep focus in the field. Tasks can be selected, edited inline, completed, folded under `Done (n)`, and deleted. New tasks appear first.
+- Task composer and ledger: the composer sits at the top of the ledger with a plus mark, a text field, and an inline `Add` button that enables when text exists. `Enter` and `Add` share the same path: trim, ignore blanks, parse tags, cap the title at 120 characters, clear, and keep focus in the field. Tasks can be selected, edited inline, completed, folded under `Done (n)`, and deleted. New tasks appear first.
+- Task tags with inline `#tag` syntax:
+  - Type `#tag` words in the composer or inline edit, for example `Write spec #Work #deep`. Tags are whitespace-delimited words starting with `#` whose remaining characters are Unicode alphanumeric, `-`, or `_`. A word must start with `#`; bare `#`, `C#`, `#work,`, and `#work.` stay in the title.
+  - Tags are stored lowercase (Unicode `to_lowercase`), deduped in first-occurrence order, truncated to 24 characters, and capped at 5 unique tags per task. Extra tag words are removed from the title and not stored.
+  - Tag-only input (a title that is empty after parsing) is not addable: `Add` stays disabled and `Enter` does nothing, leaving the text in the field. Inline edit ignores a tag-only commit and leaves the task unchanged.
+  - Rows show tags as plain muted `#tag #tag` text on a second line under the title, never as chips or pills. Done rows keep the muted title and strikethrough; tag text is not struck through.
+  - Inline edit opens with the title followed by its stored tags (`Write spec #work #deep`). Adding, removing, or renaming a `#tag` word commits through the same parser and saves once. Inline edit is locked while a timer is active, so a credited session always sees the locked tags.
+  - `#untagged` is an ordinary tag and stays separate from the Stats `Untagged` bucket.
 - Focus console with three modes:
   - Pomodoro: 25 minute work sessions, 5 minute breaks, and a 15 minute long break after every 4 completed work sessions. Breaks start automatically.
   - Flowtime: counts up; after 25 minutes a moss "Break is due" line and a "Take a break" action appear. Taking a break logs the session and starts a 5 minute break.
   - Countdown: 5 to 180 minutes in 5 minute steps, adjustable while idle.
 - Active timers collapse the mode switcher: while the timer is running or paused, the mode track fades and collapses over 180 ms and is removed from pointer, Tab, and AccessKit navigation. The current mode stays visible in the context line (`Pomodoro · Focus`). Stopping expands it again.
+- Top strip navigation: `Stats`, `Focus`, and `Settings` text buttons sit left to right in the title strip, after `Focus today` on the two-row layout and before the window buttons on the one-row layout. All three are 44 px targets with 4 px gaps, 8 px before the window buttons, and 20 px side insets.
+  - Below 600 px width the strip is two rows, 88 px tall: wordmark and window buttons on row 1; `Focus today` left and the nav group right on row 2. If the `Focus today` readout would leave less than 8 px before the nav group, it is omitted for that frame instead of clipping.
+  - At 600 px and wider the strip is one row, 44 px tall: wordmark, 16 px gap, `Focus today`, then the nav group with at least 12 px slack before it, then window buttons. Absurdly wide durations omit `Focus today` rather than overlap.
+- Stats view: an in-window view with a ruled single column, reached from the top-strip `Stats` button.
+  - Range track `Today` / `7 days` / `All time` (48 px track, 44 px segments); default `Today`, selected state is not persisted across restarts.
+  - General focus time and session count come from real state: focus time sums `day_log` for the selected range (so legacy focus time and break-free credited time count), and the session count is the number of recorded `FocusSession` entries in that range (`1 session`, `0 sessions`, `{n} sessions`).
+  - A `Last 7 days` mini row shows seven bars ending today from `day_log`, scaled from 4 to 28 px against the largest day in the window, with day-of-month numbers and today highlighted. Non-zero days expose hover text and AccessKit labels `YYYY-MM-DD · <duration>`; the row is not interactive.
+  - Tag breakdown rows list `#tag` durations plus an `Untagged` bucket for sessions credited without tags, sorted by duration descending, then label, with `Untagged` last on a tie. A session with multiple tags counts under each tag, so rows can add up to more than the general total; a note appears whenever any session in range has more than one tag.
+  - Legacy `day_log` time without recorded sessions has no tag rows; it stays in the general total and bars, and the note `Older focus time stays in the total and has no tag rows.` appears with `0 sessions` when only legacy time exists. With no tag rows, `No tag rows in this range yet.` appears.
+  - Footer `Esc returns to the timer.` closes to Main focusing the top-strip `Stats` button. View focus cycle is `Back` -> range track; Left/Right changes range with wrap, Enter/Space advances range, Back or Escape closes.
+- Focus view: an in-window timer presentation, reached from the top-strip `Focus` button or `F` from Main neutral focus.
+  - One dominant digits-only clock in Inter SemiBold, starting at 112 px and stepping down to fit the 560 px column with a 36 px minimum. It shows the same value as the Main dial: elapsed focus in Flowtime, otherwise remaining time, and the ready duration while idle. The clock never animates or rolls.
+  - State line: `{Mode} · Ready` while idle, `{Mode} · Focus` while running, `Paused` while paused, `Break` during a break, or moss `Break is due` when Flowtime is due; completion notices reuse the Main console sentence. While active, a bound task line shows the task title below the state line.
+  - Controls: primary `Start` / `Pause` / `Resume` (accent when enabled, disabled with tooltip `Select a task first` when no task is selected) and secondary `Stop` or `Skip break` while active. Pause freezes elapsed time; Stop logs elapsed focus as a session and returns to idle; Skip break resets a break without logging.
+  - Flowtime break due shows `You have been at it 25m.` and a moss `Take a break` action above the controls. It logs the session and starts the 5 minute break.
+  - Idle-only task picker: heading `Choose a task` followed by open tasks in ledger order as quiet 44 px rows. Clicking a row or pressing Enter on a focused row selects it and starts the timer; Up/Down moves selection. When no open tasks exist it shows `No open tasks. Add one in the timer view.` and Start stays disabled. The picker is completely absent from layout, focus, pointer, and AccessKit while running or paused.
+  - `Esc` closes to Main focusing the top-strip `Focus` button. Focus view cycle (visual order, wrapping): idle with open tasks `task picker -> primary`; idle without open tasks `primary`; active `primary -> secondary`; plus the `Take a break` control before primary when the prompt is visible. Shift+Tab reverses.
 - Settings view: a `Settings` button in the title strip replaces the main content while the title strip and banners stay visible. It has three sections:
   - Appearance: Light or Dark, applied immediately and saved.
   - Motion: Full or Reduced. Reduced makes every transition instant, including built-in egui animations.
   - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds.
-  - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`) keep the view keyboard operable. The timer keeps running and saving while Settings is open.
-- Borderless window chrome: the app uses a custom title strip instead of OS decorations. The strip is 88 px tall below 600 px window width (wordmark and window buttons on row 1, `Focus today` and `Settings` on row 2) and 44 px tall at 600 px and wider. Dragging anywhere on the strip outside the buttons moves the window; double-clicking toggles maximize and restore. Minimize, Maximize/Restore, and Close are 44 x 44 painted buttons (pointer and AccessKit, outside the Tab ring), and invisible 5 px edge and 10 px corner zones resize the window with matching cursors.
-- Focus time is credited to the selected task and to today's total. A running timer keeps counting from its real start time if the app is closed and reopened; completion that happened while closed is caught up on the next launch. While a timer is active the window title shows the remaining or elapsed time.
-- Active timers lock task changes (rows, checkboxes, and delete controls are disabled; adding tasks still works). The bound task stays visible while other tasks are locked with the tooltip `Stop the timer to change tasks`.
-- Local persistence: `state.json` is written atomically through `state.json.tmp` and rename. If the file is unreadable or has an unsupported version, it is moved to `state.json.bak`, the app starts fresh, and shows a dismissible recovery banner. A failed save keeps the app usable, shows the OS error in a dismissible banner, and retries on the next change. Older core state files load without recovery; `reduced_motion` defaults to `false`.
-- Keyboard and mouse operation, 44 px targets (including row delete, composer plus/Add, window buttons, and Settings controls), visible 2 px accent focus rings, light and dark themes, narrow layout below 780 px and two-column layout at or above 780 px. Default window is 430 x 760; minimum is 360 x 520.
+  - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`) keep the view keyboard operable. The timer keeps running and saving while Settings, Stats, or Focus view is open.
+- Borderless window chrome: the app uses a custom title strip instead of OS decorations. The strip is 88 px tall below 600 px window width (two 44 px rows) and 44 px tall at 600 px and wider, with a 1 px hairline. Dragging anywhere on the strip outside the nav and window buttons moves the window; double-clicking toggles maximize and restore. Minimize, Maximize/Restore, and Close are 44 x 44 painted buttons (pointer and AccessKit, outside the Tab ring), and invisible 5 px edge and 10 px corner zones resize the window with matching cursors.
+- Focus time is credited to the selected task and to today's total, and each credited focus stretch also appends an immutable `FocusSession` (local day, credited seconds, task id, tag snapshot, mode). A running timer keeps counting from its real start time if the app is closed and reopened; completion that happened while closed is caught up on the next launch. While a timer is active the window title shows the remaining or elapsed time.
+- Active timers lock task changes (rows, checkboxes, edit, and delete controls are disabled; adding tasks still works). The bound task stays visible while other tasks are locked with the tooltip `Stop the timer to change tasks`.
+- Local persistence: `state.json` is written atomically through `state.json.tmp` and rename. If the file is unreadable or has an unsupported version, it is moved to `state.json.bak`, the app starts fresh, and shows a dismissible recovery banner. A failed save keeps the app usable, shows the OS error in a dismissible banner, and retries on the next change. Older state files without task `tags` or `sessions` load normally without recovery or a backup file; defaults are empty vectors and the new fields are written on the next save. Old task titles are not retroactively parsed for tags until edited; old `day_log` time remains in general totals.
+- Keyboard and mouse operation, 44 px targets (including row delete, composer plus/Add, top-strip nav, window buttons, Stats range, and Settings controls), visible 2 px accent focus rings, light and dark themes, narrow layout below 780 px and two-column layout at or above 780 px. Default window is 430 x 760; minimum is 360 x 520.
 
 ## Typography and motion
 
-- **Instrument Sans** (Regular, Medium, SemiBold, Bold) carries the UI: wordmark, task titles, labels, buttons, prose, and hints.
-- **Spline Sans Mono** (Medium, SemiBold, Bold) is reserved for standalone numeric readouts: the dial clock, task logged times, the `Focus today` duration, the countdown value, and the save path. Prose lines that contain numbers stay in Instrument Sans.
-- Motion uses five fixed durations in `src/motion.rs`: hover 120 ms, press 80 ms, standard transitions 180 ms, done-row fade 160 ms, and slow 220 ms. Motion explains state changes only (collapsing the mode track, dial fill and phase changes, hover and press colors, Settings entry, done rows) and never loops. Theme changes stay instant so colors never pass through low-contrast midpoints.
+- **Instrument Sans** (Regular, Medium, SemiBold, Bold) carries the UI: wordmark, task titles, labels, buttons, prose, tag lines, Stats labels and notes, and hints.
+- **Inter SemiBold** carries only the two large timer clocks (Main dial and Focus view big clock), an owner-requested change to echo the iOS Clock face. Inter's digits are proportional, so each clock glyph is centered in a fixed-width cell sized to the widest digit: digits stay stable width as seconds tick and the clock auto-shrink measurement uses the same cell layout. Static SemiBold weight 600, embedded from `assets/fonts/Inter-SemiBold.ttf` under the SIL Open Font License 1.1.
+- **Spline Sans Mono** (Medium, SemiBold, Bold) remains on standalone numeric readouts outside the big clocks: the Stats big total, tag durations, 7-day day numbers, task logged times, the `Focus today` duration, the countdown value, and the save path. Prose lines that contain numbers stay in Instrument Sans.
+- Motion uses five fixed durations in `src/motion.rs`: hover 120 ms, press 80 ms, standard transitions 180 ms, done-row fade 160 ms, and slow 220 ms. Motion explains state changes only (collapsing the mode track, dial fill and phase changes, hover and press colors, view entry, done rows) and never loops. Theme changes stay instant so colors never pass through low-contrast midpoints. View entry for Settings, Stats, and Focus view fades and slides 10 px from the right over 220 ms, instant under Reduced.
 
 ## Run
 
@@ -64,29 +89,30 @@ Backups from recovery are written next to it as `state.json.bak`.
 
 ## Shortcuts
 
-Global shortcuts work from neutral focus on the main view only and require no modifiers. Press `Esc` on any focused control to return to neutral focus. While Settings is open, the timer and task global shortcuts are inactive.
+Global shortcuts work from neutral focus on the Main view only and require no modifiers. Press `Esc` on any focused control to return to neutral focus. While Settings, Stats, or Focus view is open, the Main global timer and task shortcuts are inactive and each view uses its own focus cycle.
 
 ### Main view
 
 | Context | Key | Action |
 | :--- | :--- | :--- |
-| Any control | `Tab` / `Shift+Tab` | Move focus through the visible controls: composer, open rows, done fold, done rows, mode track (idle), countdown stepper (idle Countdown), primary button, secondary button (active), `Settings` |
+| Any control | `Tab` / `Shift+Tab` | Move focus through the visible controls: composer, open rows, done fold, done rows, mode track (idle), countdown stepper (idle Countdown), primary button, secondary button (active), `Stats`, `Focus`, `Settings` |
 | Neutral | `A` | Focus the task composer |
+| Neutral | `F` | Open the Focus view |
 | Neutral | `Up` / `Down` | Select previous or next open task |
 | Neutral | `Enter` / `Space` | Start, pause, or resume the selected task |
-| Neutral | `E` | Edit the selected task title |
+| Neutral | `E` | Edit the selected task title and tags |
 | Neutral | `D` | Toggle done for the selected task (idle only) |
 | Neutral | `Delete` | Delete the selected task (deleting the bound task while active stops the timer without logging) |
 | Neutral | `S` | Stop the timer, or skip a break |
 | Neutral | `B` | Take a break when a Flowtime break is due |
 | Neutral | `1` / `2` / `3` | Switch to Pomodoro / Flowtime / Countdown (idle only) |
-| Neutral | `T` | Toggle light and dark theme on the main view |
-| Composer | `Enter` | Add the typed task, clear the field, keep focus for the next entry |
+| Neutral | `T` | Toggle light and dark theme on the Main view |
+| Composer | `Enter` | Add the typed task with tags, clear the field, keep focus for the next entry; tag-only text is ignored |
 | Composer | `Esc` | Clear the field and leave focus |
 | Composer | Click `+` | Focus the field |
-| Composer | Click `Add` | Add the typed task when the field is not blank (disabled otherwise) |
-| Inline edit | `Enter` | Commit the edit |
-| Inline edit | `Esc` | Cancel the edit |
+| Composer | Click `Add` | Add the typed task when the parsed title is not blank (disabled otherwise) |
+| Inline edit | `Enter` | Commit the parsed title and tags |
+| Inline edit | `Esc` | Cancel the edit, keeping old title and tags |
 | Inline edit | `Tab` / `Shift+Tab` | Commit the edit and move focus |
 | Inline edit | Click elsewhere or click the primary Start button | Commit the edit; Start then begins the timer on the renamed task in both layouts |
 | Focused control | `Enter` / `Space` | Activate the control |
@@ -94,11 +120,35 @@ Global shortcuts work from neutral focus on the main view only and require no mo
 | Focused countdown stepper | `Left` / `Right` | Decrease or increase by 5 minutes (idle only) |
 | Focused task row | `Enter` / `Space` | Toggle done |
 | Focused task row | `Up` / `Down` | Select previous or next open task |
-| Focused task row | `E` / `D` / `Delete` | Edit, toggle done, or delete the selected task |
+| Focused task row | `E` / `D` / `Delete` | Edit title and tags, toggle done, or delete the selected task |
 | Focused done fold | `Enter` / `Space` | Expand or collapse the done list |
 | Focused done row | `Up` / `Down` | Select previous or next done task (fold open, idle only) |
 | Focused done row | `Enter` / `Space` | Restore the done task to the open list and focus its row |
 | Focused done row | `Delete` | Delete the done task and its logged time |
+| Focused `Stats` / `Focus` / `Settings` | `Enter` / `Space` | Open that view |
+
+### Stats view
+
+| Context | Key | Action |
+| :--- | :--- | :--- |
+| Any Stats control | `Tab` / `Shift+Tab` | Cycle focus between `Back` and the range track |
+| Focused `Back` | `Enter` / `Space` | Close Stats and focus the top-strip `Stats` button |
+| Focused range track | `Left` / `Right` | Previous or next range (wraps `Today`, `7 days`, `All time`) |
+| Focused range track | `Enter` / `Space` | Advance to the next range with wrap |
+| Range track | Click a segment | Select that range immediately |
+| Stats view | `Esc` | Close Stats and focus the top-strip `Stats` button |
+
+### Focus view
+
+| Context | Key | Action |
+| :--- | :--- | :--- |
+| Any Focus control | `Tab` / `Shift+Tab` | Move through the visible Focus controls in visual order (task picker when idle with open tasks, `Take a break` when due, primary, secondary when active) |
+| Focused task picker | `Up` / `Down` | Select previous or next open task |
+| Focused task picker | `Enter` / `Space` | Start the timer on the selected task and focus the primary button |
+| Focused `Take a break` | `Enter` / `Space` | Log the session, start the 5 minute break, and focus the primary button |
+| Focused primary | `Enter` / `Space` | Start, pause, or resume |
+| Focused secondary | `Enter` / `Space` | Stop or skip break, then focus the primary button |
+| Focus view | `Esc` | Close Focus and focus the top-strip `Focus` button |
 
 ### Settings view
 
@@ -110,33 +160,42 @@ Global shortcuts work from neutral focus on the main view only and require no mo
 | Focused Motion track | `Left` / `Right` | Select Full or Reduced |
 | Settings view | `Esc` | Close Settings and return focus to the `Settings` button in the title strip |
 
-The window buttons are outside the app Tab ring; use the operating system's window shortcuts for keyboard minimize, maximize, and close. The ledger legend shows four common main-view shortcuts: `A add · Enter start · E edit · Del delete`.
+The window buttons are outside the app Tab ring; use the operating system's window shortcuts for keyboard minimize, maximize, and close. The ledger legend shows four common Main-view shortcuts: `A add · Enter start · E edit · Del delete`.
 
 ## Fonts and credits
 
-Both font families are embedded in the binary under the SIL Open Font License 1.1:
+Three font families are embedded in the binary under the SIL Open Font License 1.1:
 
 - Instrument Sans: UI family, static instances Regular, Medium, SemiBold and Bold. License: `assets/fonts/OFL-InstrumentSans.txt`.
-- Spline Sans Mono: numeric readout family, static instances Medium, SemiBold and Bold. License: `assets/fonts/OFL-SplineSansMono.txt`.
+- Inter: timer clock family, static SemiBold (600) instance used only for the Main dial clock and Focus view clock. License: `assets/fonts/OFL-Inter.txt` (Copyright 2020 The Inter Project Authors). Chosen at owner request to echo the iOS Clock face, with digits laid out in fixed-width cells so the proportional font still ticks without horizontal jitter.
+- Spline Sans Mono: numeric readout family outside the big clocks, static instances Medium, SemiBold and Bold. License: `assets/fonts/OFL-SplineSansMono.txt`.
 
-The earlier Archivo fonts and license were removed with this refresh.
+The earlier Archivo fonts and license were removed with the UI refresh.
 
 ## Known limits and skipped scope
 
+- Tags are not retroactively parsed from old task titles. A task saved before this feature that already contains literal `#word` keeps that text in its title until it is edited, at which point normal tag parsing applies.
+- Tag syntax is whitespace-delimited and applies to new or edited input, so a literal `#word` typed into a title becomes a tag; use punctuation attached to the word (`#word,`) or a non-tag context (`C#`) when literal text is intended.
+- Tags have no manager, rename, delete, color, picker, filter, search, or ordering UI. Tags beyond the 5-tag cap and tag-only inputs are dropped on commit.
+- Old `day_log` data has no tag breakdown and no session count. Legacy time stays in the general total and 7-day bars, but produces no tag rows and is explained by the legacy note. The only way to add historical tag seconds is to run new focus sessions.
+- `sessions` is append-only: there is no edit, backfill, pruning, export, or import. Every recorded session is kept for the life of the file.
+- The Stats range selection is transient and resets to `Today` on launch.
 - Single instance only: two Ammolite processes sharing the same data directory are last-writer-wins. There is no single-instance lock (recorded as a `shortcut:` comment in `src/model.rs`).
 - English-only interface. RTL layout is not implemented.
 - A session is credited wholly to the local day in which it ends, including sessions that cross midnight.
 - Settings covers only Appearance, Motion, and the save location readout. Timer lengths, sounds, tray, idle detection, accounts, and sync remain out of scope.
 - Borderless window behavior depends on the window manager. Linux verification ran under Xvfb, which has no window manager, so drag, double-click maximize, minimize, maximize and restore visuals, and real edge resize still need a desktop check. Under Xvfb the window buttons were exercised for hover, pressed, and Close; `Minimize` and `Maximize` sent their viewport commands without crashing the process, and `Close` exited it.
 - Clock jumps that would replay more than 64 timer transitions are clamped back to idle and focus instead of catching up indefinitely.
-- The Windows atomic replace path uses `MoveFileExW`. It passes `cargo check --target x86_64-pc-windows-gnu` on this host, but runtime verification was done on Linux only.
+- The Windows atomic replace path uses `MoveFileExW`. It passes `cargo check --target x86_64-pc-windows-gnu` on this host, but runtime verification was done on Linux only; no Windows executable was built or run.
 - Custom-painted controls expose AccessKit roles, labels, and selected/disabled states, but a full screen-reader test pass is out of scope.
+- Hidden scrollbars keep columns clean but show no persistent scroll position; wheel, touchpad, and keyboard focus reveal still scroll the content.
 - Hairline borders (approximately 1.3:1 to 1.4:1 against the background by design) carry the quiet paper look; text, focus rings, and non-text indicators meet the contrast targets documented in `docs/verification.md`.
 
 ## More
 
-- `DESIGN.md`: design direction, palette, typography, motion constants, chrome, Settings, and component rules.
+- `DESIGN.md`: design direction, palette, typography, motion constants, chrome, view layouts, focus and keyboard maps, and component rules.
 - `docs/verification.md`: click-through results, screenshots, contrast audit, and the antislop Delivery Gate report.
+- `docs/superpowers/specs/2026-12-18-ammolite-tags-stats-focus-design.md` and `docs/superpowers/plans/2026-12-18-ammolite-tags-stats-focus.md`: approved tags, Stats, and Focus design (including the 2026-12-19 timer font amendment) and implementation plan.
 - `docs/superpowers/specs/2026-12-18-ammolite-ui-refresh-design.md` and `docs/superpowers/plans/2026-12-18-ammolite-ui-refresh.md`: approved refresh design and implementation plan.
 - `docs/superpowers/specs/2026-12-18-ammolite-core-design.md` and `docs/superpowers/plans/2026-12-18-ammolite-core.md`: original core design and plan.
 
@@ -145,13 +204,13 @@ The earlier Archivo fonts and license were removed with this refresh.
 | File | Scenario |
 | :--- | :--- |
 | `01-empty-light.png` | Empty state, 430 x 760 light |
-| `02-tasks-light.png` | Tasks with composer, 430 x 760 light |
+| `02-tasks-light.png` | Tasks with composer and focused row, 430 x 760 light |
 | `03-pomodoro-running-light.png` | Pomodoro running with mode track collapsed |
 | `04-break-auto-light.png` | Break auto-started with notice |
 | `05-flowtime-due-light.png` | Flowtime with break due action |
 | `06-countdown-finished-light.png` | Countdown finished and logged |
 | `07-dark-running.png` | Dark theme while running |
-| `08-wide-light.png` | Wide two-column layout, 1000 x 720 |
+| `08-wide-light.png` | Wide two-column layout with done fold open, 1000 x 720 |
 | `09-min-dark.png` | Minimum size, 360 x 520 dark |
 | `10-recovery-banner.png` | Recovery banner after corrupt state |
 | `11-save-error-banner.png` | Save error banner with OS message |
@@ -165,3 +224,21 @@ The earlier Archivo fonts and license were removed with this refresh.
 | `19-window-close-hover.png` | Close button hover state |
 | `20-window-close-pressed.png` | Close button pressed state |
 | `21-settings-copied.png` | Settings with `Copied` feedback focused |
+| `22-tags-light.png` | Tag rows in light theme with Done fold open (`#work #deep`, `#reading`, `#کار`, Done row `#work`) |
+| `23-tags-dark.png` | Tag rows in dark theme with Done fold open |
+| `24-inline-edit-tags.png` | Inline edit composing title plus `#work #deep` tags |
+| `25-stats-today-light.png` | Stats Today range with general total, session count, 7-day bars, tag rows and overlap note |
+| `26-stats-7days-light.png` | Stats 7 days range |
+| `27-stats-alltime-light.png` | Stats All time range |
+| `28-stats-legacy-light.png` | Stats after loading legacy-only state: general total, `0 sessions`, no tag rows, legacy note |
+| `29-stats-overlap-untagged-dark.png` | Stats 7 days dark showing multi-tag overlap and `#untagged` beside `Untagged` |
+| `30-stats-empty-light.png` | Empty Stats view: `0m`, `0 sessions`, empty tag note |
+| `31-focus-idle-light.png` | Focus view idle with big Inter clock, Ready state, Start and task picker |
+| `32-focus-running-light.png` | Focus view running with bound task and Pause/Stop |
+| `33-focus-paused-dark.png` | Focus view paused in dark theme with Resume/Stop |
+| `34-focus-due-light.png` | Focus view Flowtime break due with Take a break prompt |
+| `35-focus-min-light.png` | Focus view at 360 x 520 minimum size |
+| `36-strip-600-light.png` | One-row top strip at 600 px with Stats focused and three nav buttons |
+| `37-stats-wide-light.png` | Stats view centered at 1000 x 720 |
+| `38-focus-wide-light.png` | Focus view wide at 1000 x 720 |
+| `39-focus-empty-light.png` | Focus view idle with no open tasks and disabled Start |
