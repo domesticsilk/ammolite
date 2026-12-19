@@ -1,6 +1,6 @@
 # Ammolite
 
-A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, light and dark themes, task tags, a hybrid Stats view, a Focus view, and a small in-window Settings view.
+A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, light and dark themes, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
 
 ![Ammolite in light theme with tasks and the composer](docs/screenshots/02-tasks-light.png)
 
@@ -26,11 +26,13 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
   - Range track `Today` / `7 days` / `All time` (48 px track, 44 px segments); default `Today`, selected state is not persisted across restarts.
   - General focus time and session count come from real state: focus time sums `day_log` for the selected range (so legacy focus time and break-free credited time count), and the session count is the number of recorded `FocusSession` entries in that range (`1 session`, `0 sessions`, `{n} sessions`).
   - A `Last 7 days` mini row shows seven bars ending today from `day_log`, scaled from 4 to 28 px against the largest day in the window, with day-of-month numbers and today highlighted. Non-zero days expose hover text and AccessKit labels `YYYY-MM-DD · <duration>`; the row is not interactive.
+  - A `Weekly towers` chart below it shows the same seven days as 132 px stacked columns, one segment per task display label plus a hatched `Older focus` remainder for `day_log` time not covered by sessions. Sessions group by the task's current title, with `No task` for untagged sessions and `Deleted task` when the task id is missing; zero-second sessions are ignored and repeated titles merge. Segment fills cycle through six token-derived colors in weekly-total order (ties by label), with `No task` and `Deleted task` treated as first-class labels; `Older focus` sits on top with a `line` fill and 1 px `ink_muted` diagonal hatch at 5 px spacing. Inline labels are durations only (`25m`, `1h 05m`), drawn in Spline Sans Mono 10.5 only when a segment is at least 13 px tall and the label fits inside its tower width minus 4 px. Hovering a day shows `YYYY-MM-DD · <duration>` plus one `{label} {duration}` line per segment; AccessKit exposes the same content joined by ` · `. The legend below lists labels in color order with 10 x 10 swatches, titles truncated to 24 characters plus `…`, and weekly totals in muted mono; `Older focus` is always last. An empty week shows `No focus time in the last 7 days.` and hides the legend. The chart is hover/AccessKit only and not a Tab stop.
+  - A `Past year` heatmap shows 53 Monday-first week columns ending with the current week, with cells after today absent. Each present day reads `day_log` seconds and falls into five levels: zero uses `line`; nonzero days scale against the year's maximum at ratios up to 0.25, 0.50, 0.75, and above, filled with gamma-interpolated blends of `bg` and `accent`. The header shows `{total} · {n} active day(s)`, month abbreviations sit above the grid without overlap, and `Mon` / `Wed` / `Fri` appear beside it when the content is at least 360 px wide. Hovering a cell shows `YYYY-MM-DD · <duration>` at the lower right; a `Less` / `More` five-swatch legend sits below. The heatmap always covers the trailing year regardless of the Stats range tabs. AccessKit exposes `Past year focus heatmap, {n} active day(s), {total} total`. The chart is hover/AccessKit only and not a Tab stop.
   - Tag breakdown rows list `#tag` durations plus an `Untagged` bucket for sessions credited without tags, sorted by duration descending, then label, with `Untagged` last on a tie. A session with multiple tags counts under each tag, so rows can add up to more than the general total; a note appears whenever any session in range has more than one tag.
   - Legacy `day_log` time without recorded sessions has no tag rows; it stays in the general total and bars, and the note `Older focus time stays in the total and has no tag rows.` appears with `0 sessions` when only legacy time exists. With no tag rows, `No tag rows in this range yet.` appears.
   - Footer `Esc returns to the timer.` closes to Main focusing the top-strip `Stats` button. View focus cycle is `Back` -> range track; Left/Right changes range with wrap, Enter/Space advances range, Back or Escape closes.
 - Focus view: an in-window timer presentation, reached from the top-strip `Focus` button or `F` from Main neutral focus.
-  - One dominant digits-only clock in Inter SemiBold, starting at 112 px and stepping down to fit the 560 px column with a 36 px minimum. It shows the same value as the Main dial: elapsed focus in Flowtime, otherwise remaining time, and the ready duration while idle. The clock never animates or rolls.
+  - One dominant digits-only clock in Sora SemiBold, starting at 112 px and stepping down to fit the 560 px column with a 36 px minimum. It shows the same value as the Main dial: elapsed focus in Flowtime, otherwise remaining time, and the ready duration while idle. The clock never animates or rolls.
   - State line: `{Mode} · Ready` while idle, `{Mode} · Focus` while running, `Paused` while paused, `Break` during a break, or moss `Break is due` when Flowtime is due; completion notices reuse the Main console sentence. While active, a bound task line shows the task title below the state line.
   - Controls: primary `Start` / `Pause` / `Resume` (accent when enabled, disabled with tooltip `Select a task first` when no task is selected) and secondary `Stop` or `Skip break` while active. Pause freezes elapsed time; Stop logs elapsed focus as a session and returns to idle; Skip break resets a break without logging.
   - Flowtime break due shows `You have been at it 25m.` and a moss `Take a break` action above the controls. It logs the session and starts the 5 minute break.
@@ -50,7 +52,7 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
 ## Typography and motion
 
 - **Instrument Sans** (Regular, Medium, SemiBold, Bold) carries the UI: wordmark, task titles, labels, buttons, prose, tag lines, Stats labels and notes, and hints.
-- **Inter SemiBold** carries only the two large timer clocks (Main dial and Focus view big clock), an owner-requested change to echo the iOS Clock face. Inter's digits are proportional, so each clock glyph is centered in a fixed-width cell sized to the widest digit: digits stay stable width as seconds tick and the clock auto-shrink measurement uses the same cell layout. Static SemiBold weight 600, embedded from `assets/fonts/Inter-SemiBold.ttf` under the SIL Open Font License 1.1.
+- **Sora SemiBold** carries only the two large timer clocks (Main dial and Focus view big clock), selected by the owner from OFL contact sheets. Sora's digits are proportional, so each clock glyph is centered in a fixed-width cell sized to the widest digit: digits stay stable width as seconds tick and the clock auto-shrink measurement uses the same cell layout. Static SemiBold weight 600, embedded from `assets/fonts/Sora-SemiBold.ttf` under the SIL Open Font License 1.1.
 - **Spline Sans Mono** (Medium, SemiBold, Bold) remains on standalone numeric readouts outside the big clocks: the Stats big total, tag durations, 7-day day numbers, task logged times, the `Focus today` duration, the countdown value, and the save path. Prose lines that contain numbers stay in Instrument Sans.
 - Motion uses five fixed durations in `src/motion.rs`: hover 120 ms, press 80 ms, standard transitions 180 ms, done-row fade 160 ms, and slow 220 ms. Motion explains state changes only (collapsing the mode track, dial fill and phase changes, hover and press colors, view entry, done rows) and never loops. Theme changes stay instant so colors never pass through low-contrast midpoints. View entry for Settings, Stats, and Focus view fades and slides 10 px from the right over 220 ms, instant under Reduced.
 
@@ -167,10 +169,10 @@ The window buttons are outside the app Tab ring; use the operating system's wind
 Three font families are embedded in the binary under the SIL Open Font License 1.1:
 
 - Instrument Sans: UI family, static instances Regular, Medium, SemiBold and Bold. License: `assets/fonts/OFL-InstrumentSans.txt`.
-- Inter: timer clock family, static SemiBold (600) instance used only for the Main dial clock and Focus view clock. License: `assets/fonts/OFL-Inter.txt` (Copyright 2020 The Inter Project Authors). Chosen at owner request to echo the iOS Clock face, with digits laid out in fixed-width cells so the proportional font still ticks without horizontal jitter.
+- Sora: timer clock family, static SemiBold (600) instance used only for the Main dial clock and Focus view clock. License: `assets/fonts/OFL-Sora.txt`. Selected by the owner after review; digits are laid out in fixed-width cells so the proportional font still ticks without horizontal jitter.
 - Spline Sans Mono: numeric readout family outside the big clocks, static instances Medium, SemiBold and Bold. License: `assets/fonts/OFL-SplineSansMono.txt`.
 
-The earlier Archivo fonts and license were removed with the UI refresh.
+The earlier Archivo font and the prior clock font, with their license files, were removed (the clock font with the Sora replacement in the Sora/towers/heatmap round).
 
 ## Known limits and skipped scope
 
@@ -179,7 +181,9 @@ The earlier Archivo fonts and license were removed with the UI refresh.
 - Tags have no manager, rename, delete, color, picker, filter, search, or ordering UI. Tags beyond the 5-tag cap and tag-only inputs are dropped on commit.
 - Old `day_log` data has no tag breakdown and no session count. Legacy time stays in the general total and 7-day bars, but produces no tag rows and is explained by the legacy note. The only way to add historical tag seconds is to run new focus sessions.
 - `sessions` is append-only: there is no edit, backfill, pruning, export, or import. Every recorded session is kept for the life of the file.
-- The Stats range selection is transient and resets to `Today` on launch.
+- The Stats range selection is transient and resets to `Today` on launch. `Weekly towers` always covers the last 7 local days and `Past year` always covers the trailing 53 calendar weeks; neither follows the range tabs.
+- Weekly towers use each task's current title, so renaming a task relabels its earlier sessions in the chart; duplicate titles merge, missing ids merge under `Deleted task`, and `No task` is separate. More than 6 distinct labels in a week repeat the 6-color cycle. Inline segment labels are omitted when a segment is shorter than 13 px or the time does not fit inside its tower width minus 4 px; the exact values remain in the hover tooltip and AccessKit label. No breakdown table, task-name labels inside towers, zoom, pan, or heatmap navigation exists.
+- Legend labels longer than 24 characters are truncated with `…` in the visible legend while the full title appears in the hover tooltip and AccessKit. The heatmap month labels shift or drop to avoid overlap at narrow widths; heatmap cells are hover/AccessKit only, not clickable or Tab stops.
 - Single instance only: two Ammolite processes sharing the same data directory are last-writer-wins. There is no single-instance lock (recorded as a `shortcut:` comment in `src/model.rs`).
 - English-only interface. RTL layout is not implemented.
 - A session is credited wholly to the local day in which it ends, including sessions that cross midnight.
@@ -195,6 +199,7 @@ The earlier Archivo fonts and license were removed with the UI refresh.
 
 - `DESIGN.md`: design direction, palette, typography, motion constants, chrome, view layouts, focus and keyboard maps, and component rules.
 - `docs/verification.md`: click-through results, screenshots, contrast audit, and the antislop Delivery Gate report.
+- `docs/superpowers/specs/2026-12-19-ammolite-sora-towers-heatmap-design.md` and `docs/superpowers/plans/2026-12-19-ammolite-sora-towers-heatmap.md`: approved Sora clock, weekly towers, and past-year heatmap design and plan.
 - `docs/superpowers/specs/2026-12-18-ammolite-tags-stats-focus-design.md` and `docs/superpowers/plans/2026-12-18-ammolite-tags-stats-focus.md`: approved tags, Stats, and Focus design (including the 2026-12-19 timer font amendment) and implementation plan.
 - `docs/superpowers/specs/2026-12-18-ammolite-ui-refresh-design.md` and `docs/superpowers/plans/2026-12-18-ammolite-ui-refresh.md`: approved refresh design and implementation plan.
 - `docs/superpowers/specs/2026-12-18-ammolite-core-design.md` and `docs/superpowers/plans/2026-12-18-ammolite-core.md`: original core design and plan.
@@ -233,7 +238,7 @@ The earlier Archivo fonts and license were removed with the UI refresh.
 | `28-stats-legacy-light.png` | Stats after loading legacy-only state: general total, `0 sessions`, no tag rows, legacy note |
 | `29-stats-overlap-untagged-dark.png` | Stats 7 days dark showing multi-tag overlap and `#untagged` beside `Untagged` |
 | `30-stats-empty-light.png` | Empty Stats view: `0m`, `0 sessions`, empty tag note |
-| `31-focus-idle-light.png` | Focus view idle with big Inter clock, Ready state, Start and task picker |
+| `31-focus-idle-light.png` | Focus view idle with big Sora clock, Ready state, Start and task picker |
 | `32-focus-running-light.png` | Focus view running with bound task and Pause/Stop |
 | `33-focus-paused-dark.png` | Focus view paused in dark theme with Resume/Stop |
 | `34-focus-due-light.png` | Focus view Flowtime break due with Take a break prompt |
@@ -242,3 +247,15 @@ The earlier Archivo fonts and license were removed with the UI refresh.
 | `37-stats-wide-light.png` | Stats view centered at 1000 x 720 |
 | `38-focus-wide-light.png` | Focus view wide at 1000 x 720 |
 | `39-focus-empty-light.png` | Focus view idle with no open tasks and disabled Start |
+| `40-stats-towers-heatmap-light.png` | Full Stats page at 600 x 900 light with weekly towers, legend, and past-year heatmap |
+| `41-stats-towers-heatmap-dark.png` | Full Stats page at 600 x 900 dark |
+| `42-stats-tower-hover-light.png` | Weekly tower hover tooltip with day total and per-task breakdown |
+| `43-stats-heatmap-hover-light.png` | Past-year heatmap hover caption for today |
+| `44-stats-towers-heatmap-430-dark.png` | Stats charts at 430 x 760 dark |
+| `45-stats-towers-heatmap-430-light.png` | Stats charts at 430 x 760 light |
+| `46-stats-towers-360-light.png` | Weekly towers and legend at 360 x 520 |
+| `47-stats-heatmap-360-light.png` | Past-year heatmap at 360 x 520 with weekday labels hidden |
+| `48-stats-empty-week-600-light.png` | Empty weekly towers note and all-zero past-year heatmap at 600 x 900 |
+| `49-stats-legacy-hatch-600-light.png` | Legacy-only `Older focus` hatched tower and heatmap levels at 600 x 900 |
+| `50-stats-many-labels-600-light.png` | More than 6 task labels wrapping the 6-color legend at 600 x 900 |
+| `51-stats-towers-heatmap-wide-light.png` | Centered 560 px Stats column at 1000 x 900 with towers and heatmap |
