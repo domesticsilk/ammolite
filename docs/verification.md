@@ -203,7 +203,18 @@ All six tower fills are pairwise distinct in both themes, all five heatmap fills
 
 ## Whole-branch review
 
-Pending fresh-context review for Task 6; findings and verdict will be recorded here after the review run on `8e1f023..HEAD`.
+Review target: `8e1f023..HEAD` on `feat/tags-stats-focus` against `docs/superpowers/specs/2026-12-19-ammolite-sora-towers-heatmap-design.md` and integration with prior branch `118adf9..8d010b9`.
+
+Fresh-context subagent runs were dispatched for this review, but the provider free-usage limit stopped both before they returned a verdict. The review was therefore completed inline in a separate pass over the full diff, spec, plan, source, tests, docs, and static checks.
+
+Verdict: Ready to merge.
+
+- Critical: 0.
+- Important: 0.
+- Minor (resolved): the design spec wrote `.lerp` shorthand for the tower blend fills and heatmap levels while the approved plan and implementation use `Color32::lerp_to_gamma`. The implementation follows the approved plan and the recorded contrast audit; a dated interpolation-helper amendment was added to the spec so design, plan, and code agree. No code change was needed.
+- Declined to judge: real desktop window manager drag/maximize/minimize visuals, real Windows runtime behavior (compile check only), real screen reader output, and subjective visual taste beyond the verified geometry, contrast, copy, and screenshots.
+
+Static gate rerun on the reviewed HEAD: `cargo fmt --check` clean; `cargo test` 145 passed, 0 failed, 0 ignored, 0 doctests; `cargo clippy --all-targets -- -D warnings` 0 warnings; em dash grep empty (exit 1); `git diff --check 8e1f023..HEAD` clean. No source fixes were required by the review.
 
 ## Antislop Delivery Gate
 

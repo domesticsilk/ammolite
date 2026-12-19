@@ -182,6 +182,10 @@ All copy is English, sentence case, plain, and contains no em dash.
 - More than 6 distinct task labels in one week repeat the color cycle.
 - The 53-week grid is compact at 320 px content width (about 5 px cells) and hides weekday labels there.
 
+## Amendment: interpolation helper (builder check, 2026-12-19)
+
+The approved plan pins the blended token fills to `Color32::lerp_to_gamma` for tower colors 5 and 6 and heatmap levels 1 through 4, and the implementation, screenshots, and contrast audit follow that helper. The `.lerp` mentions in the tower color and heatmap level bullets above describe those same token blends and are read as `lerp_to_gamma` for this round. No token, blend fraction, or palette value changed.
+
 ## What is left to the builder
 
 - Exact helper names, internal data shapes, and spacing constants within the constraints above.
