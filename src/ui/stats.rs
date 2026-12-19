@@ -1,19 +1,26 @@
 use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{
-    Align, Align2, Label, Layout, Pos2, Rect, RichText, Role, ScrollArea, Sense, Stroke, Ui, Vec2,
-    WidgetInfo,
+    Align, Align2, Color32, CornerRadius, Label, Layout, Painter, Pos2, Rect, RichText, Role,
+    ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo,
 };
 
 use crate::app::{App, Focus};
 use crate::model::today_key;
-use crate::stats::{self, StatsRange, StatsSummary, TagBucket};
+use crate::stats::{
+    self, stack_heights, weekly_towers, StatsRange, StatsSummary, TagBucket, TowerDay, WeeklyTowers,
+};
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer;
 use crate::ui::{column_layout, view_entry, widgets};
 
 const WEEK_CHART_HEIGHT: f32 = 28.0;
 const WEEK_COLUMN_HEIGHT: f32 = 52.0;
+const TOWER_CHART_HEIGHT: f32 = 132.0;
+const TOWER_BLOCK_HEIGHT: f32 = 156.0;
+const TOWER_LABEL_MIN_HEIGHT: f32 = 13.0;
+const TOWER_COLOR_COUNT: usize = 6;
+const TOWER_LEGEND_CHARS: usize = 24;
 
 pub(crate) fn bar_height(secs: u64, max_secs: u64) -> f32 {
     if secs == 0 || max_secs == 0 {
@@ -124,6 +131,9 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     general_block(ui, &summary, width, p);
     ui.add_space(20.0);
     week_block(ui, &week, now, width, p);
+    ui.add_space(20.0);
+    let towers = weekly_towers(&app.state, now);
+    tower_block(ui, &towers, now, width, p);
     ui.add_space(20.0);
     rule(ui, width, p);
     ui.add_space(20.0);
@@ -269,6 +279,271 @@ fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, p: &Pal
     }
 }
 
+fn tower_width_for(slot_width: f32) -> f32 {
+    (slot_width * 0.62).clamp(28.0, 46.0)
+}
+
+fn tower_color(index: usize, p: &Palette) -> (Color32, Color32) {
+    match index % TOWER_COLOR_COUNT {
+        0 => (p.accent, p.on_accent),
+        1 => (p.rest, p.on_rest),
+        2 => (p.ink, p.bg),
+        3 => (p.ink_muted, p.bg),
+        4 => (p.accent.lerp_to_gamma(p.rest, 0.5), p.bg),
+        _ => (p.rest.lerp_to_gamma(p.ink, 0.5), p.bg),
+    }
+}
+
+fn tower_label_fits(label_width: f32, tower_width: f32, segment_height: f32) -> bool {
+    segment_height >= TOWER_LABEL_MIN_HEIGHT && label_width <= tower_width - 4.0
+}
+
+fn truncate_legend_label(label: &str) -> String {
+    if label.chars().count() > TOWER_LEGEND_CHARS {
+        let mut truncated: String = label.chars().take(TOWER_LEGEND_CHARS).collect();
+        truncated.push('…');
+        truncated
+    } else {
+        label.to_owned()
+    }
+}
+
+fn tower_plot_height(day_total: u64, max_total: u64) -> f32 {
+    if day_total == 0 || max_total == 0 {
+        return 0.0;
+    }
+    (TOWER_CHART_HEIGHT * day_total as f32 / max_total as f32)
+        .max(3.0)
+        .round()
+}
+
+fn tower_day_entries(day: &TowerDay) -> Vec<String> {
+    let mut entries = vec![format!(
+        "{} · {}",
+        day.day,
+        timer::fmt_total(day.total_secs)
+    )];
+    for segment in &day.segments {
+        entries.push(format!(
+            "{} {}",
+            segment.label,
+            timer::fmt_total(segment.secs)
+        ));
+    }
+    entries
+}
+
+fn tower_day_tooltip(day: &TowerDay) -> String {
+    tower_day_entries(day).join("\n")
+}
+
+fn tower_day_a11y_label(day: &TowerDay) -> String {
+    tower_day_entries(day).join(" · ")
+}
+
+fn empty_week_note(towers: &WeeklyTowers) -> Option<&'static str> {
+    if towers.days.iter().all(|day| day.total_secs == 0) {
+        Some("No focus time in the last 7 days.")
+    } else {
+        None
+    }
+}
+
+fn paint_hatch(painter: &Painter, rect: Rect, p: &Palette) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let clip = painter.with_clip_rect(rect);
+    let stroke = Stroke::new(1.0, p.ink_muted);
+    let height = rect.height();
+    let mut offset = -height;
+    while offset < rect.width() {
+        clip.line_segment(
+            [
+                Pos2::new(rect.left() + offset, rect.bottom()),
+                Pos2::new(rect.left() + offset + height, rect.top()),
+            ],
+            stroke,
+        );
+        offset += 5.0;
+    }
+}
+
+fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Palette) {
+    ui.add(Label::new(
+        RichText::new("Weekly towers")
+            .font(font(Weight::Medium, 12.5))
+            .color(p.ink_muted),
+    ));
+    ui.add_space(8.0);
+
+    let max_total = towers
+        .days
+        .iter()
+        .map(|day| day.total_secs)
+        .max()
+        .unwrap_or(0);
+    let today = today_key(now);
+    let column_width = width / 7.0;
+
+    let mut styles: Vec<(Color32, Color32)> = Vec::with_capacity(towers.totals.len());
+    let mut color_index = 0usize;
+    for total in &towers.totals {
+        if total.older {
+            styles.push((p.line, p.ink));
+        } else {
+            styles.push(tower_color(color_index, p));
+            color_index += 1;
+        }
+    }
+
+    let (row_rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, TOWER_BLOCK_HEIGHT), Sense::hover());
+    let baseline_y = row_rect.top() + TOWER_CHART_HEIGHT;
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(row_rect.left(), baseline_y),
+            Vec2::new(width, 1.0),
+        ),
+        0.0,
+        p.line,
+    );
+
+    for (index, day) in towers.days.iter().enumerate() {
+        let column_rect = Rect::from_min_size(
+            Pos2::new(
+                row_rect.left() + column_width * index as f32,
+                row_rect.top(),
+            ),
+            Vec2::new(column_width, TOWER_BLOCK_HEIGHT),
+        );
+        if day.total_secs > 0 {
+            let tower_width = tower_width_for(column_width);
+            let center_x = column_rect.center().x;
+            let left = center_x - tower_width / 2.0;
+            let right = center_x + tower_width / 2.0;
+            let plot_height = tower_plot_height(day.total_secs, max_total);
+            let secs: Vec<u64> = day.segments.iter().map(|segment| segment.secs).collect();
+            let heights = stack_heights(&secs, plot_height);
+            let mut bottom = baseline_y;
+            for (segment_index, segment) in day.segments.iter().enumerate() {
+                let segment_height = heights.get(segment_index).copied().unwrap_or(0.0);
+                let top = bottom - segment_height;
+                let segment_rect =
+                    Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
+                bottom = top;
+                if segment_height <= 0.0 {
+                    continue;
+                }
+                let (fill, text_color) = if segment.older {
+                    (p.line, p.ink)
+                } else {
+                    towers
+                        .totals
+                        .iter()
+                        .position(|total| !total.older && total.label == segment.label)
+                        .and_then(|position| styles.get(position).copied())
+                        .unwrap_or((p.accent, p.on_accent))
+                };
+                let painter = ui.painter();
+                painter.rect_filled(segment_rect, 0.0, fill);
+                if segment.older {
+                    paint_hatch(painter, segment_rect, p);
+                }
+                let duration = timer::fmt_total(segment.secs);
+                let galley =
+                    painter.layout_no_wrap(duration, mono(Weight::Medium, 10.5), text_color);
+                if tower_label_fits(galley.size().x, tower_width, segment_height) {
+                    painter.galley(
+                        segment_rect.center() - galley.size() / 2.0,
+                        galley,
+                        text_color,
+                    );
+                }
+            }
+        }
+        let day_number = day.day.get(8..).unwrap_or("");
+        ui.painter().text(
+            Pos2::new(column_rect.center().x, baseline_y + 7.0),
+            Align2::CENTER_TOP,
+            day_number,
+            mono(Weight::Medium, 12.0),
+            if day.day == today { p.ink } else { p.ink_muted },
+        );
+        let response = ui.interact(
+            column_rect,
+            ui.scope_id().with(("stats_tower_column", index)),
+            Sense::hover(),
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, tower_day_a11y_label(day)));
+        let _ = response.on_hover_text(tower_day_tooltip(day));
+    }
+
+    if let Some(note) = empty_week_note(towers) {
+        ui.add_space(8.0);
+        ui.add(
+            Label::new(
+                RichText::new(note)
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+        return;
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        for (total, &(fill, _)) in towers.totals.iter().zip(styles.iter()) {
+            let label = truncate_legend_label(&total.label);
+            let duration = timer::fmt_total(total.secs);
+            let label_galley =
+                ui.painter()
+                    .layout_no_wrap(label, font(Weight::Medium, 12.5), p.ink);
+            let duration_galley = ui.painter().layout_no_wrap(
+                duration.clone(),
+                mono(Weight::Medium, 11.5),
+                p.ink_muted,
+            );
+            let label_width = label_galley.size().x;
+            let label_height = label_galley.size().y;
+            let duration_width = duration_galley.size().x;
+            let duration_height = duration_galley.size().y;
+            let item_width = 10.0 + 6.0 + label_width + 4.0 + duration_width;
+            let height = 20.0_f32.max(label_height).max(duration_height);
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(item_width, height), Sense::hover());
+            let painter = ui.painter();
+            let swatch_rect = Rect::from_min_size(
+                Pos2::new(rect.left(), rect.center().y - 5.0),
+                Vec2::splat(10.0),
+            );
+            painter.rect_filled(swatch_rect, CornerRadius::same(2), fill);
+            if total.older {
+                paint_hatch(painter, swatch_rect, p);
+            }
+            let text_x = swatch_rect.right() + 6.0;
+            painter.galley(
+                Pos2::new(text_x, rect.center().y - label_height / 2.0),
+                label_galley,
+                p.ink,
+            );
+            painter.galley(
+                Pos2::new(
+                    text_x + label_width + 4.0,
+                    rect.center().y - duration_height / 2.0,
+                ),
+                duration_galley,
+                p.ink_muted,
+            );
+            let hover = format!("{} · {}", total.label, duration);
+            response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &hover));
+            let _ = response.on_hover_text(&hover);
+        }
+    });
+}
+
 fn tag_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
     ui.add(Label::new(
         RichText::new("Tags")
@@ -331,8 +606,14 @@ fn tag_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
 
 #[cfg(test)]
 mod tests {
-    use super::{bar_height, bucket_label, notes, session_count_label};
-    use crate::stats::{StatsSummary, TagBucket, TagRow};
+    use super::{
+        bar_height, bucket_label, empty_week_note, notes, session_count_label, tower_color,
+        tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
+        tower_width_for, truncate_legend_label,
+    };
+    use crate::model::Theme;
+    use crate::stats::{StatsSummary, TagBucket, TagRow, TowerDay, TowerSegment, WeeklyTowers};
+    use crate::theme::{contrast, palette};
 
     fn summary(rows: Vec<TagRow>, overlap: bool, legacy: bool) -> StatsSummary {
         StatsSummary {
@@ -399,5 +680,124 @@ mod tests {
                 "Older focus time stays in the total and has no tag rows.",
             ]
         );
+    }
+
+    fn segment(label: &str, secs: u64, older: bool) -> TowerSegment {
+        TowerSegment {
+            label: label.to_owned(),
+            secs,
+            older,
+        }
+    }
+
+    fn tower_day(day: &str, total_secs: u64) -> TowerDay {
+        TowerDay {
+            day: day.to_owned(),
+            total_secs,
+            segments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tower_color_cycle_pairs_meet_aa_and_fills_stay_distinct() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let p = palette(theme);
+            let colors: Vec<_> = (0..6).map(|index| tower_color(index, &p)).collect();
+            for (index, &(fill, text)) in colors.iter().enumerate() {
+                let ratio = contrast(text, fill);
+                assert!(ratio >= 4.5, "{theme:?} tower color {index}: {ratio:.2}");
+            }
+            for i in 0..colors.len() {
+                for j in (i + 1)..colors.len() {
+                    assert_ne!(colors[i].0, colors[j].0, "{theme:?} fills {i}/{j}");
+                }
+            }
+            assert_eq!(tower_color(6, &p), tower_color(0, &p));
+        }
+    }
+
+    #[test]
+    fn tower_width_clamps_to_slot_fraction() {
+        let approx =
+            |actual: f32, expected: f32| assert!((actual - expected).abs() < 1e-3, "{actual}");
+        approx(tower_width_for(320.0 / 7.0), 28.342);
+        approx(tower_width_for(390.0 / 7.0), 34.543);
+        approx(tower_width_for(80.0), 46.0);
+        approx(tower_width_for(10.0), 28.0);
+    }
+
+    #[test]
+    fn tower_label_fits_requires_height_and_own_tower_width() {
+        let tower_width = 34.0;
+        let slot_width = 55.0;
+        assert!(tower_label_fits(tower_width - 4.0, tower_width, 13.0));
+        assert!(!tower_label_fits(tower_width - 4.0, tower_width, 12.9));
+        assert!(!tower_label_fits(tower_width - 3.9, tower_width, 20.0));
+        assert!(!tower_label_fits(slot_width - 4.0, tower_width, 20.0));
+    }
+
+    #[test]
+    fn truncate_legend_label_keeps_24_chars_then_ellipsis() {
+        let exact = "a".repeat(24);
+        assert_eq!(truncate_legend_label(&exact), exact);
+        let long = "b".repeat(25);
+        assert_eq!(truncate_legend_label(&long), format!("{}…", "b".repeat(24)));
+        let unicode = "é".repeat(25);
+        assert_eq!(
+            truncate_legend_label(&unicode),
+            format!("{}…", "é".repeat(24))
+        );
+        assert_eq!(truncate_legend_label(&unicode).chars().count(), 25);
+    }
+
+    #[test]
+    fn tower_tooltip_and_a11y_join_day_and_segments() {
+        let day = TowerDay {
+            day: "2026-01-03".into(),
+            total_secs: 3900,
+            segments: vec![
+                segment("Review PR", 1800, false),
+                segment("Write spec", 900, false),
+                segment("Older focus", 1200, true),
+            ],
+        };
+        assert_eq!(
+            tower_day_tooltip(&day),
+            "2026-01-03 · 1h 05m\nReview PR 30m\nWrite spec 15m\nOlder focus 20m"
+        );
+        assert_eq!(
+            tower_day_a11y_label(&day),
+            "2026-01-03 · 1h 05m · Review PR 30m · Write spec 15m · Older focus 20m"
+        );
+        let zero = tower_day("2026-01-02", 0);
+        assert_eq!(tower_day_tooltip(&zero), "2026-01-02 · 0m");
+        assert_eq!(tower_day_a11y_label(&zero), "2026-01-02 · 0m");
+    }
+
+    #[test]
+    fn empty_week_note_only_when_all_days_zero() {
+        let empty = WeeklyTowers {
+            days: (0..7)
+                .map(|index| tower_day(&format!("2026-01-0{}", index + 1), 0))
+                .collect(),
+            totals: Vec::new(),
+        };
+        assert_eq!(
+            empty_week_note(&empty),
+            Some("No focus time in the last 7 days.")
+        );
+        let mut some = empty.clone();
+        some.days[0].total_secs = 1;
+        assert_eq!(empty_week_note(&some), None);
+    }
+
+    #[test]
+    fn tower_plot_height_scales_rounds_and_floors_at_3() {
+        assert_eq!(tower_plot_height(0, 100), 0.0);
+        assert_eq!(tower_plot_height(100, 100), 132.0);
+        assert_eq!(tower_plot_height(50, 100), 66.0);
+        assert_eq!(tower_plot_height(1, 1000), 3.0);
+        assert_eq!(tower_plot_height(1, 7), 19.0);
+        assert_eq!(tower_plot_height(10, 0), 0.0);
     }
 }
