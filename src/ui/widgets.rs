@@ -1,10 +1,10 @@
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Layout, Painter, Pos2, Rect, Response, Role,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::motion;
-use crate::theme::{font, Palette, Weight};
+use crate::theme::{font, mono, Palette, Weight};
 
 pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> (Rect, Response) {
     if enabled {
@@ -129,6 +129,19 @@ pub fn focus_ring(painter: &Painter, rect: Rect, radius: u8, p: &Palette) {
     );
 }
 
+pub(crate) fn button_width(ui: &Ui, label: &str, kind: Kind) -> f32 {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        font(Weight::Semibold, 14.0),
+        Color32::PLACEHOLDER,
+    );
+    let min_width = match kind {
+        Kind::Primary => 120.0,
+        Kind::Secondary => 88.0,
+    };
+    (galley.size().x + 36.0).max(min_width)
+}
+
 pub fn button(
     ui: &mut Ui,
     label: &str,
@@ -137,19 +150,12 @@ pub fn button(
     enabled: bool,
     p: &Palette,
 ) -> Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font(Weight::Semibold, 14.0), p.ink);
-    let min_width = match kind {
-        Kind::Primary => 120.0,
-        Kind::Secondary => 88.0,
-    };
+    let width = button_width(ui, label, kind);
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let width = (galley.size().x + 36.0).max(min_width);
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
@@ -320,6 +326,69 @@ pub fn segment_sized(
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+pub(crate) fn segmented_track(
+    ui: &mut Ui,
+    width: f32,
+    options: &[(&str, bool)],
+    focused: bool,
+    p: &Palette,
+) -> (Rect, Option<usize>) {
+    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    painter.rect_stroke(
+        track_rect,
+        radius,
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    if focused {
+        focus_ring(painter, track_rect, 6, p);
+    }
+    let cells = Rect::from_min_size(
+        Pos2::new(track_rect.left() + 2.0, track_rect.top() + 2.0),
+        Vec2::new(track_rect.width() - 4.0, 44.0),
+    );
+    let cell_width = cells.width() / options.len().max(1) as f32;
+    let mut chosen = None;
+    for (index, (label, active)) in options.iter().enumerate() {
+        let cell_rect = Rect::from_min_size(
+            Pos2::new(cells.left() + cell_width * index as f32, cells.top()),
+            Vec2::new(cell_width, 44.0),
+        );
+        let mut cell_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(cell_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let response = segment_sized(&mut cell_ui, label, cell_width, *active, false, true, p);
+        if response.clicked() {
+            chosen = Some(index);
+        }
+    }
+    (track_rect, chosen)
+}
+
+pub(crate) fn fit_mono_size(
+    ui: &Ui,
+    text: &str,
+    weight: Weight,
+    start: f32,
+    min: f32,
+    max_width: f32,
+) -> f32 {
+    let mut size = start;
+    loop {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), mono(weight, size), Color32::PLACEHOLDER);
+        if galley.size().x <= max_width || size <= min {
+            return size.max(min);
+        }
+        size = (size - 4.0).max(min);
     }
 }
 

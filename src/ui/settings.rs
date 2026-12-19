@@ -2,37 +2,13 @@ use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
-    Align, Context, CornerRadius, Frame, Id, Label, Layout, Margin, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    Align, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 
 use crate::app::{App, Focus};
 use crate::model::Theme;
-use crate::motion;
 use crate::theme::{font, mono, Palette, Weight};
-use crate::ui::widgets;
-
-const SETTINGS_MAX_WIDTH: f32 = 560.0;
-const TRACK_HEIGHT: f32 = 48.0;
-const CELL_HEIGHT: f32 = 44.0;
-
-pub fn column_layout(available: f32, window_width: f32) -> (f32, f32) {
-    if window_width < super::BREAKPOINT {
-        (available, 0.0)
-    } else {
-        let column = available.min(SETTINGS_MAX_WIDTH);
-        let pad = ((available - column) * 0.5).max(0.0);
-        (column, pad)
-    }
-}
-
-fn entry_id() -> Id {
-    Id::unique("ammolite_settings_entry")
-}
-
-pub(crate) fn clear_entry(ctx: &Context) {
-    ctx.data_mut(|data| data.remove::<f64>(entry_id()));
-}
+use crate::ui::{column_layout, view_entry, widgets};
 
 pub fn settings(
     ui: &mut Ui,
@@ -46,23 +22,7 @@ pub fn settings(
         return;
     }
     let ctx = ui.ctx().clone();
-    let reduced = motion::reduced(&ctx);
-    let time = ctx.input(|i| i.time);
-    let progress = if reduced {
-        1.0
-    } else {
-        let id = entry_id();
-        let start = ctx
-            .data(|data| data.get_temp::<f64>(id))
-            .unwrap_or_else(|| {
-                ctx.data_mut(|data| data.insert_temp(id, time));
-                time
-            });
-        motion::progress(start, time, motion::SLOW, reduced)
-    };
-    if progress < 1.0 {
-        ctx.request_repaint();
-    }
+    let progress = view_entry(&ctx, "settings");
 
     if progress < 1.0 {
         let offset = (1.0 - progress) * 10.0;
@@ -217,56 +177,12 @@ fn field(ui: &mut Ui, label: &str, description: &str, p: &Palette) {
     ui.add_space(12.0);
 }
 
-fn segmented_track(
-    ui: &mut Ui,
-    width: f32,
-    options: [(&str, bool); 2],
-    focused: bool,
-    p: &Palette,
-) -> (Rect, Option<usize>) {
-    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(width, TRACK_HEIGHT), Sense::hover());
-    let painter = ui.painter();
-    let radius = CornerRadius::same(6);
-    painter.rect_stroke(
-        track_rect,
-        radius,
-        Stroke::new(1.0, p.line),
-        StrokeKind::Inside,
-    );
-    if focused {
-        widgets::focus_ring(painter, track_rect, 6, p);
-    }
-    let cells = Rect::from_min_size(
-        Pos2::new(track_rect.left() + 2.0, track_rect.top() + 2.0),
-        Vec2::new(track_rect.width() - 4.0, CELL_HEIGHT),
-    );
-    let cell_width = cells.width() / 2.0;
-    let mut chosen = None;
-    for (index, (label, active)) in options.into_iter().enumerate() {
-        let cell_rect = Rect::from_min_size(
-            Pos2::new(cells.left() + cell_width * index as f32, cells.top()),
-            Vec2::new(cell_width, CELL_HEIGHT),
-        );
-        let mut cell_ui = ui.new_child(
-            UiBuilder::new()
-                .max_rect(cell_rect)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let response =
-            widgets::segment_sized(&mut cell_ui, label, cell_width, active, false, true, p);
-        if response.clicked() {
-            chosen = Some(index);
-        }
-    }
-    (track_rect, chosen)
-}
-
 fn appearance_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let focused = app.focus == Focus::SettingsTheme;
-    let (rect, chosen) = segmented_track(
+    let (rect, chosen) = widgets::segmented_track(
         ui,
         width,
-        [
+        &[
             ("Light", app.state.settings.theme == Theme::Light),
             ("Dark", app.state.settings.theme == Theme::Dark),
         ],
@@ -289,10 +205,10 @@ fn appearance_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
 fn motion_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let reduced = app.state.settings.reduced_motion;
     let focused = app.focus == Focus::SettingsMotion;
-    let (rect, chosen) = segmented_track(
+    let (rect, chosen) = widgets::segmented_track(
         ui,
         width,
-        [("Full", !reduced), ("Reduced", reduced)],
+        &[("Full", !reduced), ("Reduced", reduced)],
         focused,
         p,
     );
@@ -350,18 +266,5 @@ fn save_location(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     if clicked {
         app.copy_path(ui.ctx(), now);
         app.focus = Focus::SettingsCopy;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::column_layout;
-
-    #[test]
-    fn column_layout_centers_capped_column_at_breakpoint_and_above() {
-        assert_eq!(column_layout(400.0, 779.0), (400.0, 0.0));
-        assert_eq!(column_layout(700.0, 780.0), (560.0, 70.0));
-        assert_eq!(column_layout(400.0, 780.0), (400.0, 0.0));
-        assert_eq!(column_layout(900.0, 1000.0), (560.0, 170.0));
     }
 }

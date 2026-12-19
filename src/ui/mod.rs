@@ -1,5 +1,6 @@
 pub mod console;
 pub mod dial;
+pub mod focus;
 pub mod ledger;
 pub mod settings;
 pub mod top_strip;
@@ -7,7 +8,7 @@ pub mod widgets;
 pub mod window;
 
 use egui::scroll_area::ScrollBarVisibility;
-use egui::{Align, Context, Frame, Margin, ScrollArea, Sense, Ui, Vec2};
+use egui::{Align, Context, Frame, Id, Margin, ScrollArea, Sense, Ui, Vec2};
 
 use crate::app::{App, View};
 use crate::model::today_key;
@@ -16,6 +17,45 @@ use crate::theme::{self, Palette};
 use crate::ui::top_strip::top_strip;
 
 const BREAKPOINT: f32 = 780.0;
+const COLUMN_MAX_WIDTH: f32 = 560.0;
+
+pub(crate) fn column_layout(available: f32, window_width: f32) -> (f32, f32) {
+    if window_width < BREAKPOINT {
+        (available, 0.0)
+    } else {
+        let column = available.min(COLUMN_MAX_WIDTH);
+        let pad = ((available - column) * 0.5).max(0.0);
+        (column, pad)
+    }
+}
+
+fn view_entry_id(key: &'static str) -> Id {
+    Id::unique(("ammolite_view_entry", key))
+}
+
+pub(crate) fn view_entry(ctx: &Context, key: &'static str) -> f32 {
+    let reduced = motion::reduced(ctx);
+    if reduced {
+        return 1.0;
+    }
+    let time = ctx.input(|i| i.time);
+    let id = view_entry_id(key);
+    let start = ctx
+        .data(|data| data.get_temp::<f64>(id))
+        .unwrap_or_else(|| {
+            ctx.data_mut(|data| data.insert_temp(id, time));
+            time
+        });
+    let progress = motion::progress(start, time, motion::SLOW, reduced);
+    if progress < 1.0 {
+        ctx.request_repaint();
+    }
+    progress
+}
+
+pub(crate) fn clear_view_entry(ctx: &Context, key: &'static str) {
+    ctx.data_mut(|data| data.remove::<f64>(view_entry_id(key)));
+}
 
 pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let ctx = ui.ctx().clone();
@@ -23,8 +63,14 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let p = theme::palette(app.state.settings.theme);
     let window_width = ui.available_width();
 
-    if app.view != View::Settings {
-        settings::clear_entry(&ctx);
+    for (view, key) in [
+        (View::Settings, "settings"),
+        (View::Stats, "stats"),
+        (View::FocusMode, "focus"),
+    ] {
+        if app.view != view {
+            clear_view_entry(&ctx, key);
+        }
     }
 
     top_strip(ui, app, now, &p);
@@ -40,12 +86,16 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
         .show(ui, |ui| {
             banners(ui, app, &p);
             let w = ui.available_width();
-            if app.view == View::Settings {
-                settings::settings(ui, app, now, w, window_width, &p);
-            } else if window_width >= BREAKPOINT {
-                wide(ui, app, now, w, &p);
-            } else {
-                narrow(ui, app, now, &p);
+            match app.view {
+                View::Settings => settings::settings(ui, app, now, w, window_width, &p),
+                View::FocusMode => focus::focus_view(ui, app, now, w, window_width, &p),
+                View::Main | View::Stats => {
+                    if window_width >= BREAKPOINT {
+                        wide(ui, app, now, w, &p);
+                    } else {
+                        narrow(ui, app, now, &p);
+                    }
+                }
             }
         });
 
@@ -180,4 +230,17 @@ fn narrow(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
 #[allow(dead_code)]
 fn today_secs(app: &App, now: i64) -> u64 {
     app.state.day_log.get(&today_key(now)).copied().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::column_layout;
+
+    #[test]
+    fn column_layout_centers_capped_column_at_breakpoint_and_above() {
+        assert_eq!(column_layout(400.0, 779.0), (400.0, 0.0));
+        assert_eq!(column_layout(700.0, 780.0), (560.0, 70.0));
+        assert_eq!(column_layout(400.0, 780.0), (400.0, 0.0));
+        assert_eq!(column_layout(900.0, 1000.0), (560.0, 170.0));
+    }
 }
