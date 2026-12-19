@@ -38,37 +38,8 @@ pub struct Palette {
     pub danger: Color32,
 }
 
-const fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
 pub fn palette(theme: Theme) -> Palette {
-    match theme {
-        Theme::Light => Palette {
-            bg: rgb(0xF2EDE4),
-            surface: rgb(0xFAF7F0),
-            ink: rgb(0x1E1C18),
-            ink_muted: rgb(0x6B6558),
-            line: rgb(0xD8D0C2),
-            accent: rgb(0xC94518),
-            on_accent: rgb(0xFFF9F0),
-            rest: rgb(0x586B54),
-            on_rest: rgb(0xF7F5EE),
-            danger: rgb(0x9B2C1F),
-        },
-        Theme::Dark => Palette {
-            bg: rgb(0x171512),
-            surface: rgb(0x211E19),
-            ink: rgb(0xF2ECDF),
-            ink_muted: rgb(0xA79E8E),
-            line: rgb(0x35302A),
-            accent: rgb(0xE26A36),
-            on_accent: rgb(0x171512),
-            rest: rgb(0x8FA487),
-            on_rest: rgb(0x171512),
-            danger: rgb(0xF08578),
-        },
-    }
+    crate::theme_catalog::palette(theme)
 }
 
 pub fn font(weight: Weight, size: f32) -> FontId {
@@ -162,13 +133,16 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 pub fn apply(ctx: &egui::Context, theme: Theme, reduced_motion: bool) {
     let p = palette(theme);
-    ctx.set_theme(match theme {
-        Theme::Light => egui::ThemePreference::Light,
-        Theme::Dark => egui::ThemePreference::Dark,
+    let light = theme.is_light();
+    ctx.set_theme(if light {
+        egui::ThemePreference::Light
+    } else {
+        egui::ThemePreference::Dark
     });
-    let mut visuals = match theme {
-        Theme::Light => Visuals::light(),
-        Theme::Dark => Visuals::dark(),
+    let mut visuals = if light {
+        Visuals::light()
+    } else {
+        Visuals::dark()
     };
     visuals.panel_fill = p.bg;
     visuals.window_fill = p.bg;
@@ -332,5 +306,20 @@ mod tests {
         assert_aa(Theme::Dark, p.on_accent, p.accent, "on_accent on accent");
         assert_aa(Theme::Dark, p.on_rest, p.rest, "on_rest on rest");
         assert_aa(Theme::Dark, p.danger, p.bg, "danger on bg");
+    }
+
+    #[test]
+    fn all_catalog_themes_meet_wcag_aa_and_split_accent_rest() {
+        for theme in Theme::ALL {
+            let p = palette(theme);
+            assert_aa(theme, p.ink, p.bg, "ink on bg");
+            assert_aa(theme, p.ink, p.surface, "ink on surface");
+            assert_aa(theme, p.ink_muted, p.bg, "ink_muted on bg");
+            assert_aa(theme, p.ink_muted, p.surface, "ink_muted on surface");
+            assert_aa(theme, p.on_accent, p.accent, "on_accent on accent");
+            assert_aa(theme, p.on_rest, p.rest, "on_rest on rest");
+            assert_aa(theme, p.danger, p.bg, "danger on bg");
+            assert_ne!(p.accent, p.rest, "{theme:?}");
+        }
     }
 }

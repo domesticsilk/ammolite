@@ -223,7 +223,7 @@ Settings replaces the central content while the title strip and banners remain. 
 
 - Header: `Settings` title (24 px SemiBold) on the left, `Back` text button (44 px target) on the right, hairline rule below.
 - Sections, separated by hairline rules:
-  1. **Appearance**: label `Theme`, description `Warm paper for daylight, dim room for night.`, and a two-segment recessed track `Light` / `Dark`. Selecting applies immediately and saves.
+  1. **Appearance**: label `Theme`, description `Light, Dark, or any of 122 Maia palettes.`, and a picker trigger showing the current theme swatch and label. It opens a popup with search, an All/Light/Dark filter, and a scrollable swatch list of all 124 built-in themes (44 light, 80 dark). Selecting applies immediately and saves; the choice persists in state.json (old `light`/`dark` values still load).
   2. **Motion**: label `Motion`, description `Short transitions that explain state changes. Reduced switches instantly.`, and a two-segment track `Full` / `Reduced`. Selecting persists, applies immediately, and sets egui animation time to zero under Reduced.
   3. **Data**: label `Save location`, description `Tasks, timer and settings are saved in state.json in this folder.`, a `surface` box with 1 px `line` border holding the directory path in 12.5 px monospace with wrap-anywhere text, and a `Copy path` secondary button. Clicking or activating copies the directory path and shows `Copied` for about 1.5 seconds, then returns to `Copy path`.
 - Footer hint: `Esc returns to the timer.` in 12 px muted text.
@@ -232,7 +232,7 @@ Settings replaces the central content while the title strip and banners remain. 
 Navigation and focus:
 - Opening Settings commits any pending inline edit, sets the view to Settings, and focuses `Back`.
 - Settings focus cycle: `Back` → `Theme` → `Motion` → `Copy path` → wrap; Shift+Tab reverses. Every focused control paints the 2 px `accent` ring.
-- Keys on focused controls: Enter/Space activates Back, Copy path, and toggles Theme or Motion; Left/Right selects Light/Dark or Full/Reduced explicitly.
+- Keys on focused controls: Enter/Space activates Back and Copy path, opens the Theme picker, or toggles Motion; Left/Right selects Full/Reduced explicitly. In the open picker, typing searches, Up/Down moves the highlight, Tab cycles the All/Light/Dark filter, Enter applies the highlighted theme, and Escape closes without changing it.
 - Escape closes Settings and returns focus to the title strip `Settings` button.
 - Global timer and task shortcuts (`A`, `E`, `S`, `B`, `T`, `1/2/3`, arrows, Enter start) are inactive while Settings is open.
 - Pointer clicks on empty Settings background clear focus to None; Tab from None enters at Back.
@@ -264,7 +264,7 @@ Interaction and accessibility:
 
 **Settings focus cycle:** `Back` → `Theme` → `Motion` → `Copy path` → wrap.
 
-**Settings keys:** Enter/Space activates or toggles the focused control; Left/Right chooses Light/Dark or Full/Reduced explicitly; Escape closes to the `Settings` button in the title strip; Tab/Shift+Tab moves the ring.
+**Settings keys:** Enter/Space activates the focused control or opens the Theme picker; Left/Right chooses Full/Reduced explicitly; Escape closes to the `Settings` button in the title strip; Tab/Shift+Tab moves the ring. In the open Theme picker, typing searches, Up/Down moves, Tab cycles All/Light/Dark, Enter applies, Escape closes.
 
 **Main keys from neutral focus:** `A` focus quick-add; `F` open Focus view; `Up`/`Down` select; `Enter`/`Space` start, pause, or resume; `E` edit; `D` toggle done (idle); `Delete` delete selected task (bound task while active stops the timer without logging); `S` stop or skip break; `B` take a Flowtime break when due; `1`/`2`/`3` mode (idle); `T` toggle theme on the main view. Global shortcuts require exact modifiers and are inactive in Settings, Stats, and Focus view.
 
@@ -280,6 +280,6 @@ Plain, specific, quiet. Examples: `No tasks yet. Write down the first thing you 
 
 - Every painted control registers a label, role, enabled state, and selected/checked state through `Response::widget_info` so AccessKit sees it; standard widgets carry their own. Composer Add is `Role::Button`, label `Add task`, with enabled/disabled state. Window buttons are `Role::Button` labelled `Minimize`, `Maximize`/`Restore`, and `Close window`. Segmented tracks use `Role::RadioButton` with selected state. Top-strip `Stats`, `Focus`, and `Settings` are text buttons with their labels and focus rings. Task rows include title and tags in their labels when tags exist; hidden picker rows are absent from AccessKit while active. Focus view's clock exposes clock text plus state line, the 7-day bars expose `YYYY-MM-DD · <duration>`, tower columns expose the day total plus per-segment `{label} {duration}` entries, and the heatmap grid exposes `Past year focus heatmap, {n} active day(s), {total} total`. Focused controls paint a 2 px `accent` ring; selected rows use `surface` plus `line` and a focus ring.
 - All pointer and touch targets are at least 44×44 px, including composer plus/Add, row delete, top-strip nav, Stats range segments, Focus picker rows and buttons, Settings controls, stepper, fold, and window buttons. Invisible resize edges are the deliberate exception sized by the window-behavior spec (5 px strips, 10 px corners).
-- Contrast is checked per palette in both themes and for sampled animated midpoints; text meets 4.5:1 and non-text indicators meet 3:1.
+- Contrast is checked per palette in all 124 themes and for sampled animated midpoints; text meets 4.5:1 and non-text indicators meet 3:1.
 - Reduced motion makes custom and egui animations instant. No state is communicated by motion alone; labels, color, and dial blocks carry the same information.
 - Full screen-reader testing is out of scope; AccessKit semantics, keyboard operation, focus visibility, and contrast are verified.

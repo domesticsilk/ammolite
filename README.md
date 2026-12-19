@@ -1,6 +1,6 @@
 # Ammolite
 
-A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, light and dark themes, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
+A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, 124 built-in themes (44 light, 80 dark) with a searchable picker, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
 
 ![Ammolite in light theme with tasks and the composer](docs/screenshots/02-tasks-light.png)
 
@@ -39,7 +39,7 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
   - Idle-only task picker: heading `Choose a task` followed by open tasks in ledger order as quiet 44 px rows. Clicking a row or pressing Enter on a focused row selects it and starts the timer; Up/Down moves selection. When no open tasks exist it shows `No open tasks. Add one in the timer view.` and Start stays disabled. The picker is completely absent from layout, focus, pointer, and AccessKit while running or paused.
   - `Esc` closes to Main focusing the top-strip `Focus` button. Focus view cycle (visual order, wrapping): idle with open tasks `task picker -> primary`; idle without open tasks `primary`; active `primary -> secondary`; plus the `Take a break` control before primary when the prompt is visible. Shift+Tab reverses.
 - Settings view: a `Settings` button in the title strip replaces the main content while the title strip and banners stay visible. It has three sections:
-  - Appearance: Light or Dark, applied immediately and saved.
+  - Appearance: a searchable theme picker with All/Light/Dark filter over 124 built-in themes, applied immediately and saved.
   - Motion: Full or Reduced. Reduced makes every transition instant, including built-in egui animations.
   - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds.
   - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`) keep the view keyboard operable. The timer keeps running and saving while Settings, Stats, or Focus view is open.
@@ -47,7 +47,7 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
 - Focus time is credited to the selected task and to today's total, and each credited focus stretch also appends an immutable `FocusSession` (local day, credited seconds, task id, tag snapshot, mode). A running timer keeps counting from its real start time if the app is closed and reopened; completion that happened while closed is caught up on the next launch. While a timer is active the window title shows the remaining or elapsed time.
 - Active timers lock task changes (rows, checkboxes, edit, and delete controls are disabled; adding tasks still works). The bound task stays visible while other tasks are locked with the tooltip `Stop the timer to change tasks`.
 - Local persistence: `state.json` is written atomically through `state.json.tmp` and rename. If the file is unreadable or has an unsupported version, it is moved to `state.json.bak`, the app starts fresh, and shows a dismissible recovery banner. A failed save keeps the app usable, shows the OS error in a dismissible banner, and retries on the next change. Older state files without task `tags` or `sessions` load normally without recovery or a backup file; defaults are empty vectors and the new fields are written on the next save. Old task titles are not retroactively parsed for tags until edited; old `day_log` time remains in general totals.
-- Keyboard and mouse operation, 44 px targets (including row delete, composer plus/Add, top-strip nav, window buttons, Stats range, and Settings controls), visible 2 px accent focus rings, light and dark themes, narrow layout below 780 px and two-column layout at or above 780 px. Default window is 430 x 760; minimum is 360 x 520.
+- Keyboard and mouse operation, 44 px targets (including row delete, composer plus/Add, top-strip nav, window buttons, Stats range, and Settings controls), visible 2 px accent focus rings, 124 built-in themes, narrow layout below 780 px and two-column layout at or above 780 px. Default window is 430 x 760; minimum is 360 x 520.
 
 ## Typography and motion
 
@@ -157,8 +157,8 @@ Global shortcuts work from neutral focus on the Main view only and require no mo
 | Context | Key | Action |
 | :--- | :--- | :--- |
 | Any Settings control | `Tab` / `Shift+Tab` | Cycle focus through `Back`, Theme, Motion, `Copy path` (wraps) |
-| Focused control | `Enter` / `Space` | Activate `Back` or `Copy path`; toggle Theme or Motion |
-| Focused Theme track | `Left` / `Right` | Select Light or Dark |
+| Focused control | `Enter` / `Space` | Activate `Back` or `Copy path`; open Theme picker; toggle Motion |
+| Theme picker open | type, `Up` / `Down`, `Tab`, `Enter`, `Esc` | Search, move highlight, cycle All/Light/Dark filter, apply theme, close |
 | Focused Motion track | `Left` / `Right` | Select Full or Reduced |
 | Settings view | `Esc` | Close Settings and return focus to the `Settings` button in the title strip |
 

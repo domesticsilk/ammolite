@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn phase_fill_crossfades_between_accent_and_rest() {
-        for theme in [crate::model::Theme::Light, crate::model::Theme::Dark] {
+        for theme in crate::model::Theme::ALL {
             let p = crate::theme::palette(theme);
             assert_eq!(phase_fill_color(0.0, &p), p.accent);
             assert_eq!(phase_fill_color(1.0, &p), p.rest);

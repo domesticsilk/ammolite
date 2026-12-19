@@ -1,12 +1,16 @@
 use egui::{Context, Event, Key, Modifiers};
 
-use crate::model::{LoadOutcome, StateFile, Store, Task, Theme};
+use crate::model::{LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter};
 use crate::stats::StatsRange;
 use crate::tags;
 use crate::timer::{self, Mode, Notice, Status, Timer};
 
 pub(crate) fn quick_add_id() -> egui::Id {
     egui::Id::unique("ammolite_quick_add")
+}
+
+pub(crate) fn theme_search_id() -> egui::Id {
+    egui::Id::unique("ammolite_theme_search")
 }
 
 pub fn unix_now() -> i64 {
@@ -53,6 +57,51 @@ pub enum Focus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemePicker {
+    pub open: bool,
+    pub query: String,
+    pub filter: ThemeFilter,
+    pub highlight: Option<Theme>,
+    pub(crate) search_focus_pending: bool,
+    pub(crate) scroll_to_highlight: bool,
+}
+
+impl Default for ThemePicker {
+    fn default() -> Self {
+        ThemePicker {
+            open: false,
+            query: String::new(),
+            filter: ThemeFilter::All,
+            highlight: None,
+            search_focus_pending: false,
+            scroll_to_highlight: false,
+        }
+    }
+}
+
+impl ThemePicker {
+    pub fn results(&self) -> Vec<Theme> {
+        Theme::filtered(&self.query, self.filter)
+    }
+
+    pub fn sync_highlight(&mut self, current: Theme) {
+        let results = self.results();
+        if results.is_empty() {
+            self.highlight = None;
+            return;
+        }
+        if self.highlight.is_some_and(|theme| results.contains(&theme)) {
+            return;
+        }
+        self.highlight = Some(if results.contains(&current) {
+            current
+        } else {
+            results[0]
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     pub task_id: u64,
     pub text: String,
@@ -76,6 +125,7 @@ pub struct App {
     pub edit_focus_pending: bool,
     pub reveal_pending: bool,
     pub copied_until: Option<i64>,
+    pub theme_picker: ThemePicker,
     pub(crate) last_theme: Option<Theme>,
     pub(crate) last_reduced_motion: Option<bool>,
     last_title: String,
@@ -104,6 +154,7 @@ impl App {
             edit_focus_pending: false,
             reveal_pending: false,
             copied_until: None,
+            theme_picker: ThemePicker::default(),
             last_theme: None,
             last_reduced_motion: None,
             last_title: String::new(),
@@ -337,11 +388,63 @@ impl App {
     }
 
     pub fn toggle_theme(&mut self) {
-        let next = match self.state.settings.theme {
-            Theme::Light => Theme::Dark,
-            Theme::Dark => Theme::Light,
-        };
+        let next = self.state.settings.theme.toggle_target();
         self.set_theme(next);
+    }
+
+    pub fn open_theme_picker(&mut self, ctx: &Context) {
+        self.theme_picker.open = true;
+        self.theme_picker.query.clear();
+        self.theme_picker.filter = ThemeFilter::All;
+        self.theme_picker.highlight = Some(self.state.settings.theme);
+        self.theme_picker.search_focus_pending = true;
+        self.theme_picker.scroll_to_highlight = true;
+        ctx.memory_mut(|memory| memory.request_focus(theme_search_id()));
+    }
+
+    pub fn close_theme_picker(&mut self, ctx: &Context) {
+        self.theme_picker = ThemePicker::default();
+        self.focus = Focus::SettingsTheme;
+        ctx.memory_mut(|memory| memory.surrender_focus(theme_search_id()));
+    }
+
+    pub fn set_theme_filter(&mut self, filter: ThemeFilter) {
+        if self.theme_picker.filter == filter {
+            return;
+        }
+        self.theme_picker.filter = filter;
+        self.theme_picker.sync_highlight(self.state.settings.theme);
+        self.theme_picker.scroll_to_highlight = true;
+        self.theme_picker.search_focus_pending = true;
+    }
+
+    pub fn cycle_theme_filter(&mut self, dir: i32) {
+        let current = self.theme_picker.filter;
+        let index = ThemeFilter::ALL
+            .iter()
+            .position(|filter| *filter == current)
+            .unwrap_or(0);
+        let next = (index as i32 + dir).rem_euclid(ThemeFilter::ALL.len() as i32) as usize;
+        self.set_theme_filter(ThemeFilter::ALL[next]);
+    }
+
+    pub fn move_theme_highlight(&mut self, delta: i32) {
+        let results = self.theme_picker.results();
+        if results.is_empty() {
+            self.theme_picker.highlight = None;
+            return;
+        }
+        let index = self
+            .theme_picker
+            .highlight
+            .and_then(|theme| results.iter().position(|candidate| *candidate == theme));
+        let next = match index {
+            Some(index) => (index as i32 + delta).rem_euclid(results.len() as i32) as usize,
+            None if delta >= 0 => 0,
+            None => results.len() - 1,
+        };
+        self.theme_picker.highlight = Some(results[next]);
+        self.theme_picker.scroll_to_highlight = true;
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {
@@ -370,6 +473,7 @@ impl App {
         self.view = View::Settings;
         self.focus = Focus::SettingsBack;
         self.copied_until = None;
+        self.theme_picker = ThemePicker::default();
         self.reveal_pending = true;
     }
 
@@ -377,6 +481,7 @@ impl App {
         self.view = View::Main;
         self.focus = Focus::Settings;
         self.copied_until = None;
+        self.theme_picker = ThemePicker::default();
         self.reveal_pending = true;
     }
 
@@ -454,7 +559,7 @@ impl App {
     }
 
     pub fn handle_keys(&mut self, ctx: &Context, now: i64) {
-        if ctx.input(|i| i.pointer.primary_clicked()) {
+        if ctx.input(|i| i.pointer.primary_clicked()) && !self.theme_picker.open {
             self.focus = Focus::None;
             self.reveal_pending = false;
         }
@@ -482,7 +587,9 @@ impl App {
             return;
         }
         if self.view == View::Settings {
-            self.drop_text_events(ctx);
+            if !self.theme_picker.open {
+                self.drop_text_events(ctx);
+            }
             self.route_settings_keys(ctx, now);
             return;
         }
@@ -600,6 +707,10 @@ impl App {
     }
 
     fn route_settings_keys(&mut self, ctx: &Context, now: i64) {
+        if self.theme_picker.open {
+            self.route_theme_picker_keys(ctx);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
             self.close_settings();
             return;
@@ -621,14 +732,9 @@ impl App {
                 }
             }
             Focus::SettingsTheme => {
-                if left {
-                    self.set_theme(Theme::Light);
-                }
-                if right {
-                    self.set_theme(Theme::Dark);
-                }
                 if activate {
-                    self.toggle_theme();
+                    self.open_theme_picker(ctx);
+                    return;
                 }
             }
             Focus::SettingsMotion => {
@@ -649,6 +755,29 @@ impl App {
             _ => {}
         }
         self.normalize_focus(now);
+    }
+
+    fn route_theme_picker_keys(&mut self, ctx: &Context) {
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            self.close_theme_picker(ctx);
+            return;
+        }
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.cycle_theme_filter(if shift_tab { -1 } else { 1 });
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+            self.move_theme_highlight(-1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+            self.move_theme_highlight(1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Enter) {
+            if let Some(theme) = self.theme_picker.highlight {
+                self.set_theme(theme);
+            }
+        }
     }
 
     fn route_stats_keys(&mut self, ctx: &Context, now: i64) {
@@ -852,7 +981,7 @@ impl App {
             if ctx.memory(|m| m.focused()) != Some(id) {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
-        } else if !ctx.input(|i| i.pointer.primary_clicked()) {
+        } else if !self.theme_picker.open && !ctx.input(|i| i.pointer.primary_clicked()) {
             // egui's own focus navigation must not re-focus the add field behind our back.
             ctx.memory_mut(|m| m.stop_text_input());
         }
@@ -2473,14 +2602,27 @@ mod tests {
         app.open_settings(T0);
 
         app.focus = Focus::SettingsTheme;
-        key(&mut app, Key::ArrowRight, T0);
-        assert_eq!(app.state.settings.theme, Theme::Dark);
-        key(&mut app, Key::ArrowLeft, T0);
-        assert_eq!(app.state.settings.theme, Theme::Light);
+        key(&mut app, Key::Enter, T0);
+        assert!(app.theme_picker.open);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::Light));
+        assert_eq!(app.theme_picker.filter, ThemeFilter::All);
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::Dark));
         key(&mut app, Key::Enter, T0);
         assert_eq!(app.state.settings.theme, Theme::Dark);
-        key(&mut app, Key::Space, T0);
-        assert_eq!(app.state.settings.theme, Theme::Light);
+        assert!(app.theme_picker.open);
+        press_tab(&mut app, false);
+        assert_eq!(app.theme_picker.filter, ThemeFilter::Light);
+        app.theme_picker.query = "tokyo".to_owned();
+        app.theme_picker.sync_highlight(app.state.settings.theme);
+        key(&mut app, Key::ArrowDown, T0);
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::TokyoNightDay));
+        key(&mut app, Key::Enter, T0);
+        assert_eq!(app.state.settings.theme, Theme::TokyoNightDay);
+        key(&mut app, Key::Escape, T0);
+        assert!(!app.theme_picker.open);
+        assert_eq!(app.focus, Focus::SettingsTheme);
 
         app.focus = Focus::SettingsMotion;
         key(&mut app, Key::ArrowRight, T0);
@@ -2510,6 +2652,101 @@ mod tests {
         key(&mut app, Key::Enter, T0 + 21);
         assert_eq!(app.view, View::Settings);
         assert_eq!(app.focus, Focus::SettingsBack);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn theme_picker_state_moves_wraps_filters_and_syncs_highlight() {
+        let (mut app, root) = app_with_task("picker-state");
+        let ctx = Context::default();
+        app.set_theme(Theme::TokyoNightDay);
+        app.open_theme_picker(&ctx);
+        assert!(app.theme_picker.open);
+        assert!(app.theme_picker.query.is_empty());
+        assert_eq!(app.theme_picker.filter, ThemeFilter::All);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::TokyoNightDay));
+        assert!(app.theme_picker.search_focus_pending);
+        assert!(app.theme_picker.scroll_to_highlight);
+
+        app.move_theme_highlight(1);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::KanagawaLotus));
+        app.move_theme_highlight(-1);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::TokyoNightDay));
+        app.theme_picker.highlight = Some(Theme::Light);
+        app.move_theme_highlight(-1);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::HighContrastLight));
+        app.move_theme_highlight(1);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::Light));
+
+        app.cycle_theme_filter(1);
+        assert_eq!(app.theme_picker.filter, ThemeFilter::Light);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::Light));
+        app.cycle_theme_filter(-1);
+        assert_eq!(app.theme_picker.filter, ThemeFilter::All);
+        app.set_theme_filter(ThemeFilter::Dark);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::Dark));
+        assert!(app.theme_picker.scroll_to_highlight);
+        assert!(app.theme_picker.search_focus_pending);
+
+        app.theme_picker.query = "tokyo".to_owned();
+        assert_eq!(app.theme_picker.results().len(), 3);
+        app.theme_picker.sync_highlight(Theme::TokyoNightDay);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::TokyoNight));
+        app.set_theme_filter(ThemeFilter::Light);
+        assert_eq!(app.theme_picker.results(), vec![Theme::TokyoNightDay]);
+        assert_eq!(app.theme_picker.highlight, Some(Theme::TokyoNightDay));
+        app.theme_picker.query = "zzzz".to_owned();
+        app.theme_picker.sync_highlight(Theme::TokyoNightDay);
+        assert_eq!(app.theme_picker.highlight, None);
+        app.move_theme_highlight(1);
+        assert_eq!(app.theme_picker.highlight, None);
+
+        app.close_theme_picker(&ctx);
+        assert!(!app.theme_picker.open);
+        assert_eq!(app.focus, Focus::SettingsTheme);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn set_theme_and_global_toggle_clear_notice_and_persist() {
+        let (mut app, root) = app_with_task("theme-persist");
+        app.notice = Some(Notice::CountdownFinished);
+        app.set_theme(Theme::TokyoNightDay);
+        assert_eq!(app.notice, None);
+        assert_eq!(app.state.settings.theme, Theme::TokyoNightDay);
+        match app.store.load() {
+            LoadOutcome::Loaded(state) => {
+                assert_eq!(state.settings.theme, Theme::TokyoNightDay);
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        app.set_theme(Theme::TokyoNightDay);
+        assert_eq!(app.state.settings.theme, Theme::TokyoNightDay);
+
+        app.notice = Some(Notice::CountdownFinished);
+        app.toggle_theme();
+        assert_eq!(app.state.settings.theme, Theme::Dark);
+        assert_eq!(app.notice, None);
+        app.notice = Some(Notice::CountdownFinished);
+        app.set_theme(Theme::Gruvbox);
+        app.toggle_theme();
+        assert_eq!(app.state.settings.theme, Theme::Light);
+        assert_eq!(app.notice, None);
+        match app.store.load() {
+            LoadOutcome::Loaded(state) => {
+                assert_eq!(state.settings.theme, Theme::Light);
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+
+        app.set_theme(Theme::RosePine);
+        app.focus = Focus::None;
+        key(&mut app, Key::T, T0 + 5);
+        assert_eq!(app.state.settings.theme, Theme::Light);
+        app.set_theme(Theme::RosePineDawn);
+        app.focus = Focus::None;
+        key(&mut app, Key::T, T0 + 6);
+        assert_eq!(app.state.settings.theme, Theme::Dark);
         cleanup(&root);
     }
 

@@ -9,11 +9,164 @@ pub const STATE_VERSION: u32 = 1;
 pub const RECOVERY_MESSAGE: &str = "Saved data could not be read, so Ammolite started fresh. The old file is kept as state.json.bak.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "PascalCase")]
+#[repr(usize)]
 pub enum Theme {
     #[default]
+    #[serde(rename = "light", alias = "Light")]
+    Light,
+    #[serde(rename = "dark", alias = "Dark")]
+    Dark,
+    Midnight,
+    Graphite,
+    Lagoon,
+    Navy,
+    Mocha,
+    TokyoNight,
+    Gruvbox,
+    Dracula,
+    Nord,
+    OneDark,
+    Everforest,
+    Kanagawa,
+    RosePine,
+    SolarizedDark,
+    NightOwl,
+    CatppuccinFrappe,
+    CatppuccinMacchiato,
+    Monokai,
+    Palenight,
+    AyuDark,
+    AyuMirage,
+    RosePineMoon,
+    TokyoNightStorm,
+    KanagawaDragon,
+    Nightfox,
+    FlexokiDark,
+    GitHubDark,
+    GitHubDimmed,
+    Zenburn,
+    TomorrowNight,
+    OceanicNext,
+    Horizon,
+    Cobalt2,
+    Synthwave,
+    Moonlight,
+    Poimandres,
+    Oxocarbon,
+    ModusVivendi,
+    Iceberg,
+    DarkModern,
+    Darcula,
+    XcodeDark,
+    MaterialDarker,
+    DoomOne,
+    Sonokai,
+    GruvboxMaterial,
+    Vesper,
+    Andromeda,
+    ShadesOfPurple,
+    Carbonfox,
+    Duskfox,
+    VitesseDark,
+    Paper,
+    Linen,
+    Latte,
+    SolarizedLight,
+    RosePineDawn,
+    GruvboxLight,
+    AyuLight,
+    EverforestLight,
+    TokyoNightDay,
+    KanagawaLotus,
+    OneLight,
+    LightOwl,
+    Dayfox,
+    FlexokiLight,
+    GitHubLight,
+    Tomorrow,
+    IcebergLight,
+    ModusOperandi,
+    SelenizedLight,
+    QuietLight,
+    PaperColor,
+    LightModern,
+    IntelliJLight,
+    XcodeLight,
+    Dawnfox,
+    VitesseLight,
+    GruvboxMaterialLight,
+    Alabaster,
+    MonokaiPro,
+    Everblush,
+    Jellybeans,
+    Srcery,
+    Terafox,
+    EdgeDark,
+    Eighties,
+    Panda,
+    Cyberdream,
+    Mariana,
+    Embark,
+    SpacemacsDark,
+    MelangeDark,
+    EdgeLight,
+    MonokaiProLight,
+    Alucard,
+    Zenbones,
+    SpacemacsLight,
+    Leuven,
+    DoomOneLight,
+    TokyoNightMoon,
+    Nordfox,
+    SelenizedDark,
+    Vague,
+    Moonfly,
+    MaterialOcean,
+    Oldworld,
+    ChallengerDeep,
+    Noctis,
+    AuraDark,
+    Houston,
+    Lackluster,
+    FleetDark,
+    MelangeLight,
+    BlulocoLight,
+    NoctisLux,
+    MinLight,
+    MaterialLighter,
+    HorizonLight,
+    PencilLight,
+    HighContrastDark,
+    HighContrastLight,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeFilter {
+    #[default]
+    All,
     Light,
     Dark,
+}
+
+impl ThemeFilter {
+    pub const ALL: [ThemeFilter; 3] = [ThemeFilter::All, ThemeFilter::Light, ThemeFilter::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeFilter::All => "All",
+            ThemeFilter::Light => "Light",
+            ThemeFilter::Dark => "Dark",
+        }
+    }
+
+    pub fn accepts(self, theme: Theme) -> bool {
+        match self {
+            ThemeFilter::All => true,
+            ThemeFilter::Light => theme.is_light(),
+            ThemeFilter::Dark => theme.is_dark(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +581,119 @@ mod tests {
                 assert_eq!(again.sessions, state.sessions);
             }
             other => panic!("expected Loaded, got {other:?}"),
+        }
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn theme_catalog_has_124_unique_options_in_order_with_light_dark_filters() {
+        assert_eq!(STATE_VERSION, 1);
+        assert_eq!(Theme::ALL.len(), 124);
+        assert_eq!(Theme::default(), Theme::Light);
+        let mut labels = std::collections::BTreeSet::new();
+        for (index, theme) in Theme::ALL.into_iter().enumerate() {
+            assert_eq!(theme as usize, index);
+            let label = theme.label();
+            assert!(!label.is_empty());
+            assert!(!label.contains('\u{2014}'), "{label}");
+            assert!(labels.insert(label), "duplicate label {label}");
+        }
+        assert_eq!(
+            Theme::ALL.iter().filter(|theme| theme.is_light()).count(),
+            44
+        );
+        assert_eq!(
+            Theme::ALL.iter().filter(|theme| theme.is_dark()).count(),
+            80
+        );
+        assert!(Theme::Light.is_light());
+        assert!(Theme::Dark.is_dark());
+        assert_eq!(Theme::Light.toggle_target(), Theme::Dark);
+        assert_eq!(Theme::Dark.toggle_target(), Theme::Light);
+        assert_eq!(Theme::TokyoNight.toggle_target(), Theme::Light);
+        assert_eq!(Theme::Latte.toggle_target(), Theme::Dark);
+
+        assert_eq!(Theme::filtered("", ThemeFilter::All), Theme::ALL);
+        assert_eq!(Theme::filtered("", ThemeFilter::Light).len(), 44);
+        assert_eq!(Theme::filtered("", ThemeFilter::Dark).len(), 80);
+        for theme in Theme::filtered("", ThemeFilter::Light) {
+            assert!(theme.is_light());
+        }
+        for theme in Theme::filtered("", ThemeFilter::Dark) {
+            assert!(theme.is_dark());
+        }
+        assert_eq!(
+            ThemeFilter::ALL.map(ThemeFilter::label),
+            ["All", "Light", "Dark"]
+        );
+    }
+
+    #[test]
+    fn theme_search_matches_labels_and_variant_names_case_insensitively() {
+        let tokyo = Theme::filtered("  TOKYO  ", ThemeFilter::All);
+        for expected in [
+            Theme::TokyoNight,
+            Theme::TokyoNightStorm,
+            Theme::TokyoNightDay,
+            Theme::TokyoNightMoon,
+        ] {
+            assert!(tokyo.contains(&expected), "{expected:?}");
+        }
+        assert!(tokyo.contains(&Theme::TokyoNightMoon));
+        assert_eq!(
+            Theme::filtered("tokyo", ThemeFilter::Light),
+            vec![Theme::TokyoNightDay]
+        );
+        assert!(Theme::filtered("tokyo", ThemeFilter::Dark)
+            .iter()
+            .all(|t| t.is_dark()));
+        assert_eq!(
+            Theme::filtered("rose pine", ThemeFilter::All),
+            vec![Theme::RosePine, Theme::RosePineMoon, Theme::RosePineDawn]
+        );
+        assert!(Theme::filtered("frappé", ThemeFilter::All).contains(&Theme::CatppuccinFrappe));
+        assert!(Theme::filtered("no-such-theme", ThemeFilter::All).is_empty());
+    }
+
+    #[test]
+    fn theme_serde_preserves_legacy_lowercase_and_round_trips_all_variants() {
+        assert_eq!(serde_json::to_string(&Theme::Light).unwrap(), "\"light\"");
+        assert_eq!(serde_json::to_string(&Theme::Dark).unwrap(), "\"dark\"");
+        assert_eq!(
+            serde_json::to_string(&Theme::TokyoNight).unwrap(),
+            "\"TokyoNight\""
+        );
+        for theme in Theme::ALL {
+            let json = serde_json::to_string(&theme).unwrap();
+            let back: Theme = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, theme, "{json}");
+        }
+        assert_eq!(
+            serde_json::from_str::<Theme>("\"light\"").unwrap(),
+            Theme::Light
+        );
+        assert_eq!(
+            serde_json::from_str::<Theme>("\"dark\"").unwrap(),
+            Theme::Dark
+        );
+
+        let dir = temp_dir("legacy-theme");
+        for (raw, expected) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+            let store = Store::from_dir(dir.clone());
+            let mut value = serde_json::to_value(StateFile {
+                settings: Settings {
+                    theme: expected,
+                    ..Settings::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+            value["settings"]["theme"] = serde_json::Value::String(raw.to_owned());
+            std::fs::write(&store.path, serde_json::to_vec(&value).unwrap()).unwrap();
+            match store.load() {
+                LoadOutcome::Loaded(loaded) => assert_eq!(loaded.settings.theme, expected),
+                other => panic!("expected Loaded, got {other:?}"),
+            }
         }
         cleanup(&dir);
     }

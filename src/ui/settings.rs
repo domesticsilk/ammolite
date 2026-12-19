@@ -1,12 +1,16 @@
+use std::sync::Arc;
+
 use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
-    Align, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+    Align, Align2, Color32, Context, CornerRadius, CursorIcon, Frame, Galley, Label, Layout,
+    Margin, Order, Painter, Pos2, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo,
 };
 
 use crate::app::{App, Focus};
-use crate::model::Theme;
+use crate::model::{Theme, ThemeFilter};
 use crate::theme::{font, mono, Palette, Weight};
 use crate::ui::{column_layout, view_entry, widgets};
 
@@ -73,13 +77,8 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     header(ui, app, width, p);
     rule(ui, width, p);
     section(ui, "Appearance", p, |ui| {
-        field(
-            ui,
-            "Theme",
-            "Warm paper for daylight, dim room for night.",
-            p,
-        );
-        appearance_track(ui, app, width, p);
+        field(ui, "Theme", "Light, Dark, or any of 122 Maia palettes.", p);
+        appearance_picker(ui, app, width, p);
     });
     rule(ui, width, p);
     section(ui, "Motion", p, |ui| {
@@ -177,29 +176,458 @@ fn field(ui: &mut Ui, label: &str, description: &str, p: &Palette) {
     ui.add_space(12.0);
 }
 
-fn appearance_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
-    let focused = app.focus == Focus::SettingsTheme;
-    let (rect, chosen) = widgets::segmented_track(
-        ui,
-        width,
-        &[
-            ("Light", app.state.settings.theme == Theme::Light),
-            ("Dark", app.state.settings.theme == Theme::Dark),
-        ],
-        focused,
-        p,
+const THEME_ROW_HEIGHT: f32 = 44.0;
+const THEME_ROW_GAP: f32 = 6.0;
+const THEME_POPUP_PAD: f32 = 12.0;
+const THEME_POPUP_GAP: f32 = 8.0;
+const THEME_POPUP_MAX_ROWS: usize = 6;
+
+fn appearance_picker(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let rect = theme_trigger(ui, app, width, p);
+    if app.theme_picker.open {
+        theme_popup(ui.ctx(), app, rect, p);
+    }
+}
+
+fn paint_swatch(painter: &Painter, rect: Rect, palette: &Palette) {
+    let radius = CornerRadius::same(4);
+    painter.rect_filled(rect, radius, palette.bg);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, palette.line),
+        StrokeKind::Inside,
     );
+    let inner = rect.shrink(rect.width() * 0.2);
+    let bar_h = (inner.height() * 0.2).clamp(1.5, 3.0);
+    let gap = bar_h * 0.7;
+    let total = bar_h * 3.0 + gap * 2.0;
+    let top = inner.center().y - total / 2.0;
+    for (index, color) in [palette.accent, palette.rest, palette.ink]
+        .into_iter()
+        .enumerate()
+    {
+        let y = top + index as f32 * (bar_h + gap);
+        let bar = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), bar_h));
+        painter.rect_filled(bar, CornerRadius::same(1), color);
+    }
+}
+
+fn single_line(
+    ui: &Ui,
+    text: &str,
+    font_id: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::simple(text.to_owned(), font_id, color, width.max(1.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
+fn theme_trigger(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) -> Rect {
+    let focused = app.focus == Focus::SettingsTheme;
+    let open = app.theme_picker.open;
+    let theme = app.state.settings.theme;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    painter.rect_filled(rect, radius, p.surface);
+    let border_t = if open { 0.5 } else { hover_t.max(press_t) };
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, widgets::mix(p.line, p.ink_muted, border_t)),
+        StrokeKind::Inside,
+    );
+    if focused && !open {
+        widgets::focus_ring(painter, rect, 6, p);
+    }
+
+    let swatch = Rect::from_min_size(
+        Pos2::new(rect.left() + 12.0, rect.center().y - 14.0),
+        Vec2::splat(28.0),
+    );
+    paint_swatch(painter, swatch, p);
+
+    let text_x = swatch.right() + 10.0;
+    let chevron_x = rect.right() - 20.0;
+    let text_width = (chevron_x - 14.0 - text_x).max(1.0);
+    let galley = single_line(
+        ui,
+        theme.label(),
+        font(Weight::Semibold, 15.0),
+        p.ink,
+        text_width,
+    );
+    painter.galley(
+        Pos2::new(text_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.ink,
+    );
+
+    let cy = rect.center().y;
+    let stroke = Stroke::new(1.5, p.ink_muted);
+    let points = if open {
+        [
+            Pos2::new(chevron_x - 5.0, cy + 2.5),
+            Pos2::new(chevron_x, cy - 3.0),
+            Pos2::new(chevron_x + 5.0, cy + 2.5),
+        ]
+    } else {
+        [
+            Pos2::new(chevron_x - 5.0, cy - 2.5),
+            Pos2::new(chevron_x, cy + 3.0),
+            Pos2::new(chevron_x + 5.0, cy - 2.5),
+        ]
+    };
+    painter.line_segment([points[0], points[1]], stroke);
+    painter.line_segment([points[1], points[2]], stroke);
+
+    let a11y = format!("Theme: {}", theme.label());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &a11y));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let clicked = response.clicked();
     if focused {
         app.reveal_focus(ui, rect);
     }
-    if let Some(index) = chosen {
-        app.set_theme(if index == 0 {
-            Theme::Light
-        } else {
-            Theme::Dark
-        });
+    if clicked {
         app.focus = Focus::SettingsTheme;
+        if open {
+            app.close_theme_picker(ui.ctx());
+        } else {
+            app.open_theme_picker(ui.ctx());
+        }
     }
+    rect
+}
+
+fn filter_button(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    width: f32,
+    p: &Palette,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, THEME_ROW_HEIGHT), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(4);
+    let text_color = if active {
+        let fill = crate::motion::mix_state(
+            p.ink,
+            widgets::mix(p.ink, p.bg, 0.08),
+            widgets::mix(p.ink, p.bg, 0.18),
+            hover_t,
+            press_t,
+        );
+        painter.rect_filled(rect, radius, fill);
+        p.bg
+    } else {
+        let t = hover_t.max(press_t);
+        if t > 0.0 {
+            painter.rect_filled(rect, radius, widgets::mix(p.surface, p.bg, t));
+        }
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, widgets::mix(p.line, p.ink_muted, hover_t)),
+            StrokeKind::Inside,
+        );
+        crate::motion::mix_state(p.ink_muted, p.ink, p.ink, hover_t, press_t)
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font(
+            if active {
+                Weight::Semibold
+            } else {
+                Weight::Medium
+            },
+            13.5,
+        ),
+        text_color,
+    );
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, active, label));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn theme_row(
+    ui: &mut Ui,
+    theme: Theme,
+    current: bool,
+    highlighted: bool,
+    width: f32,
+    p: &Palette,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, THEME_ROW_HEIGHT), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(4);
+    let base_t = if current { 0.55 } else { 0.0 };
+    let state_t = hover_t.max(press_t);
+    let fill_t = base_t + (1.0 - base_t) * 0.45 * state_t;
+    if fill_t > 0.0 {
+        painter.rect_filled(rect, radius, widgets::mix(p.surface, p.bg, fill_t));
+    }
+    if state_t > 0.0 {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, widgets::mix(p.line, p.ink_muted, state_t)),
+            StrokeKind::Inside,
+        );
+    }
+    if current {
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.left() + 3.0, rect.top() + 9.0),
+            Vec2::new(2.0, rect.height() - 18.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(1), p.accent);
+    }
+
+    let swatch = Rect::from_min_size(
+        Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
+        Vec2::splat(20.0),
+    );
+    paint_swatch(painter, swatch, &crate::theme::palette(theme));
+
+    let text_x = swatch.right() + 8.0;
+    let text_width = (rect.right() - 18.0 - text_x).max(1.0);
+    let weight = if current {
+        Weight::Semibold
+    } else {
+        Weight::Medium
+    };
+    let galley = single_line(ui, theme.label(), font(weight, 13.0), p.ink, text_width);
+    painter.galley(
+        Pos2::new(text_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.ink,
+    );
+
+    if current {
+        let cx = rect.right() - 12.0;
+        let cy = rect.center().y;
+        let stroke = Stroke::new(1.5, p.ink);
+        painter.line_segment(
+            [Pos2::new(cx - 4.5, cy), Pos2::new(cx - 1.0, cy + 3.5)],
+            stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(cx - 1.0, cy + 3.5), Pos2::new(cx + 4.5, cy - 3.5)],
+            stroke,
+        );
+    }
+    if highlighted {
+        widgets::focus_ring(painter, rect, 4, p);
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, current, theme.label()));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
+    let outer_width = anchor.width();
+    let inner_width = (outer_width - THEME_POPUP_PAD * 2.0).max(120.0);
+    let content_rect = ctx.content_rect();
+    let pos = Pos2::new(anchor.left(), anchor.bottom() + 6.0);
+    let available = (content_rect.bottom() - 12.0 - pos.y).max(0.0);
+    let chrome = THEME_POPUP_PAD * 2.0
+        + THEME_ROW_HEIGHT
+        + THEME_POPUP_GAP
+        + THEME_ROW_HEIGHT
+        + THEME_POPUP_GAP;
+    let list_space = (available - chrome).max(THEME_ROW_HEIGHT);
+    let max_rows = (((list_space + THEME_ROW_GAP) / (THEME_ROW_HEIGHT + THEME_ROW_GAP)).floor()
+        as usize)
+        .clamp(1, THEME_POPUP_MAX_ROWS);
+
+    egui::Area::new(egui::Id::unique("ammolite_theme_picker"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .constrain_to(content_rect)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(p.surface)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(6)
+                .inner_margin(Margin::same(THEME_POPUP_PAD as i8))
+                .show(ui, |ui| {
+                    ui.set_width(inner_width);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                    let pending_focus = app.theme_picker.search_focus_pending;
+                    let search_output = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(inner_width, THEME_ROW_HEIGHT),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                egui::TextEdit::singleline(&mut app.theme_picker.query)
+                                    .id(crate::app::theme_search_id())
+                                    .hint_text(
+                                        RichText::new("Search themes…")
+                                            .font(font(Weight::Medium, 14.0))
+                                            .color(p.ink_muted),
+                                    )
+                                    .font(font(Weight::Medium, 14.0))
+                                    .text_color(p.ink)
+                                    .align(Align2::LEFT_CENTER)
+                                    // Tab cycles the theme filter; stop egui focus navigation from taking the search field.
+                                    .lock_focus(true)
+                                    .frame(
+                                        Frame::NONE
+                                            .fill(p.bg)
+                                            .stroke(Stroke::new(1.0, p.line))
+                                            .corner_radius(4),
+                                    )
+                                    .margin(Margin::symmetric(10, 11))
+                                    .desired_width(inner_width)
+                                    .min_size(Vec2::new(inner_width, THEME_ROW_HEIGHT))
+                                    .show(ui)
+                            },
+                        )
+                        .inner;
+                    let search_response = search_output.response.response;
+                    if pending_focus {
+                        search_response.request_focus();
+                        if !ui.is_sizing_pass() || search_response.has_focus() {
+                            app.theme_picker.search_focus_pending = false;
+                        }
+                    }
+                    if search_response.changed() {
+                        app.theme_picker.sync_highlight(app.state.settings.theme);
+                        app.theme_picker.scroll_to_highlight = true;
+                    }
+
+                    ui.add_space(THEME_POPUP_GAP);
+                    let current_filter = app.theme_picker.filter;
+                    let mut chosen_filter = None;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_width, THEME_ROW_HEIGHT),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let filter_width = (inner_width - 12.0) / 3.0;
+                            for filter in ThemeFilter::ALL {
+                                let response = filter_button(
+                                    ui,
+                                    filter.label(),
+                                    filter == current_filter,
+                                    filter_width,
+                                    p,
+                                );
+                                if response.clicked() {
+                                    chosen_filter = Some(filter);
+                                }
+                            }
+                        },
+                    );
+                    if let Some(filter) = chosen_filter {
+                        app.theme_picker.search_focus_pending = true;
+                        app.set_theme_filter(filter);
+                    }
+
+                    ui.add_space(THEME_POPUP_GAP);
+                    let results = app.theme_picker.results();
+                    let total_rows = results.len().div_ceil(2);
+                    let visible_rows = total_rows.clamp(1, max_rows);
+                    let list_height = if results.is_empty() {
+                        THEME_ROW_HEIGHT
+                    } else {
+                        visible_rows as f32 * THEME_ROW_HEIGHT
+                            + visible_rows.saturating_sub(1) as f32 * THEME_ROW_GAP
+                    };
+                    let scroll_to = app.theme_picker.scroll_to_highlight;
+                    let highlight = app.theme_picker.highlight;
+                    let selected_theme = app.state.settings.theme;
+                    let mut chosen_theme = None;
+                    let mut scrolled = false;
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_width, list_height),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ScrollArea::vertical()
+                                .id_salt("theme_picker_list")
+                                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                                .max_height(list_height)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_width);
+                                    ui.spacing_mut().item_spacing.y = THEME_ROW_GAP;
+                                    if results.is_empty() {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(inner_width, THEME_ROW_HEIGHT),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rect.left() + 6.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            "No themes match.",
+                                            font(Weight::Medium, 13.5),
+                                            p.ink_muted,
+                                        );
+                                        return;
+                                    }
+                                    let column_gap = 8.0;
+                                    let column_width = (inner_width - column_gap) / 2.0;
+                                    for row in 0..total_rows {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(inner_width, THEME_ROW_HEIGHT),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = column_gap;
+                                                for column in 0..2 {
+                                                    let Some(theme) =
+                                                        results.get(row * 2 + column).copied()
+                                                    else {
+                                                        continue;
+                                                    };
+                                                    let response = theme_row(
+                                                        ui,
+                                                        theme,
+                                                        theme == selected_theme,
+                                                        highlight == Some(theme),
+                                                        column_width,
+                                                        p,
+                                                    );
+                                                    if response.clicked() {
+                                                        chosen_theme = Some(theme);
+                                                    }
+                                                    if highlight == Some(theme) && scroll_to {
+                                                        response.scroll_to_me(Some(Align::Center));
+                                                        scrolled = true;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                });
+                        },
+                    );
+
+                    if let Some(theme) = chosen_theme {
+                        app.theme_picker.highlight = Some(theme);
+                        app.theme_picker.search_focus_pending = true;
+                        app.set_theme(theme);
+                    }
+                    if scroll_to && (scrolled || results.is_empty() || highlight.is_none()) {
+                        app.theme_picker.scroll_to_highlight = false;
+                    }
+                });
+        });
 }
 
 fn motion_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {

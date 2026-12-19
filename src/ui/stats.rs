@@ -966,7 +966,7 @@ mod tests {
 
     #[test]
     fn tower_color_cycle_pairs_meet_aa_and_fills_stay_distinct() {
-        for theme in [Theme::Light, Theme::Dark] {
+        for theme in Theme::ALL {
             let p = palette(theme);
             let colors: Vec<_> = (0..6).map(|index| tower_color(index, &p)).collect();
             for (index, &(fill, text)) in colors.iter().enumerate() {
@@ -1109,7 +1109,7 @@ mod tests {
 
     #[test]
     fn heat_fill_levels_are_distinct_in_both_themes() {
-        for theme in [Theme::Light, Theme::Dark] {
+        for theme in Theme::ALL {
             let p = palette(theme);
             let fills: Vec<_> = (0..=4).map(|level| heat_fill(level, &p)).collect();
             for i in 0..fills.len() {

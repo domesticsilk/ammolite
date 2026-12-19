@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn sampled_widget_state_colors_meet_wcag_aa() {
-        for theme in [Theme::Light, Theme::Dark] {
+        for theme in Theme::ALL {
             let p = palette(theme);
             for hover_t in SAMPLES {
                 for press_t in SAMPLES {
@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn interactive_text_states_meet_wcag_aa() {
-        for theme in [Theme::Light, Theme::Dark] {
+        for theme in Theme::ALL {
             let p = palette(theme);
             for (label, fill) in [
                 ("primary rest", p.accent),

@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn window_glyphs_keep_contrast_across_interpolated_states() {
-        for theme in [Theme::Light, Theme::Dark] {
+        for theme in Theme::ALL {
             let p = palette(theme);
             for hover_t in SAMPLES {
                 for press_t in SAMPLES {
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn window_glyph_endpoints_meet_text_contrast() {
-        for theme in [Theme::Light, Theme::Dark] {
+        for theme in Theme::ALL {
             let p = palette(theme);
             for (label, fg, bg) in [
                 ("minimize rest", p.ink, p.bg),
