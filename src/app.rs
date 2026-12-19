@@ -723,11 +723,9 @@ impl App {
                     self.toggle_primary(now);
                 }
             }
-            Focus::FocusModeSecondary => {
-                if consume_activate(ctx) {
-                    self.stop_timer(now);
-                    self.focus = Focus::FocusModePrimary;
-                }
+            Focus::FocusModeSecondary if consume_activate(ctx) => {
+                self.stop_timer(now);
+                self.focus = Focus::FocusModePrimary;
             }
             _ => {}
         }

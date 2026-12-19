@@ -371,8 +371,10 @@ mod tests {
     fn old_state_without_tags_and_sessions_loads_with_empty_defaults() {
         let dir = temp_dir("old-tags-sessions");
         let store = Store::from_dir(dir.clone());
-        let mut state = StateFile::default();
-        state.next_id = 3;
+        let mut state = StateFile {
+            next_id: 3,
+            ..Default::default()
+        };
         state.tasks.push(Task {
             id: 1,
             title: "Tagged".to_owned(),

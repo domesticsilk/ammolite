@@ -108,14 +108,14 @@ fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 3]) -
         );
         let row2_top = row1_bottom;
         let mut x = rect.left();
-        for button in nav.iter().copied() {
+        for &button in &nav {
             push_drag(&mut drag_regions, x, button.left(), row2_top, rect.bottom());
             x = button.right();
         }
         push_drag(&mut drag_regions, x, rect.right(), row2_top, rect.bottom());
     } else {
         let mut x = rect.left();
-        for button in nav.iter().copied() {
+        for &button in &nav {
             push_drag(
                 &mut drag_regions,
                 x,
@@ -364,7 +364,7 @@ mod tests {
         let (strip, layout) = layout_at(360.0, FOCUS);
         assert!(layout.two_row);
         assert_eq!(layout.nav[2].right(), 360.0 - SIDE_INSET);
-        for nav in layout.nav.iter().copied() {
+        for &nav in &layout.nav {
             assert_eq!(nav.top(), ROW_HEIGHT);
             assert_eq!(nav.bottom(), ROW_HEIGHT * 2.0);
         }
@@ -387,7 +387,7 @@ mod tests {
             let (strip, layout) = layout_at(width, FOCUS);
             assert!(layout.two_row);
             assert_eq!(layout.nav[2].right(), width - SIDE_INSET);
-            for nav in layout.nav.iter().copied() {
+            for &nav in &layout.nav {
                 assert_eq!(nav.top(), ROW_HEIGHT);
             }
             assert_nav_geometry(strip, &layout);
@@ -403,7 +403,7 @@ mod tests {
         let (strip, layout) = layout_at(600.0, FOCUS);
         assert!(!layout.two_row);
         assert_eq!(layout.nav[2].right(), 600.0 - window::BUTTONS_WIDTH - 8.0);
-        for nav in layout.nav.iter().copied() {
+        for &nav in &layout.nav {
             assert_eq!(nav.top(), 0.0);
             assert_eq!(nav.bottom(), ROW_HEIGHT);
         }

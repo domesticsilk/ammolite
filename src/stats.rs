@@ -335,13 +335,15 @@ mod tests {
     #[test]
     fn ties_sort_by_tag_label_and_untagged_last() {
         let now = local_ts(2026, 1, 3);
-        let mut state = StateFile::default();
-        state.sessions = vec![
-            session("2026-01-03", 60, &["beta"]),
-            session("2026-01-03", 60, &[]),
-            session("2026-01-03", 120, &["gamma"]),
-            session("2026-01-03", 60, &["alpha"]),
-        ];
+        let state = StateFile {
+            sessions: vec![
+                session("2026-01-03", 60, &["beta"]),
+                session("2026-01-03", 60, &[]),
+                session("2026-01-03", 120, &["gamma"]),
+                session("2026-01-03", 60, &["alpha"]),
+            ],
+            ..Default::default()
+        };
         let summary = summarize(&state, StatsRange::Today, now);
         assert_eq!(
             summary.rows,
