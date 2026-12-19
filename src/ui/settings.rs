@@ -9,9 +9,10 @@ use egui::{
     Vec2, WidgetInfo,
 };
 
-use crate::app::{App, Focus};
+use crate::app::{count_label, App, Focus, TransferStatus};
 use crate::model::{Theme, ThemeFilter};
 use crate::theme::{font, mono, Palette, Weight};
+use crate::timer::fmt_total;
 use crate::ui::{column_layout, view_entry, widgets};
 
 pub fn settings(
@@ -99,6 +100,14 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             p,
         );
         save_location(ui, app, now, width, p);
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Export and import",
+            "Save everything to one JSON file, or replace the current data with an export. Import backs up the current data first and needs the timer stopped.",
+            p,
+        );
+        transfer_controls(ui, app, now, width, p);
     });
     ui.add(
         Label::new(
@@ -694,5 +703,249 @@ fn save_location(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     if clicked {
         app.copy_path(ui.ctx(), now);
         app.focus = Focus::SettingsCopy;
+    }
+}
+
+fn transfer_controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let import_enabled = !app.timer_active();
+    let export_focused = app.focus == Focus::SettingsExport;
+    let import_focused = app.focus == Focus::SettingsImport;
+    let mut export_rect = Rect::NOTHING;
+    let mut import_rect = Rect::NOTHING;
+    let mut export_clicked = false;
+    let mut import_clicked = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 44.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let response = widgets::button(
+                ui,
+                "Export",
+                widgets::Kind::Secondary,
+                export_focused,
+                true,
+                p,
+            );
+            export_rect = response.rect;
+            export_clicked = response.clicked();
+            let response = widgets::button(
+                ui,
+                "Import",
+                widgets::Kind::Secondary,
+                import_focused,
+                import_enabled,
+                p,
+            );
+            import_rect = response.rect;
+            import_clicked = response.clicked();
+        },
+    );
+    if export_focused {
+        app.reveal_focus(ui, export_rect);
+    }
+    if import_focused {
+        app.reveal_focus(ui, import_rect);
+    }
+    if export_clicked {
+        app.focus = Focus::SettingsExport;
+        app.export_dialog(now);
+    }
+    if import_clicked {
+        app.focus = Focus::SettingsImport;
+        app.import_dialog();
+    }
+
+    if let Some(pending) = app.pending_import.clone() {
+        ui.add_space(12.0);
+        pending_import_box(ui, app, now, width, &pending, p);
+    }
+
+    if let Some(status) = &app.transfer_status {
+        let (text, color) = match status {
+            TransferStatus::Ok(text) => (text, p.ink_muted),
+            TransferStatus::Err(text) => (text, p.danger),
+        };
+        ui.add_space(12.0);
+        ui.add(
+            Label::new(
+                RichText::new(text)
+                    .font(font(Weight::Medium, 12.5))
+                    .color(color),
+            )
+            .wrap(),
+        );
+    }
+}
+
+fn pending_import_box(
+    ui: &mut Ui,
+    app: &mut App,
+    now: i64,
+    width: f32,
+    pending: &crate::app::PendingImport,
+    p: &Palette,
+) {
+    let file_name = pending
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| pending.path.display().to_string());
+    let summary = pending.summary;
+    let confirm_focused = app.focus == Focus::SettingsImportConfirm;
+    let cancel_focused = app.focus == Focus::SettingsImportCancel;
+    let mut confirm_rect = Rect::NOTHING;
+    let mut cancel_rect = Rect::NOTHING;
+    let mut confirm_clicked = false;
+    let mut cancel_clicked = false;
+
+    Frame::NONE
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(12, 12))
+        .show(ui, |ui| {
+            ui.set_width((width - 24.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add(
+                Label::new(
+                    RichText::new(format!("Replace current data with {file_name}?"))
+                        .font(font(Weight::Semibold, 15.0))
+                        .color(p.ink),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "{} ({} open), {} and {} of focus. The current data is backed up in the save folder first.",
+                        count_label(summary.tasks, "task"),
+                        summary.open_tasks,
+                        count_label(summary.sessions, "session"),
+                        fmt_total(summary.focus_secs),
+                    ))
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new((width - 24.0).max(0.0), 44.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let response = widgets::button(
+                        ui,
+                        "Replace data",
+                        widgets::Kind::Primary,
+                        confirm_focused,
+                        true,
+                        p,
+                    );
+                    confirm_rect = response.rect;
+                    confirm_clicked = response.clicked();
+                    let response = widgets::button(
+                        ui,
+                        "Cancel",
+                        widgets::Kind::Secondary,
+                        cancel_focused,
+                        true,
+                        p,
+                    );
+                    cancel_rect = response.rect;
+                    cancel_clicked = response.clicked();
+                },
+            );
+        });
+
+    if confirm_focused {
+        app.reveal_focus(ui, confirm_rect);
+    }
+    if cancel_focused {
+        app.reveal_focus(ui, cancel_rect);
+    }
+    if confirm_clicked {
+        app.confirm_import(now);
+    }
+    if cancel_clicked {
+        app.cancel_import();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{PendingImport, TransferStatus};
+    use crate::model::{StateFile, Store};
+    use crate::transfer::ImportSummary;
+
+    #[test]
+    fn data_section_renders_export_import_and_confirmation_at_narrow_width() {
+        let dir =
+            std::env::temp_dir().join(format!("ammolite-test-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::new(Store::from_dir(dir.clone()), 1_700_000_000);
+        app.open_settings(1_700_000_000);
+        app.pending_import = Some(PendingImport {
+            path: dir.join("ammolite-export-2026-12-19.json"),
+            state: StateFile::default(),
+            summary: ImportSummary {
+                tasks: 3,
+                open_tasks: 2,
+                sessions: 5,
+                focus_secs: 5400,
+            },
+        });
+        app.focus = Focus::SettingsImportCancel;
+        app.transfer_status = Some(TransferStatus::Err("Example failure.".to_owned()));
+
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = crate::theme::palette(app.state.settings.theme);
+        // The first pass sizes the area; shapes land on the second.
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::unique("settings-test")).show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    content(ui, &mut app, 1_700_000_000, 320.0, &p);
+                });
+            });
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        for expected in [
+            "Export and import",
+            "Export",
+            "Import",
+            "Replace data",
+            "Cancel",
+            "Example failure.",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "missing {expected:?} in {texts:?}"
+            );
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Replace current data with")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("3 tasks (2 open)")),
+            "{texts:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

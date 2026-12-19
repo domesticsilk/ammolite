@@ -1,6 +1,6 @@
 # Ammolite
 
-A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, 124 built-in themes (44 light, 80 dark) with a searchable picker, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
+A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/eframe as one borderless native window, with local JSON persistence, one-file export and import, 124 built-in themes (44 light, 80 dark) with a searchable picker, task tags, a hybrid Stats view with weekly task towers and a past-year heatmap, a Focus view, and a small in-window Settings view.
 
 ![Ammolite in light theme with tasks and the composer](docs/screenshots/02-tasks-light.png)
 
@@ -41,8 +41,8 @@ A quiet, tactile desktop focus timer and task ledger. Built with Rust and egui/e
 - Settings view: a `Settings` button in the title strip replaces the main content while the title strip and banners stay visible. It has three sections:
   - Appearance: a searchable theme picker with All/Light/Dark filter over 124 built-in themes, applied immediately and saved.
   - Motion: Full or Reduced. Reduced makes every transition instant, including built-in egui animations.
-  - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds.
-  - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`) keep the view keyboard operable. The timer keeps running and saving while Settings, Stats, or Focus view is open.
+  - Data: shows the save folder and a `Copy path` button that copies the folder and shows `Copied` for about 1.5 seconds. `Export` writes everything (tasks, sessions, day totals, settings) to one JSON file through the native save dialog; the timer is stored idle, never running. `Import` reads an export (or a bare `state.json` copy) through the native open dialog, validates it, and shows what it contains before anything changes; confirming first backs the current data up in the save folder as `state-before-import-YYYYMMDD-HHMMSS.json`, then replaces it. Import is disabled while a timer is running, and invalid files are rejected with a reason and change nothing.
+  - `Back`, `Esc`, and the focus ring cycle (`Back`, Theme, Motion, `Copy path`, `Export`, `Import`, plus `Replace data` and `Cancel` while an import waits for confirmation) keep the view keyboard operable. `Esc` cancels a pending import before it closes Settings, and the confirmation starts focused on `Cancel`. The timer keeps running and saving while Settings, Stats, or Focus view is open.
 - Borderless window chrome: the app uses a custom title strip instead of OS decorations. The strip is 88 px tall below 600 px window width (two 44 px rows) and 44 px tall at 600 px and wider, with a 1 px hairline. Dragging anywhere on the strip outside the nav and window buttons moves the window; double-clicking toggles maximize and restore. Minimize, Maximize/Restore, and Close are 44 x 44 painted buttons (pointer and AccessKit, outside the Tab ring), and invisible 5 px edge and 10 px corner zones resize the window with matching cursors.
 - Focus time is credited to the selected task and to today's total, and each credited focus stretch also appends an immutable `FocusSession` (local day, credited seconds, task id, tag snapshot, mode). A running timer keeps counting from its real start time if the app is closed and reopened; completion that happened while closed is caught up on the next launch. While a timer is active the window title shows the remaining or elapsed time.
 - Active timers lock task changes (rows, checkboxes, edit, and delete controls are disabled; adding tasks still works). The bound task stays visible while other tasks are locked with the tooltip `Stop the timer to change tasks`.
@@ -87,7 +87,7 @@ Ammolite stores everything in one local JSON file and never uses the network. Th
 - Windows: `%APPDATA%\ammolite\data\state.json`
 - Override: set `AMMOLITE_DATA_DIR` to a directory, and Ammolite reads and writes `state.json` there.
 
-Backups from recovery are written next to it as `state.json.bak`.
+Backups from recovery are written next to it as `state.json.bak`. An export file wraps the same state with a small header (`app`, `export_version`, `exported_at`); importing one replaces the current data after writing a `state-before-import-YYYYMMDD-HHMMSS.json` backup next to `state.json`, which can itself be imported to undo. There is no merge: an import is a restore, not a sync.
 
 ## Shortcuts
 
@@ -156,11 +156,11 @@ Global shortcuts work from neutral focus on the Main view only and require no mo
 
 | Context | Key | Action |
 | :--- | :--- | :--- |
-| Any Settings control | `Tab` / `Shift+Tab` | Cycle focus through `Back`, Theme, Motion, `Copy path` (wraps) |
-| Focused control | `Enter` / `Space` | Activate `Back` or `Copy path`; open Theme picker; toggle Motion |
+| Any Settings control | `Tab` / `Shift+Tab` | Cycle focus through `Back`, Theme, Motion, `Copy path`, `Export`, `Import` (wraps; `Import` is skipped while a timer runs, and `Replace data` / `Cancel` join while an import waits) |
+| Focused control | `Enter` / `Space` | Activate `Back`, `Copy path`, `Export`, `Import`, `Replace data`, or `Cancel`; open Theme picker; toggle Motion |
 | Theme picker open | type, `Up` / `Down`, `Tab`, `Enter`, `Esc` | Search, move highlight, cycle All/Light/Dark filter, apply theme, close |
 | Focused Motion track | `Left` / `Right` | Select Full or Reduced |
-| Settings view | `Esc` | Close Settings and return focus to the `Settings` button in the title strip |
+| Settings view | `Esc` | Cancel a pending import, or close Settings and return focus to the `Settings` button in the title strip |
 
 The window buttons are outside the app Tab ring; use the operating system's window shortcuts for keyboard minimize, maximize, and close. The ledger legend shows four common Main-view shortcuts: `A add · Enter start · E edit · Del delete`.
 
@@ -180,17 +180,17 @@ The earlier Archivo font and the prior clock font, with their license files, wer
 - Tag syntax is whitespace-delimited and applies to new or edited input, so a literal `#word` typed into a title becomes a tag; use punctuation attached to the word (`#word,`) or a non-tag context (`C#`) when literal text is intended.
 - Tags have no manager, rename, delete, color, picker, filter, search, or ordering UI. Tags beyond the 5-tag cap and tag-only inputs are dropped on commit.
 - Old `day_log` data has no tag breakdown and no session count. Legacy time stays in the general total and 7-day bars, but produces no tag rows and is explained by the legacy note. The only way to add historical tag seconds is to run new focus sessions.
-- `sessions` is append-only: there is no edit, backfill, pruning, export, or import. Every recorded session is kept for the life of the file.
+- `sessions` is append-only inside the app: there is no edit, backfill, or pruning, and every recorded session is kept for the life of the file. Export and import move the whole file at once; import replaces rather than merges, resets the timer to idle, and keeps a timestamped backup of the replaced data in the save folder.
 - The Stats range selection is transient and resets to `Today` on launch. `Weekly towers` always covers the last 7 local days and `Past year` always covers the trailing 53 calendar weeks; neither follows the range tabs.
 - Weekly towers use each task's current title, so renaming a task relabels its earlier sessions in the chart; duplicate titles merge, missing ids merge under `Deleted task`, and `No task` is separate. More than 6 distinct labels in a week repeat the 6-color cycle. Inline segment labels are omitted when a segment is shorter than 13 px or the time does not fit inside its tower width minus 4 px; the exact values remain in the hover tooltip and AccessKit label. No breakdown table, task-name labels inside towers, zoom, pan, or heatmap navigation exists.
 - Legend labels longer than 24 characters are truncated with `…` in the visible legend while the full title appears in the hover tooltip and AccessKit. The heatmap month labels shift or drop to avoid overlap at narrow widths; heatmap cells are hover/AccessKit only, not clickable or Tab stops.
 - Single instance only: two Ammolite processes sharing the same data directory are last-writer-wins. There is no single-instance lock (recorded as a `shortcut:` comment in `src/model.rs`).
 - English-only interface. RTL layout is not implemented.
 - A session is credited wholly to the local day in which it ends, including sessions that cross midnight.
-- Settings covers only Appearance, Motion, and the save location readout. Timer lengths, sounds, tray, idle detection, accounts, and sync remain out of scope.
+- Settings covers Appearance, Motion, the save location readout, and export/import. Timer lengths, sounds, tray, idle detection, accounts, and sync remain out of scope. File dialogs are native (XDG Desktop Portal on Linux, so a portal backend or zenity is needed there).
 - Borderless window behavior depends on the window manager. Linux verification ran under Xvfb, which has no window manager, so drag, double-click maximize, minimize, maximize and restore visuals, and real edge resize still need a desktop check. Under Xvfb the window buttons were exercised for hover, pressed, and Close; `Minimize` and `Maximize` sent their viewport commands without crashing the process, and `Close` exited it.
 - Clock jumps that would replay more than 64 timer transitions are clamped back to idle and focus instead of catching up indefinitely.
-- The Windows atomic replace path uses `MoveFileExW`. It passes `cargo check --target x86_64-pc-windows-gnu` on this host, but runtime verification was done on Linux only; no Windows executable was built or run.
+- The Windows atomic replace path uses `MoveFileExW`. A Windows executable is built and published with each release, but runtime verification so far was done on Linux only.
 - Custom-painted controls expose AccessKit roles, labels, and selected/disabled states, but a full screen-reader test pass is out of scope.
 - Hidden scrollbars keep columns clean but show no persistent scroll position; wheel, touchpad, and keyboard focus reveal still scroll the content.
 - Hairline borders (approximately 1.3:1 to 1.4:1 against the background by design) carry the quiet paper look; text, focus rings, and non-text indicators meet the contrast targets documented in `docs/verification.md`.

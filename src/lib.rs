@@ -6,4 +6,5 @@ pub mod tags;
 pub mod theme;
 mod theme_catalog;
 pub mod timer;
+pub mod transfer;
 pub mod ui;

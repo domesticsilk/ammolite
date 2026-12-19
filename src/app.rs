@@ -1,9 +1,12 @@
 use egui::{Context, Event, Key, Modifiers};
 
+use std::path::{Path, PathBuf};
+
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter};
 use crate::stats::StatsRange;
 use crate::tags;
 use crate::timer::{self, Mode, Notice, Status, Timer};
+use crate::transfer::{self, ImportSummary};
 
 pub(crate) fn quick_add_id() -> egui::Id {
     egui::Id::unique("ammolite_quick_add")
@@ -11,6 +14,36 @@ pub(crate) fn quick_add_id() -> egui::Id {
 
 pub(crate) fn theme_search_id() -> egui::Id {
     egui::Id::unique("ammolite_theme_search")
+}
+
+pub fn count_label(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Whether two paths name the same file, resolving symlinks and `.`/`..`
+/// in the parent directory so the not-yet-existing side still compares.
+fn same_path(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> PathBuf {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path)
+        };
+        match (absolute.parent(), absolute.file_name()) {
+            (Some(parent), Some(name)) => parent
+                .canonicalize()
+                .map(|parent| parent.join(name))
+                .unwrap_or(absolute),
+            _ => absolute,
+        }
+    }
+    resolved(a) == resolved(b)
 }
 
 pub fn unix_now() -> i64 {
@@ -48,6 +81,10 @@ pub enum Focus {
     SettingsTheme,
     SettingsMotion,
     SettingsCopy,
+    SettingsExport,
+    SettingsImport,
+    SettingsImportConfirm,
+    SettingsImportCancel,
     StatsBack,
     StatsRange,
     FocusModeTask,
@@ -107,6 +144,21 @@ pub struct Edit {
     pub text: String,
 }
 
+/// A validated import waiting for the user to confirm replacing the
+/// current data. Nothing on disk changes until it is confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingImport {
+    pub path: PathBuf,
+    pub state: StateFile,
+    pub summary: ImportSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransferStatus {
+    Ok(String),
+    Err(String),
+}
+
 #[derive(Debug)]
 pub struct App {
     pub state: StateFile,
@@ -125,6 +177,8 @@ pub struct App {
     pub edit_focus_pending: bool,
     pub reveal_pending: bool,
     pub copied_until: Option<i64>,
+    pub pending_import: Option<PendingImport>,
+    pub transfer_status: Option<TransferStatus>,
     pub theme_picker: ThemePicker,
     pub(crate) last_theme: Option<Theme>,
     pub(crate) last_reduced_motion: Option<bool>,
@@ -154,6 +208,8 @@ impl App {
             edit_focus_pending: false,
             reveal_pending: false,
             copied_until: None,
+            pending_import: None,
+            transfer_status: None,
             theme_picker: ThemePicker::default(),
             last_theme: None,
             last_reduced_motion: None,
@@ -468,11 +524,141 @@ impl App {
         self.copied_until = Some(now.saturating_add(2));
     }
 
+    pub fn export_dialog(&mut self, now: i64) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Export Ammolite data")
+            .add_filter("Ammolite export", &["json"])
+            .set_file_name(transfer::default_export_name(now));
+        if let Some(path) = dialog.save_file() {
+            self.export_to(&path, now);
+        }
+    }
+
+    pub fn export_to(&mut self, path: &Path, now: i64) {
+        // An export is not a state file; writing one over state.json would
+        // send the next launch into recovery.
+        if same_path(path, &self.store.path) {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Choose a different file name: state.json is the live save file.".to_owned(),
+            ));
+            return;
+        }
+        self.transfer_status = Some(match transfer::write_export(path, &self.state, now) {
+            Ok(()) => TransferStatus::Ok(format!("Exported to {}.", path.display())),
+            Err(err) => TransferStatus::Err(err),
+        });
+    }
+
+    pub fn import_dialog(&mut self) {
+        if self.timer_active() {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        let dialog = rfd::FileDialog::new()
+            .set_title("Import Ammolite data")
+            .add_filter("Ammolite export", &["json"]);
+        if let Some(path) = dialog.pick_file() {
+            self.prepare_import(path);
+        }
+    }
+
+    /// Validate an import file and hold it for confirmation. The current
+    /// data stays untouched until `confirm_import`.
+    pub fn prepare_import(&mut self, path: PathBuf) {
+        if self.timer_active() {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        match transfer::read_import(&path) {
+            Ok(parsed) => {
+                self.pending_import = Some(PendingImport {
+                    path,
+                    state: parsed.state,
+                    summary: parsed.summary,
+                });
+                self.transfer_status = None;
+                // The safe choice holds focus; replacing data takes a
+                // deliberate move to the confirm button.
+                self.focus = Focus::SettingsImportCancel;
+                self.reveal_pending = true;
+            }
+            Err(err) => {
+                self.pending_import = None;
+                self.transfer_status = Some(TransferStatus::Err(err));
+            }
+        }
+    }
+
+    pub fn cancel_import(&mut self) {
+        self.pending_import = None;
+        self.focus = Focus::SettingsImport;
+        self.reveal_pending = true;
+    }
+
+    /// Replace the current data with the pending import. The current data
+    /// is backed up into the save folder first, and the import is written
+    /// to disk before it becomes the live state, so a failed backup or
+    /// save leaves everything as it was.
+    pub fn confirm_import(&mut self, now: i64) {
+        if self.timer_active() {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        let Some(pending) = self.pending_import.take() else {
+            return;
+        };
+        let backup = transfer::backup_path(&self.store.dir, now);
+        if let Err(err) = transfer::write_export(&backup, &self.state, now) {
+            self.pending_import = Some(pending);
+            self.transfer_status = Some(TransferStatus::Err(format!(
+                "Import stopped because the backup failed. {err}"
+            )));
+            return;
+        }
+        if let Err(err) = self.store.save(&pending.state) {
+            self.pending_import = Some(pending);
+            self.transfer_status = Some(TransferStatus::Err(format!(
+                "Import stopped because the new data could not be saved. {err}"
+            )));
+            return;
+        }
+        let summary = pending.summary;
+        self.state = pending.state;
+        self.selected = self.first_open();
+        self.done_selected = None;
+        self.done_open = false;
+        self.editing = None;
+        self.edit_focus_pending = false;
+        self.notice = None;
+        self.banner = None;
+        self.save_error = None;
+        self.theme_picker = ThemePicker::default();
+        self.focus = Focus::SettingsImport;
+        self.reveal_pending = true;
+        let backup_name = backup
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| backup.display().to_string());
+        self.transfer_status = Some(TransferStatus::Ok(format!(
+            "Imported {} and {}. Previous data is backed up as {backup_name} in the save folder.",
+            count_label(summary.tasks, "task"),
+            count_label(summary.sessions, "session"),
+        )));
+    }
+
     pub fn open_settings(&mut self, now: i64) {
         self.commit_edit(now);
         self.view = View::Settings;
         self.focus = Focus::SettingsBack;
         self.copied_until = None;
+        self.pending_import = None;
+        self.transfer_status = None;
         self.theme_picker = ThemePicker::default();
         self.reveal_pending = true;
     }
@@ -481,6 +667,8 @@ impl App {
         self.view = View::Main;
         self.focus = Focus::Settings;
         self.copied_until = None;
+        self.pending_import = None;
+        self.transfer_status = None;
         self.theme_picker = ThemePicker::default();
         self.reveal_pending = true;
     }
@@ -688,6 +876,10 @@ impl App {
             | Focus::SettingsTheme
             | Focus::SettingsMotion
             | Focus::SettingsCopy
+            | Focus::SettingsExport
+            | Focus::SettingsImport
+            | Focus::SettingsImportConfirm
+            | Focus::SettingsImportCancel
             | Focus::StatsBack
             | Focus::StatsRange
             | Focus::FocusModeTask
@@ -712,7 +904,12 @@ impl App {
             return;
         }
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
-            self.close_settings();
+            // Escape first backs out of a pending import, then closes.
+            if self.pending_import.is_some() {
+                self.cancel_import();
+            } else {
+                self.close_settings();
+            }
             return;
         }
         self.normalize_focus(now);
@@ -751,6 +948,18 @@ impl App {
             }
             Focus::SettingsCopy if activate => {
                 self.copy_path(ctx, now);
+            }
+            Focus::SettingsExport if activate => {
+                self.export_dialog(now);
+            }
+            Focus::SettingsImport if activate => {
+                self.import_dialog();
+            }
+            Focus::SettingsImportConfirm if activate => {
+                self.confirm_import(now);
+            }
+            Focus::SettingsImportCancel if activate => {
+                self.cancel_import();
             }
             _ => {}
         }
@@ -1008,12 +1217,23 @@ impl App {
     fn focus_cycle(&self, now: i64) -> Vec<Focus> {
         match self.view {
             View::Settings => {
-                return vec![
+                let mut cycle = vec![
                     Focus::SettingsBack,
                     Focus::SettingsTheme,
                     Focus::SettingsMotion,
                     Focus::SettingsCopy,
+                    Focus::SettingsExport,
                 ];
+                // Import replaces data, so it joins the cycle only while
+                // no timer is running, like other task changes.
+                if !self.timer_active() {
+                    cycle.push(Focus::SettingsImport);
+                }
+                if self.pending_import.is_some() {
+                    cycle.push(Focus::SettingsImportConfirm);
+                    cycle.push(Focus::SettingsImportCancel);
+                }
+                return cycle;
             }
             View::Stats => return vec![Focus::StatsBack, Focus::StatsRange],
             View::FocusMode => {
@@ -1101,11 +1321,15 @@ impl App {
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
             ];
-            const SETTINGS_ORDER: [Focus; 4] = [
+            const SETTINGS_ORDER: [Focus; 8] = [
                 Focus::SettingsBack,
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
                 Focus::SettingsCopy,
+                Focus::SettingsExport,
+                Focus::SettingsImport,
+                Focus::SettingsImportConfirm,
+                Focus::SettingsImportCancel,
             ];
             const STATS_ORDER: [Focus; 2] = [Focus::StatsBack, Focus::StatsRange];
             const FOCUS_ORDER: [Focus; 4] = [
@@ -2571,7 +2795,7 @@ mod tests {
         assert_eq!(app.focus, Focus::SettingsBack);
 
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..6 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -2581,11 +2805,13 @@ mod tests {
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
                 Focus::SettingsCopy,
+                Focus::SettingsExport,
+                Focus::SettingsImport,
                 Focus::SettingsBack
             ]
         );
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::SettingsCopy);
+        assert_eq!(app.focus, Focus::SettingsImport);
 
         app.focus = Focus::None;
         press_tab(&mut app, false);
@@ -2652,6 +2878,96 @@ mod tests {
         key(&mut app, Key::Enter, T0 + 21);
         assert_eq!(app.view, View::Settings);
         assert_eq!(app.focus, Focus::SettingsBack);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn export_then_import_replaces_data_and_backs_up_current() {
+        let (mut app, root) = app_with_task("export-import");
+        app.open_settings(T0);
+
+        // Export the one-task state, then change the live data.
+        let export_path = root.join("my-export.json");
+        app.export_to(&export_path, T0);
+        assert!(matches!(app.transfer_status, Some(TransferStatus::Ok(_))));
+        app.add_text = "Second task".to_owned();
+        app.add_task(T0 + 1);
+        assert_eq!(app.state.tasks.len(), 2);
+
+        // Preparing holds the import for confirmation, focused on Cancel,
+        // and Escape backs out without touching the data.
+        app.prepare_import(export_path.clone());
+        let pending = app.pending_import.as_ref().expect("pending import");
+        assert_eq!(pending.summary.tasks, 1);
+        assert_eq!(app.focus, Focus::SettingsImportCancel);
+        key(&mut app, Key::Escape, T0 + 2);
+        assert!(app.pending_import.is_none());
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.state.tasks.len(), 2);
+
+        // Confirming replaces the data, persists it, and leaves a backup
+        // of the two-task state in the save folder.
+        app.prepare_import(export_path);
+        app.focus = Focus::SettingsImportConfirm;
+        key(&mut app, Key::Enter, T0 + 3);
+        assert!(app.pending_import.is_none());
+        assert_eq!(app.state.tasks.len(), 1);
+        assert_eq!(app.state.tasks[0].title, "Write the core");
+        assert_eq!(app.selected, Some(app.state.tasks[0].id));
+        assert_eq!(app.focus, Focus::SettingsImport);
+        match &app.transfer_status {
+            Some(TransferStatus::Ok(text)) => {
+                assert!(text.contains("Imported 1 task and 0 sessions"), "{text}");
+                assert!(text.contains("state-before-import-"), "{text}");
+            }
+            other => panic!("expected Ok status, got {other:?}"),
+        }
+        assert!(matches!(app.store.load(), LoadOutcome::Loaded(ref s) if s == &app.state));
+        let backups: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("state-before-import-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let backup = transfer::read_import(&backups[0]).unwrap();
+        assert_eq!(backup.summary.tasks, 2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn import_is_blocked_while_timer_runs_and_invalid_files_change_nothing() {
+        let (mut app, root) = app_with_task("import-blocked");
+        let export_path = root.join("export.json");
+        app.export_to(&export_path, T0);
+
+        app.toggle_primary(T0);
+        assert!(app.timer_active());
+        app.prepare_import(export_path);
+        assert!(app.pending_import.is_none());
+        assert!(matches!(
+            app.transfer_status,
+            Some(TransferStatus::Err(ref text)) if text.contains("Stop the timer")
+        ));
+        app.stop_timer(T0 + 60);
+
+        let bad_path = root.join("bad.json");
+        std::fs::write(&bad_path, b"{\"nope\": true}").unwrap();
+        app.prepare_import(bad_path);
+        assert!(app.pending_import.is_none());
+        assert!(matches!(app.transfer_status, Some(TransferStatus::Err(_))));
+        assert_eq!(app.state.tasks.len(), 1);
+
+        // Exporting over the live save file is refused and leaves it intact.
+        let before = std::fs::read(&app.store.path).unwrap();
+        app.export_to(&app.store.path.clone(), T0 + 120);
+        assert!(matches!(
+            app.transfer_status,
+            Some(TransferStatus::Err(ref text)) if text.contains("state.json")
+        ));
+        assert_eq!(std::fs::read(&app.store.path).unwrap(), before);
         cleanup(&root);
     }
 

@@ -338,7 +338,7 @@ impl Store {
 
 /// Rename `from` over `to`, replacing an existing `to` atomically.
 /// `std::fs::rename` refuses to replace an existing file on Windows.
-fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     #[cfg(not(windows))]
     {
         let _ = to;
