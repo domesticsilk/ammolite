@@ -8,7 +8,8 @@ use egui::{
 use crate::app::{App, Focus};
 use crate::model::today_key;
 use crate::stats::{
-    self, stack_heights, weekly_towers, StatsRange, StatsSummary, TagBucket, TowerDay, WeeklyTowers,
+    self, past_year_heatmap, stack_heights, weekly_towers, Heatmap, StatsRange, StatsSummary,
+    TagBucket, TowerDay, WeeklyTowers, HEATMAP_WEEKS,
 };
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer;
@@ -21,6 +22,11 @@ const TOWER_BLOCK_HEIGHT: f32 = 156.0;
 const TOWER_LABEL_MIN_HEIGHT: f32 = 13.0;
 const TOWER_COLOR_COUNT: usize = 6;
 const TOWER_LEGEND_CHARS: usize = 24;
+const HEAT_GAP_WIDE: f32 = 2.0;
+const HEAT_GAP_NARROW: f32 = 1.0;
+const HEAT_WEEKDAY_WIDTH: f32 = 30.0;
+const HEAT_CAPTION_HEIGHT: f32 = 16.0;
+const HEAT_MONTH_HEIGHT: f32 = 12.0;
 
 pub(crate) fn bar_height(secs: u64, max_secs: u64) -> f32 {
     if secs == 0 || max_secs == 0 {
@@ -134,6 +140,9 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     ui.add_space(20.0);
     let towers = weekly_towers(&app.state, now);
     tower_block(ui, &towers, now, width, p);
+    ui.add_space(20.0);
+    let heatmap = past_year_heatmap(&app.state, now);
+    heatmap_block(ui, &heatmap, width, p);
     ui.add_space(20.0);
     rule(ui, width, p);
     ui.add_space(20.0);
@@ -544,6 +553,239 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Pal
     });
 }
 
+#[derive(Clone, Copy, Debug)]
+struct HeatLayout {
+    show_weekdays: bool,
+    grid_left: f32,
+    grid_width: f32,
+    gap: f32,
+    cell: f32,
+}
+
+fn heat_layout(width: f32) -> HeatLayout {
+    let show_weekdays = width >= 360.0;
+    let grid_left = if show_weekdays {
+        HEAT_WEEKDAY_WIDTH
+    } else {
+        0.0
+    };
+    let grid_width = width - grid_left;
+    let gap = if width >= 480.0 {
+        HEAT_GAP_WIDE
+    } else {
+        HEAT_GAP_NARROW
+    };
+    let cell = (grid_width - gap * (HEATMAP_WEEKS - 1) as f32) / HEATMAP_WEEKS as f32;
+    HeatLayout {
+        show_weekdays,
+        grid_left,
+        grid_width,
+        gap,
+        cell,
+    }
+}
+
+fn heat_fill(level: u8, p: &Palette) -> Color32 {
+    match level {
+        0 => p.line,
+        1 => p.bg.lerp_to_gamma(p.accent, 0.28),
+        2 => p.bg.lerp_to_gamma(p.accent, 0.50),
+        3 => p.bg.lerp_to_gamma(p.accent, 0.74),
+        _ => p.accent,
+    }
+}
+
+fn active_days_phrase(active_days: usize) -> String {
+    if active_days == 1 {
+        "1 active day".to_owned()
+    } else {
+        format!("{active_days} active days")
+    }
+}
+
+fn active_days_label(active_days: usize, total_secs: u64) -> String {
+    format!(
+        "{} · {}",
+        timer::fmt_total(total_secs),
+        active_days_phrase(active_days)
+    )
+}
+
+fn heatmap_a11y_label(active_days: usize, total_secs: u64) -> String {
+    format!(
+        "Past year focus heatmap, {}, {} total",
+        active_days_phrase(active_days),
+        timer::fmt_total(total_secs)
+    )
+}
+
+fn heat_cell_at(
+    pos: Pos2,
+    grid_left: f32,
+    grid_top: f32,
+    layout: &HeatLayout,
+    heatmap: &Heatmap,
+) -> Option<(String, u64)> {
+    let pitch = layout.cell + layout.gap;
+    if layout.cell <= 0.0 || pitch <= 0.0 {
+        return None;
+    }
+    let col_pos = ((pos.x - grid_left) / pitch).floor();
+    let row_pos = ((pos.y - grid_top) / pitch).floor();
+    if !col_pos.is_finite()
+        || !row_pos.is_finite()
+        || col_pos < 0.0
+        || row_pos < 0.0
+        || col_pos >= heatmap.weeks.len() as f32
+        || row_pos >= 7.0
+    {
+        return None;
+    }
+    let col = col_pos as usize;
+    let row = row_pos as usize;
+    let col_left = grid_left + col as f32 * pitch;
+    let row_top = grid_top + row as f32 * pitch;
+    if pos.x > col_left + layout.cell || pos.y > row_top + layout.cell {
+        return None;
+    }
+    heatmap
+        .weeks
+        .get(col)
+        .and_then(|week| week.get(row))
+        .map(|cell| (cell.day.clone(), cell.secs))
+}
+
+fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, p: &Palette) {
+    let layout = heat_layout(width);
+    let pitch = layout.cell + layout.gap;
+    let summary = active_days_label(heatmap.active_days, heatmap.total_secs);
+
+    let (title_rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(title_rect.left(), title_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Past year",
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    painter.text(
+        Pos2::new(title_rect.right(), title_rect.center().y),
+        Align2::RIGHT_CENTER,
+        summary,
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+
+    let (month_rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, HEAT_MONTH_HEIGHT), Sense::hover());
+    ui.add_space(4.0);
+    let grid_height = layout.cell * 7.0 + layout.gap * 6.0;
+    let (grid_row_rect, _) = ui.allocate_exact_size(Vec2::new(width, grid_height), Sense::hover());
+    let grid_left = grid_row_rect.left() + layout.grid_left;
+    let grid_top = grid_row_rect.top();
+    let grid_right = grid_left + layout.grid_width;
+    let grid_rect = Rect::from_min_size(
+        Pos2::new(grid_left, grid_top),
+        Vec2::new(layout.grid_width, grid_height),
+    );
+
+    let painter = ui.painter();
+    for &(column, abbrev) in &heatmap.month_labels {
+        let galley =
+            painter.layout_no_wrap(abbrev.to_owned(), font(Weight::Medium, 10.0), p.ink_muted);
+        let column_x = grid_left + column as f32 * pitch;
+        let x = column_x.min(grid_right - galley.size().x);
+        let y = month_rect.bottom() - galley.size().y;
+        painter.galley(Pos2::new(x, y), galley, p.ink_muted);
+    }
+    if layout.show_weekdays {
+        for (row, label) in [(0usize, "Mon"), (2, "Wed"), (4, "Fri")] {
+            let y = grid_top + row as f32 * pitch + layout.cell / 2.0;
+            painter.text(
+                Pos2::new(grid_left - 6.0, y),
+                Align2::RIGHT_CENTER,
+                label,
+                font(Weight::Medium, 9.5),
+                p.ink_muted,
+            );
+        }
+    }
+    for (column, week) in heatmap.weeks.iter().enumerate() {
+        for (row, cell) in week.iter().enumerate() {
+            let cell_rect = Rect::from_min_size(
+                Pos2::new(
+                    grid_left + column as f32 * pitch,
+                    grid_top + row as f32 * pitch,
+                ),
+                Vec2::splat(layout.cell),
+            );
+            painter.rect_filled(cell_rect, CornerRadius::same(2), heat_fill(cell.level, p));
+        }
+    }
+
+    let response = ui.interact(
+        grid_rect,
+        ui.scope_id().with("stats_heat_grid"),
+        Sense::hover(),
+    );
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Label,
+            true,
+            heatmap_a11y_label(heatmap.active_days, heatmap.total_secs),
+        )
+    });
+    let hovered = response
+        .hover_pos()
+        .and_then(|pos| heat_cell_at(pos, grid_left, grid_top, &layout, heatmap));
+
+    ui.add_space(8.0);
+    let (caption_rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, HEAT_CAPTION_HEIGHT), Sense::hover());
+    let painter = ui.painter();
+    let y = caption_rect.center().y;
+    let legend_font = font(Weight::Medium, 11.0);
+    let less_width = painter
+        .layout_no_wrap("Less".to_owned(), legend_font.clone(), p.ink_muted)
+        .size()
+        .x;
+    let mut x = caption_rect.left();
+    painter.text(
+        Pos2::new(x, y),
+        Align2::LEFT_CENTER,
+        "Less",
+        legend_font.clone(),
+        p.ink_muted,
+    );
+    x += less_width + 4.0;
+    for level in 0..=4u8 {
+        let swatch = Rect::from_min_size(Pos2::new(x, y - 4.0), Vec2::splat(8.0));
+        painter.rect_filled(swatch, CornerRadius::same(2), heat_fill(level, p));
+        x += 8.0;
+        if level < 4 {
+            x += 2.0;
+        }
+    }
+    x += 4.0;
+    painter.text(
+        Pos2::new(x, y),
+        Align2::LEFT_CENTER,
+        "More",
+        legend_font,
+        p.ink_muted,
+    );
+    if let Some((day, secs)) = hovered {
+        painter.text(
+            Pos2::new(caption_rect.right(), y),
+            Align2::RIGHT_CENTER,
+            format!("{} · {}", day, timer::fmt_total(secs)),
+            mono(Weight::Medium, 11.0),
+            p.ink,
+        );
+    }
+}
+
 fn tag_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
     ui.add(Label::new(
         RichText::new("Tags")
@@ -607,13 +849,17 @@ fn tag_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::{
-        bar_height, bucket_label, empty_week_note, notes, session_count_label, tower_color,
+        active_days_label, bar_height, bucket_label, empty_week_note, heat_cell_at, heat_fill,
+        heat_layout, heatmap_a11y_label, notes, session_count_label, tower_color,
         tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
         tower_width_for, truncate_legend_label,
     };
-    use crate::model::Theme;
-    use crate::stats::{StatsSummary, TagBucket, TagRow, TowerDay, TowerSegment, WeeklyTowers};
+    use crate::model::{StateFile, Theme};
+    use crate::stats::{
+        past_year_heatmap, StatsSummary, TagBucket, TagRow, TowerDay, TowerSegment, WeeklyTowers,
+    };
     use crate::theme::{contrast, palette};
+    use egui::Pos2;
 
     fn summary(rows: Vec<TagRow>, overlap: bool, legacy: bool) -> StatsSummary {
         StatsSummary {
@@ -799,5 +1045,139 @@ mod tests {
         assert_eq!(tower_plot_height(1, 1000), 3.0);
         assert_eq!(tower_plot_height(1, 7), 19.0);
         assert_eq!(tower_plot_height(10, 0), 0.0);
+    }
+
+    fn local_ts(y: i32, m: u32, d: u32) -> i64 {
+        use chrono::{Local, TimeZone};
+        Local
+            .with_ymd_and_hms(y, m, d, 12, 0, 0)
+            .earliest()
+            .expect("valid local time")
+            .timestamp()
+    }
+
+    #[test]
+    fn heat_layout_fits_53_weeks_at_320_390_560() {
+        let w320 = heat_layout(320.0);
+        assert!(!w320.show_weekdays);
+        assert_eq!(w320.grid_left, 0.0);
+        assert_eq!(w320.grid_width, 320.0);
+        assert_eq!(w320.gap, 1.0);
+        assert!((w320.cell - 5.0566).abs() < 1e-3, "{}", w320.cell);
+
+        let w390 = heat_layout(390.0);
+        assert!(w390.show_weekdays);
+        assert_eq!(w390.grid_left, 30.0);
+        assert_eq!(w390.grid_width, 360.0);
+        assert_eq!(w390.gap, 1.0);
+        assert!((w390.cell - 5.8113).abs() < 1e-3, "{}", w390.cell);
+
+        let w560 = heat_layout(560.0);
+        assert!(w560.show_weekdays);
+        assert_eq!(w560.grid_left, 30.0);
+        assert_eq!(w560.grid_width, 530.0);
+        assert_eq!(w560.gap, 2.0);
+        assert!((w560.cell - 8.0377).abs() < 1e-3, "{}", w560.cell);
+
+        assert!(!heat_layout(359.9).show_weekdays);
+        assert!(heat_layout(360.0).show_weekdays);
+        for layout in [w320, w390, w560] {
+            let width = 53.0 * layout.cell + 52.0 * layout.gap;
+            assert!((width - layout.grid_width).abs() < 0.01, "{width}");
+        }
+    }
+
+    #[test]
+    fn heat_fill_levels_are_distinct_in_both_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let p = palette(theme);
+            let fills: Vec<_> = (0..=4).map(|level| heat_fill(level, &p)).collect();
+            for i in 0..fills.len() {
+                for j in (i + 1)..fills.len() {
+                    assert_ne!(fills[i], fills[j], "{theme:?} levels {i}/{j}");
+                }
+            }
+            assert_eq!(fills[0], p.line);
+            assert_eq!(fills[4], p.accent);
+            assert_eq!(heat_fill(9, &p), p.accent);
+        }
+    }
+
+    #[test]
+    fn active_days_label_pluralizes_days_and_formats_total() {
+        assert_eq!(active_days_label(0, 0), "0m · 0 active days");
+        assert_eq!(active_days_label(1, 60), "1m · 1 active day");
+        assert_eq!(active_days_label(12, 5760), "1h 36m · 12 active days");
+    }
+
+    #[test]
+    fn heatmap_a11y_label_pluralizes_days() {
+        assert_eq!(
+            heatmap_a11y_label(1, 60),
+            "Past year focus heatmap, 1 active day, 1m total"
+        );
+        assert_eq!(
+            heatmap_a11y_label(12, 5760),
+            "Past year focus heatmap, 12 active days, 1h 36m total"
+        );
+        assert_eq!(
+            heatmap_a11y_label(0, 0),
+            "Past year focus heatmap, 0 active days, 0m total"
+        );
+    }
+
+    #[test]
+    fn heat_cell_at_resolves_present_cells_only() {
+        let heatmap = past_year_heatmap(&StateFile::default(), local_ts(2026, 1, 3));
+        let layout = heat_layout(560.0);
+        let grid_left = 30.0;
+        let grid_top = 0.0;
+        let pitch = layout.cell + layout.gap;
+        let center = |col: usize, row: usize| {
+            Pos2::new(
+                grid_left + col as f32 * pitch + layout.cell / 2.0,
+                grid_top + row as f32 * pitch + layout.cell / 2.0,
+            )
+        };
+        assert_eq!(
+            heat_cell_at(center(0, 0), grid_left, grid_top, &layout, &heatmap),
+            Some(("2024-12-30".to_owned(), 0))
+        );
+        assert_eq!(
+            heat_cell_at(center(52, 5), grid_left, grid_top, &layout, &heatmap),
+            Some(("2026-01-03".to_owned(), 0))
+        );
+        assert_eq!(
+            heat_cell_at(center(52, 6), grid_left, grid_top, &layout, &heatmap),
+            None
+        );
+        let gap = Pos2::new(
+            grid_left + layout.cell + layout.gap / 2.0,
+            grid_top + layout.cell / 2.0,
+        );
+        assert_eq!(
+            heat_cell_at(gap, grid_left, grid_top, &layout, &heatmap),
+            None
+        );
+        assert_eq!(
+            heat_cell_at(
+                Pos2::new(-1.0, 10.0),
+                grid_left,
+                grid_top,
+                &layout,
+                &heatmap
+            ),
+            None
+        );
+        assert_eq!(
+            heat_cell_at(
+                Pos2::new(grid_left + layout.grid_width + 5.0, 10.0),
+                grid_left,
+                grid_top,
+                &layout,
+                &heatmap
+            ),
+            None
+        );
     }
 }
