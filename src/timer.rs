@@ -402,6 +402,7 @@ mod tests {
             created_at: T0,
             logged_secs: 0,
             pomodoros: 0,
+            tags: Vec::new(),
         }
     }
 

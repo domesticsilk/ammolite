@@ -165,6 +165,7 @@ mod tests {
             created_at: 1_700_000_000,
             logged_secs: 0,
             pomodoros: 0,
+            tags: Vec::new(),
         });
         s.next_id = 2;
         s

@@ -152,6 +152,7 @@ impl App {
                 created_at: now,
                 logged_secs: 0,
                 pomodoros: 0,
+                tags: Vec::new(),
             },
         );
         self.add_text.clear();
@@ -1408,6 +1409,7 @@ mod tests {
             created_at: T0,
             logged_secs: 300,
             pomodoros: 2,
+            tags: Vec::new(),
         });
         app.state.tasks.push(Task {
             id: 2,
@@ -1416,6 +1418,7 @@ mod tests {
             created_at: T0,
             logged_secs: 0,
             pomodoros: 0,
+            tags: Vec::new(),
         });
         app.state.next_id = 3;
         app.selected = Some(2);
