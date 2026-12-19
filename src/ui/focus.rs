@@ -199,7 +199,7 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
                             .font(font(Weight::Medium, 12.5))
                             .color(p.rest),
                     ));
-                    let resp = widgets::text_button(ui, "Take a break", p.rest, focused, true, p);
+                    let resp = widgets::text_button(ui, "Take a break", p.rest, true, p);
                     button_rect = resp.rect;
                     clicked = resp.clicked();
                 },
@@ -252,7 +252,6 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
                     ui,
                     primary_label,
                     widgets::Kind::Primary,
-                    primary_focused,
                     primary_enabled,
                     p,
                 );
@@ -264,14 +263,7 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
                 primary_rect = primary.rect;
                 primary_clicked = primary.clicked();
                 if let Some(label) = secondary_label {
-                    let secondary = widgets::button(
-                        ui,
-                        label,
-                        widgets::Kind::Secondary,
-                        secondary_focused,
-                        true,
-                        p,
-                    );
+                    let secondary = widgets::button(ui, label, widgets::Kind::Secondary, true, p);
                     secondary_rect = secondary.rect;
                     secondary_clicked = secondary.clicked();
                 }
@@ -369,9 +361,6 @@ fn picker_row(ui: &mut Ui, app: &mut App, id: u64, title: &str, width: f32, p: &
         ],
         Stroke::new(1.0, p.line),
     );
-    if focused {
-        widgets::focus_ring(painter, row_rect.shrink(1.0), 2, p);
-    }
     let galley = truncated_galley(ui, title, font(Weight::Medium, 15.0), p.ink, width - 24.0);
     ui.painter().galley(
         Pos2::new(

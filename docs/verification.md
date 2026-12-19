@@ -283,3 +283,52 @@ Mode: DURING, run before delivery against the branch diff, live checks, and refr
 - R-29 PASS: palette remains the defined token system in `DESIGN.md`: ink, muted, line, on-accent, rest, on-rest, danger, bg, surface, accent; no new tokens were added for Sora, towers, or the heatmap. Tower blends and heatmap levels are token interpolations.
 - R-30 PASS: no resemblance to a known product clone; the heatmap uses the familiar calendar-grid idiom at the approved design's direction while towers use vertical stacked task bars with duration-only labels and hatched legacy remainders; direction remains a precision desk timer and paper ledger.
 - R-31 PASS: each major branch decision has a one-line reason in `DESIGN.md` or the specs: per-session tag snapshots keep Stats honest after edits; tags as plain second-line text avoid chip clutter; legacy `day_log` kept in general totals and shown as `Older focus` hatch in towers and day-log cells in the heatmap; hybrid Stats with a transient range; Focus view as an in-window presentation with an idle-only picker; strip text buttons at both widths; Sora SemiBold on fixed-width cells for a stable owner-selected clock; duration-only tower labels with exact breakdown in hover and AccessKit to keep the chart quiet; a fixed trailing 53-week heatmap independent of range tabs so the annual view stays comparable; month labels shift or drop to avoid overlap at narrow widths.
+
+## Export and import round (2026-12-19)
+
+Branch `feat/export-import`, based on `main` at `0e7c8c0` (v0.1.0). Settings gains an `Export and import` field in the Data section: `Export` and `Import` secondary buttons opening the native file dialog through `rfd` 0.18 (XDG Desktop Portal on Linux, native dialogs on Windows; three new lockfile packages, no GTK). An export wraps the state with `app`, `export_version`, and `exported_at`; import also accepts a bare `state.json`. The timer is stored and restored idle. Import validates before changing anything (JSON shape, app and format version, state version, unique task ids, non-blank titles, real calendar days), repairs `next_id`, tag casing/caps, and the countdown clamp, then shows a confirmation box with task, session, and focus totals, focused on `Cancel`. Confirming writes `state-before-import-YYYYMMDD-HHMMSS.json` into the save folder first and only swaps the live state after the imported state is saved, so a failed backup or save leaves the current data untouched. Import is disabled and leaves the focus cycle while a timer runs; Escape cancels a pending import before closing Settings; exporting over the live `state.json` is refused.
+
+Automated checks on this branch: `cargo fmt --check` clean; `cargo test` 160 passed, 0 failed (151 before, +6 in `transfer`, +2 in `app`, +1 headless Settings render test in `ui::settings`); `cargo clippy --all-targets -- -D warnings` clean; `cargo check --target x86_64-pc-windows-gnu` clean. New coverage: export/import round trip with a running timer reset to idle, bare `state.json` import, rejection reasons for invalid JSON, wrong app, format and state versions, duplicate ids, blank titles and invalid days, `next_id`/tag/countdown repair, atomic export write and replace, dated export and non-colliding backup names, the full app flow (export, prepare, Escape cancels, confirm replaces and persists with a re-importable backup), timer-active import block, invalid file changes nothing, export over `state.json` refused, the extended Settings focus cycle, and a headless render of the Data section with a pending import at 320 px content width asserting the Export, Import, Replace data, Cancel, summary, and status texts.
+
+Live check: debug build under Xvfb at 430 x 760 with an isolated `AMMOLITE_DATA_DIR`; Settings opened by pointer, scrolled to the Data section, and the `Export and import` label, description, and both buttons render in the existing secondary-button treatment with no overlap. The native file dialog itself was not exercised in this environment (no desktop portal under Xvfb), and the confirmation box is covered by the headless render test and app tests rather than a live click-through.
+
+## Task estimates and focus outline removal round (2026-12-19)
+
+Branch `feat/task-estimates`, based on `feat/export-import` at `339eeb3`. Tasks gain an optional `estimate_mins` (serde default, omitted when unset, so older state files load unchanged) set from an inline token in the composer or inline edit: `t90m`, `t2h`, `t1.5h`, or `t1h30m`, rounded to whole minutes and bounded to 1..1440; invalid tokens stay in the title and a later token replaces an earlier one. Rows show `est 1h 30m` or `logged / estimate`; inline edit round-trips the canonical token and deleting it clears the estimate. Import repair drops a zero estimate and caps it at 1440. The composer hint is now `Add a task… #tag t1.5h`.
+
+The 2 px accent focus ring is removed everywhere: the shared `focus_ring` painter and the `focused` parameter on button, checkbox, segment, segmented track, and text button are deleted, along with every call site (nav, Back, rows, composer, inline edit, mode track, stepper, theme trigger). Tab order and reveal-on-focus scrolling are unchanged; remaining focus cues are the selected row fill, the text caret, and the theme picker highlighted row, which now uses a stronger surface fill instead of the ring.
+
+Automated checks on this branch: `cargo fmt --check` clean; `cargo test` 163 passed, 0 failed (160 before, +2 in `tags`, +1 in `app`); `cargo clippy --all-targets -- -D warnings` clean. New coverage: estimate token forms and rejections, canonical token round trip, and the add/edit/clear flow with persistence.
+
+## Ring scale round (2026-12-19)
+
+- The 60-block dial gained a scale: chunks of three to six per ring (5 minutes in a pomodoro, 1 minute in a short break, 10 minutes in Flowtime), wider gaps at chunk boundaries, elapsed-minute labels with dots that turn moss when passed, a head dot on the leading edge, an inner arc sweeping once per minute, and a center line counting to the next boundary. Crossing a boundary sends one 600 ms ripple (skipped under reduced motion); the last minute of focus drifts the fill toward the rest colour.
+- `cargo test`: 165 passed, 0 failed (163 before, +2 dial tests for scale choice and the running line; one existing break-line expectation updated). `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean; `cargo check --target x86_64-pc-windows-gnu` clean.
+- Live check under Xvfb at 430x760 with a seeded running pomodoro at 7:28 elapsed: labels 5/10/15/20/25, moss dot at 5, head dot, seconds arc, and `7:33 done · next 10 in 2:27` rendered cleanly. A seeded break at 2:15 elapsed showed labels 1-5 in moss with the same line form. The ripple and last-minute colour drift are covered by code path only, not observed live.
+- Mode split, same day: Flowtime focus dropped the chunk scale for a single break-cue marker at 25 (plus 60 at the top) and a `break cue in ...` line; Countdown now drains from a full ring with remaining-minute labels and an `of ... total` line. Live Xvfb screenshots of both at 7:33 elapsed confirmed the two readings; 166 tests pass.
+
+## Alerts round (2026-12-19)
+
+- Phase-end chime and system notification, both default on and toggleable under Settings > Alerts (sound plays a preview when switched on). The chime is synthesized in code as a decay-envelope WAV and played through paplay/aplay on Linux, afplay on macOS, and PowerShell SoundPlayer on Windows; notifications use notify-send on Linux and a PowerShell toast on Windows. No new dependencies. Alerts fire only from the live tick, so a phase that ended while the app was closed stays silent, and they are compiled out under `cargo test`.
+- `cargo test`: 168 passed, 0 failed (+2 alerts tests; settings focus-cycle expectation updated for the two new stops). Clippy, fmt, and the Windows target check are clean.
+- Live check under Xvfb with stub `paplay`/`notify-send` on PATH and a pomodoro seeded to end in about 4 seconds: the stub log recorded `paplay /tmp/ammolite-work-finished.wav` and `notify-send -a Ammolite Work finished Time for a break.` Actual audible playback and the Windows toast were not observed.
+
+## Daily goal round (2026-12-19)
+
+- Optional daily focus goal in half-hour steps (0-12 h, off by default) under Settings > Goal, with keyboard support in the settings focus cycle. When set, the top strip shows `Focus today <done> / <goal>` and Stats gains a Daily goal progress bar (accent, moss when reached, with percentage or "Goal reached").
+- `cargo test`: 168 passed, 0 failed (settings cycle expectation updated). Clippy and the Windows target check are clean. The goal bar and top-strip readout were not screenshot-verified this round.
+
+## Undo and reorder round (2026-12-19)
+
+- Deleting a task now keeps a 10-second undo snapshot: a banner names the deleted task with an Undo button, and Ctrl+Z restores it at its original index and reselects it. Alt+Up/Alt+Down move the selected open task among open tasks; done tasks keep their slots and reordering is blocked while a timer is active, like other task changes.
+- `cargo test`: 170 passed, 0 failed (+2 tests for undo restore/expiry and neighbour swapping). Clippy and the Windows target check are clean.
+
+## Estimate accuracy round (2026-12-19)
+
+- Stats gains an Estimate accuracy block when any task has an estimate: done tasks drive the total and median logged/estimate ratios with an optimistic/pessimistic verdict, the five furthest-off done tasks are listed, and open tasks already over their estimate are counted separately. With estimates but no done task it shows a hint instead.
+- `cargo test`: 171 passed, 0 failed (+1 accuracy test). Clippy and the Windows target check are clean. The block was not screenshot-verified this round.
+
+## Manual log round (2026-12-19)
+
+- `L` on the selected open task opens an inline log field (`25m`, `1h30m`, `1.5h`, or plain minutes, 1-1440). Enter credits today, the task's logged time, and a session with the task's tags, without counting a pomodoro; invalid text changes nothing. Blocked while a timer is active, like other task edits.
+- `cargo test`: 173 passed, 0 failed (+2 tests). Clippy and the Windows target check are clean.

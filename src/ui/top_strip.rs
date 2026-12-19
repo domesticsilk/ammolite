@@ -144,7 +144,7 @@ fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 3]) -
     }
 }
 
-fn focus_line(ui: &Ui, today_secs: u64, p: &Palette) -> std::sync::Arc<Galley> {
+fn focus_line(ui: &Ui, today_secs: u64, goal_mins: u32, p: &Palette) -> std::sync::Arc<Galley> {
     let mut job = LayoutJob::default();
     job.append(
         "Focus today ",
@@ -155,8 +155,17 @@ fn focus_line(ui: &Ui, today_secs: u64, p: &Palette) -> std::sync::Arc<Galley> {
             ..Default::default()
         },
     );
+    let value = if goal_mins > 0 {
+        format!(
+            "{} / {}",
+            fmt_total(today_secs),
+            fmt_total(goal_mins as u64 * 60)
+        )
+    } else {
+        fmt_total(today_secs)
+    };
     job.append(
-        &fmt_total(today_secs),
+        &value,
         0.0,
         TextFormat {
             font_id: mono(Weight::Medium, 12.5),
@@ -201,7 +210,7 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
             let painter = ui.painter().clone();
             let wordmark =
                 painter.layout_no_wrap("Ammolite".to_owned(), font(Weight::Semibold, 17.0), p.ink);
-            let focus = focus_line(ui, today_secs, p);
+            let focus = focus_line(ui, today_secs, app.state.settings.daily_goal_mins, p);
             let nav_widths = NAV_LABELS.map(|label| widgets::text_button_width(ui, label));
             let layout = strip_layout(rect, wordmark.size(), focus.size(), nav_widths);
             painter.galley(layout.wordmark_rect.min, wordmark, p.ink);
@@ -209,7 +218,6 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                 painter.galley(focus_rect.min, focus, p.ink_muted);
             }
 
-            let focus_variants = [Focus::StatsNav, Focus::FocusNav, Focus::Settings];
             for index in 0..NAV_LABELS.len() {
                 let label = NAV_LABELS[index];
                 let mut button_ui = ui.new_child(
@@ -218,8 +226,7 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                         .max_rect(layout.nav[index])
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                let focused = app.focus == focus_variants[index];
-                let response = widgets::text_button(&mut button_ui, label, p.ink, focused, true, p);
+                let response = widgets::text_button(&mut button_ui, label, p.ink, true, p);
                 if response.clicked() {
                     match index {
                         0 => {

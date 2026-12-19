@@ -477,6 +477,7 @@ mod tests {
             logged_secs: 0,
             pomodoros: 0,
             tags: Vec::new(),
+            estimate_mins: None,
         }
     }
 
@@ -1009,5 +1010,127 @@ mod tests {
         assert_eq!(stack_heights(&[1, 10, 5], 2.0), vec![0.0, 1.0, 1.0]);
         assert_eq!(stack_heights(&[10, 0], 10.0), vec![10.0, 0.0]);
         assert_eq!(stack_heights(&[5, 5], 0.0), vec![0.0, 0.0]);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstimateRow {
+    pub title: String,
+    pub estimate_secs: u64,
+    pub logged_secs: u64,
+    pub ratio: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstimateAccuracy {
+    pub done_count: usize,
+    pub estimate_secs: u64,
+    pub logged_secs: u64,
+    /// Total logged over total estimated, across done tasks.
+    pub ratio: f32,
+    pub median_ratio: f32,
+    /// Done tasks sorted by how far the ratio is from 1, worst first.
+    pub rows: Vec<EstimateRow>,
+    /// Open tasks that have already logged more than their estimate.
+    pub open_over: usize,
+}
+
+/// Accuracy over done tasks that carry an estimate. Open tasks are excluded
+/// from the ratio because their logged time is still growing; they only
+/// contribute the over-estimate count. `None` when no task has an estimate.
+pub fn estimate_accuracy(state: &StateFile) -> Option<EstimateAccuracy> {
+    let mut rows: Vec<EstimateRow> = Vec::new();
+    let mut open_over = 0;
+    let mut any_estimate = false;
+    for task in &state.tasks {
+        let Some(mins) = task.estimate_mins else {
+            continue;
+        };
+        any_estimate = true;
+        let estimate_secs = mins as u64 * 60;
+        if task.done {
+            rows.push(EstimateRow {
+                title: task.title.clone(),
+                estimate_secs,
+                logged_secs: task.logged_secs,
+                ratio: task.logged_secs as f32 / estimate_secs as f32,
+            });
+        } else if task.logged_secs > estimate_secs {
+            open_over += 1;
+        }
+    }
+    if !any_estimate {
+        return None;
+    }
+    let estimate_secs: u64 = rows.iter().map(|row| row.estimate_secs).sum();
+    let logged_secs: u64 = rows.iter().map(|row| row.logged_secs).sum();
+    let ratio = if estimate_secs > 0 {
+        logged_secs as f32 / estimate_secs as f32
+    } else {
+        0.0
+    };
+    let mut ratios: Vec<f32> = rows.iter().map(|row| row.ratio).collect();
+    ratios.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median_ratio = match ratios.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => ratios[n / 2],
+        n => (ratios[n / 2 - 1] + ratios[n / 2]) / 2.0,
+    };
+    rows.sort_by(|a, b| {
+        (b.ratio - 1.0)
+            .abs()
+            .partial_cmp(&(a.ratio - 1.0).abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Some(EstimateAccuracy {
+        done_count: rows.len(),
+        estimate_secs,
+        logged_secs,
+        ratio,
+        median_ratio,
+        rows,
+        open_over,
+    })
+}
+
+#[cfg(test)]
+mod accuracy_tests {
+    use super::*;
+    use crate::model::Task;
+
+    fn task(id: u64, done: bool, logged_secs: u64, estimate_mins: Option<u32>) -> Task {
+        Task {
+            id,
+            title: format!("Task {id}"),
+            done,
+            created_at: 0,
+            logged_secs,
+            pomodoros: 0,
+            tags: Vec::new(),
+            estimate_mins,
+        }
+    }
+
+    #[test]
+    fn accuracy_uses_done_tasks_and_counts_open_overruns() {
+        let mut state = StateFile::default();
+        assert!(estimate_accuracy(&state).is_none());
+        state.tasks = vec![
+            task(1, true, 5400, Some(60)),  // 1.5x
+            task(2, true, 1800, Some(60)),  // 0.5x
+            task(3, true, 3600, Some(60)),  // 1.0x
+            task(4, false, 7200, Some(60)), // open, over
+            task(5, false, 600, Some(60)),  // open, under
+            task(6, true, 9999, None),      // no estimate, ignored
+        ];
+        let accuracy = estimate_accuracy(&state).unwrap();
+        assert_eq!(accuracy.done_count, 3);
+        assert_eq!(accuracy.estimate_secs, 10_800);
+        assert_eq!(accuracy.logged_secs, 10_800);
+        assert!((accuracy.ratio - 1.0).abs() < 0.001);
+        assert!((accuracy.median_ratio - 1.0).abs() < 0.001);
+        assert_eq!(accuracy.open_over, 1);
+        // Worst deviation first: 1.5x and 0.5x before the exact one.
+        assert_eq!(accuracy.rows[2].title, "Task 3");
     }
 }

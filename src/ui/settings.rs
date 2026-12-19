@@ -9,9 +9,10 @@ use egui::{
     Vec2, WidgetInfo,
 };
 
-use crate::app::{App, Focus};
+use crate::app::{count_label, App, Focus, TransferStatus};
 use crate::model::{Theme, ThemeFilter};
 use crate::theme::{font, mono, Palette, Weight};
+use crate::timer::fmt_total;
 use crate::ui::{column_layout, view_entry, widgets};
 
 pub fn settings(
@@ -91,6 +92,34 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         motion_track(ui, app, width, p);
     });
     rule(ui, width, p);
+    section(ui, "Alerts", p, |ui| {
+        field(
+            ui,
+            "Sound",
+            "A short chime when a phase ends. Turning it on plays a preview.",
+            p,
+        );
+        sound_track(ui, app, width, p);
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Notifications",
+            "A system notification when a phase ends, for when the window is behind other work.",
+            p,
+        );
+        notifications_track(ui, app, width, p);
+    });
+    rule(ui, width, p);
+    section(ui, "Goal", p, |ui| {
+        field(
+            ui,
+            "Daily goal",
+            "Focus time to aim for each day, in half-hour steps. Off hides it everywhere.",
+            p,
+        );
+        goal_stepper(ui, app, p);
+    });
+    rule(ui, width, p);
     section(ui, "Data", p, |ui| {
         field(
             ui,
@@ -99,6 +128,14 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             p,
         );
         save_location(ui, app, now, width, p);
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Export and import",
+            "Save everything to one JSON file, or replace the current data with an export. Import backs up the current data first and needs the timer stopped.",
+            p,
+        );
+        transfer_controls(ui, app, now, width, p);
     });
     ui.add(
         Label::new(
@@ -125,7 +162,7 @@ fn header(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
                     .color(p.ink),
             ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let response = widgets::text_button(ui, "Back", p.ink, focused, true, p);
+                let response = widgets::text_button(ui, "Back", p.ink, true, p);
                 back_rect = Some(response.rect);
                 back_clicked = response.clicked();
             });
@@ -244,9 +281,6 @@ fn theme_trigger(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) -> Rect {
         Stroke::new(1.0, widgets::mix(p.line, p.ink_muted, border_t)),
         StrokeKind::Inside,
     );
-    if focused && !open {
-        widgets::focus_ring(painter, rect, 6, p);
-    }
 
     let swatch = Rect::from_min_size(
         Pos2::new(rect.left() + 12.0, rect.center().y - 14.0),
@@ -376,7 +410,13 @@ fn theme_row(
     let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
     let radius = CornerRadius::same(4);
-    let base_t = if current { 0.55 } else { 0.0 };
+    let base_t = if highlighted {
+        0.85
+    } else if current {
+        0.55
+    } else {
+        0.0
+    };
     let state_t = hover_t.max(press_t);
     let fill_t = base_t + (1.0 - base_t) * 0.45 * state_t;
     if fill_t > 0.0 {
@@ -430,9 +470,6 @@ fn theme_row(
             [Pos2::new(cx - 1.0, cy + 3.5), Pos2::new(cx + 4.5, cy - 3.5)],
             stroke,
         );
-    }
-    if highlighted {
-        widgets::focus_ring(painter, rect, 4, p);
     }
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, current, theme.label()));
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -633,13 +670,8 @@ fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
 fn motion_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let reduced = app.state.settings.reduced_motion;
     let focused = app.focus == Focus::SettingsMotion;
-    let (rect, chosen) = widgets::segmented_track(
-        ui,
-        width,
-        &[("Full", !reduced), ("Reduced", reduced)],
-        focused,
-        p,
-    );
+    let (rect, chosen) =
+        widgets::segmented_track(ui, width, &[("Full", !reduced), ("Reduced", reduced)], p);
     if focused {
         app.reveal_focus(ui, rect);
     }
@@ -647,6 +679,71 @@ fn motion_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
         app.set_reduced_motion(index == 1);
         app.focus = Focus::SettingsMotion;
     }
+}
+
+fn sound_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let sound = app.state.settings.sound;
+    let focused = app.focus == Focus::SettingsSound;
+    let (rect, chosen) = widgets::segmented_track(ui, width, &[("On", sound), ("Off", !sound)], p);
+    if focused {
+        app.reveal_focus(ui, rect);
+    }
+    if let Some(index) = chosen {
+        app.set_sound(index == 0);
+        app.focus = Focus::SettingsSound;
+    }
+}
+
+fn notifications_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let notifications = app.state.settings.notifications;
+    let focused = app.focus == Focus::SettingsNotifications;
+    let (rect, chosen) = widgets::segmented_track(
+        ui,
+        width,
+        &[("On", notifications), ("Off", !notifications)],
+        p,
+    );
+    if focused {
+        app.reveal_focus(ui, rect);
+    }
+    if let Some(index) = chosen {
+        app.set_notifications(index == 0);
+        app.focus = Focus::SettingsNotifications;
+    }
+}
+
+fn goal_stepper(ui: &mut Ui, app: &mut App, p: &Palette) {
+    let goal = app.state.settings.daily_goal_mins;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let minus = widgets::button(ui, "−", widgets::Kind::Secondary, goal > 0, p);
+        let (value_rect, _) = ui.allocate_exact_size(Vec2::new(96.0, 44.0), Sense::hover());
+        let label = if goal == 0 {
+            "Off".to_owned()
+        } else {
+            crate::timer::fmt_total(goal as u64 * 60)
+        };
+        ui.painter().text(
+            value_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            mono(Weight::Semibold, 14.0),
+            p.ink,
+        );
+        let plus = widgets::button(ui, "+", widgets::Kind::Secondary, goal < 720, p);
+        if app.focus == Focus::SettingsGoal {
+            let group = Rect::from_min_max(minus.rect.left_top(), plus.rect.right_bottom());
+            app.reveal_focus(ui, group);
+        }
+        if minus.clicked() && goal > 0 {
+            app.step_daily_goal(-1);
+            app.focus = Focus::SettingsGoal;
+        }
+        if plus.clicked() && goal < 720 {
+            app.step_daily_goal(1);
+            app.focus = Focus::SettingsGoal;
+        }
+    });
 }
 
 fn save_location(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
@@ -683,7 +780,7 @@ fn save_location(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
         Vec2::new(button_width, 44.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            let response = widgets::button(ui, label, widgets::Kind::Secondary, focused, true, p);
+            let response = widgets::button(ui, label, widgets::Kind::Secondary, true, p);
             button_rect = response.rect;
             clicked = response.clicked();
         },
@@ -694,5 +791,234 @@ fn save_location(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     if clicked {
         app.copy_path(ui.ctx(), now);
         app.focus = Focus::SettingsCopy;
+    }
+}
+
+fn transfer_controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let import_enabled = !app.timer_active();
+    let export_focused = app.focus == Focus::SettingsExport;
+    let import_focused = app.focus == Focus::SettingsImport;
+    let mut export_rect = Rect::NOTHING;
+    let mut import_rect = Rect::NOTHING;
+    let mut export_clicked = false;
+    let mut import_clicked = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 44.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let response = widgets::button(ui, "Export", widgets::Kind::Secondary, true, p);
+            export_rect = response.rect;
+            export_clicked = response.clicked();
+            let response =
+                widgets::button(ui, "Import", widgets::Kind::Secondary, import_enabled, p);
+            import_rect = response.rect;
+            import_clicked = response.clicked();
+        },
+    );
+    if export_focused {
+        app.reveal_focus(ui, export_rect);
+    }
+    if import_focused {
+        app.reveal_focus(ui, import_rect);
+    }
+    if export_clicked {
+        app.focus = Focus::SettingsExport;
+        app.export_dialog(now);
+    }
+    if import_clicked {
+        app.focus = Focus::SettingsImport;
+        app.import_dialog();
+    }
+
+    if let Some(pending) = app.pending_import.clone() {
+        ui.add_space(12.0);
+        pending_import_box(ui, app, now, width, &pending, p);
+    }
+
+    if let Some(status) = &app.transfer_status {
+        let (text, color) = match status {
+            TransferStatus::Ok(text) => (text, p.ink_muted),
+            TransferStatus::Err(text) => (text, p.danger),
+        };
+        ui.add_space(12.0);
+        ui.add(
+            Label::new(
+                RichText::new(text)
+                    .font(font(Weight::Medium, 12.5))
+                    .color(color),
+            )
+            .wrap(),
+        );
+    }
+}
+
+fn pending_import_box(
+    ui: &mut Ui,
+    app: &mut App,
+    now: i64,
+    width: f32,
+    pending: &crate::app::PendingImport,
+    p: &Palette,
+) {
+    let file_name = pending
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| pending.path.display().to_string());
+    let summary = pending.summary;
+    let confirm_focused = app.focus == Focus::SettingsImportConfirm;
+    let cancel_focused = app.focus == Focus::SettingsImportCancel;
+    let mut confirm_rect = Rect::NOTHING;
+    let mut cancel_rect = Rect::NOTHING;
+    let mut confirm_clicked = false;
+    let mut cancel_clicked = false;
+
+    Frame::NONE
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(12, 12))
+        .show(ui, |ui| {
+            ui.set_width((width - 24.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add(
+                Label::new(
+                    RichText::new(format!("Replace current data with {file_name}?"))
+                        .font(font(Weight::Semibold, 15.0))
+                        .color(p.ink),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "{} ({} open), {} and {} of focus. The current data is backed up in the save folder first.",
+                        count_label(summary.tasks, "task"),
+                        summary.open_tasks,
+                        count_label(summary.sessions, "session"),
+                        fmt_total(summary.focus_secs),
+                    ))
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new((width - 24.0).max(0.0), 44.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let response = widgets::button(
+                        ui,
+                        "Replace data",
+                        widgets::Kind::Primary,
+                        true,
+                        p,
+                    );
+                    confirm_rect = response.rect;
+                    confirm_clicked = response.clicked();
+                    let response = widgets::button(
+                        ui,
+                        "Cancel",
+                        widgets::Kind::Secondary,
+                        true,
+                        p,
+                    );
+                    cancel_rect = response.rect;
+                    cancel_clicked = response.clicked();
+                },
+            );
+        });
+
+    if confirm_focused {
+        app.reveal_focus(ui, confirm_rect);
+    }
+    if cancel_focused {
+        app.reveal_focus(ui, cancel_rect);
+    }
+    if confirm_clicked {
+        app.confirm_import(now);
+    }
+    if cancel_clicked {
+        app.cancel_import();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{PendingImport, TransferStatus};
+    use crate::model::{StateFile, Store};
+    use crate::transfer::ImportSummary;
+
+    #[test]
+    fn data_section_renders_export_import_and_confirmation_at_narrow_width() {
+        let dir =
+            std::env::temp_dir().join(format!("ammolite-test-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::new(Store::from_dir(dir.clone()), 1_700_000_000);
+        app.open_settings(1_700_000_000);
+        app.pending_import = Some(PendingImport {
+            path: dir.join("ammolite-export-2026-12-19.json"),
+            state: StateFile::default(),
+            summary: ImportSummary {
+                tasks: 3,
+                open_tasks: 2,
+                sessions: 5,
+                focus_secs: 5400,
+            },
+        });
+        app.focus = Focus::SettingsImportCancel;
+        app.transfer_status = Some(TransferStatus::Err("Example failure.".to_owned()));
+
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = crate::theme::palette(app.state.settings.theme);
+        // The first pass sizes the area; shapes land on the second.
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::unique("settings-test")).show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    content(ui, &mut app, 1_700_000_000, 320.0, &p);
+                });
+            });
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        for expected in [
+            "Export and import",
+            "Export",
+            "Import",
+            "Replace data",
+            "Cancel",
+            "Example failure.",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "missing {expected:?} in {texts:?}"
+            );
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Replace current data with")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("3 tasks (2 open)")),
+            "{texts:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

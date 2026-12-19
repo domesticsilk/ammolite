@@ -135,9 +135,6 @@ fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
             Stroke::new(1.0, p.line),
             StrokeKind::Inside,
         );
-        if idle && app.focus == Focus::Mode {
-            widgets::focus_ring(painter, track_rect.shrink(1.0), 6, p);
-        }
     }
     let inner = track_rect.shrink(2.0);
     let cell_width = inner.width() / 3.0;
@@ -160,8 +157,7 @@ fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let active = app.state.timer.mode == mode;
-        let response =
-            widgets::segment_sized(&mut cell_ui, label, cell_width, active, false, idle, p);
+        let response = widgets::segment_sized(&mut cell_ui, label, cell_width, active, idle, p);
         if idle && response.clicked() {
             app.set_mode(mode);
             app.focus = Focus::Mode;
@@ -247,7 +243,6 @@ fn countdown_row(ui: &mut Ui, app: &mut App, p: &Palette) {
 
     if app.focus == Focus::Stepper {
         let group = Rect::from_min_max(minus.rect.left_top(), plus.rect.right_bottom());
-        widgets::focus_ring(ui.painter(), group, 6, p);
         app.reveal_focus(ui, group);
     }
     if minus.clicked() && can_decrease {
@@ -322,7 +317,7 @@ fn flowtime_row(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
             )
             .wrap(),
         );
-        let response = widgets::text_button(ui, "Take a break", p.rest, false, true, p);
+        let response = widgets::text_button(ui, "Take a break", p.rest, true, p);
         if response.clicked() {
             app.take_break(now);
         }
@@ -366,7 +361,6 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         &mut row_ui,
         primary_label,
         widgets::Kind::Primary,
-        app.focus == Focus::Primary,
         primary_enabled,
         p,
     );
@@ -386,14 +380,7 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         } else {
             "Stop"
         };
-        let secondary = widgets::button(
-            &mut row_ui,
-            label,
-            widgets::Kind::Secondary,
-            app.focus == Focus::Secondary,
-            true,
-            p,
-        );
+        let secondary = widgets::button(&mut row_ui, label, widgets::Kind::Secondary, true, p);
         let secondary_rect = secondary.rect;
         if secondary.clicked() {
             app.stop_timer(now);

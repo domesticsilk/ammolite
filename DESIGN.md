@@ -38,7 +38,7 @@ A quiet, tactile desktop focus instrument and task ledger for people who work in
 
 | Anchor | Job | Extracted property (why it works) | Translation into Ammolite |
 | :--- | :--- | :--- | :--- |
-| #054 Braun circular dial with segmented orange arc | Instrument & control | The ring is made of discrete bold blocks with visible gaps, so progress reads as countable units, not a smooth gauge. One warm signal orange on a pale matte ground. | Timer dial is a ring of 60 discrete tick blocks. Elapsed blocks fill in signal orange (focus) or moss (break); remaining blocks are hairline outlines. No gradient ring, no glow. |
+| #054 Braun circular dial with segmented orange arc | Instrument & control | The ring is made of discrete bold blocks with visible gaps, so progress reads as countable units, not a smooth gauge. One warm signal orange on a pale matte ground. | Timer dial is a ring of 60 discrete tick blocks. Pomodoro groups them into five chunks by wider boundary gaps with elapsed-minute labels; Flowtime carries only a break-cue marker at 25 and the hour at the top; Countdown drains from full with labels counting minutes left. Elapsed blocks fill in signal orange (focus) or moss (break) with a subtle tonal ramp toward the head dot on the leading edge; remaining blocks are hairline outlines. An inner hairline arc sweeps once per minute. No glow. |
 | #069 Braun disc with yellow center key and engraved number arc | Materiality & controls | A tactile center button, engraved tick scale, warm matte plastic. Physical switches read as recessed tracks, not floating pills. | Mode selector and Settings segmented tracks are recessed tracks with 44 px cells; composer, buttons, and window controls share 6 px radii, while fields and ticks use 2 px. |
 | #002 Warm shoji grid, amber light behind paper panels | Surface & mood | Paper panels are lit from behind; darkness outside frames warmth inside. Grid lines are thin and structural. | Light theme is warm paper (`#F2EDE4`) with cream surfaces (`#FAF7F0`) and hairline rules (`#D8D0C2`). Dark theme is a dim room (`#171512`). The orange dial is the single bright object. The shoji grid is not copied as a background; its calm, warm-dark contrast is. |
 | #039 Swiss poster: oversized numerals, hairline grid, one red block | Editorial hierarchy | Display numerals carry the page; rules and small metadata organize without noise. | The clock digits are the largest type on screen, set in Sora SemiBold on fixed-width digit cells so the owner-selected clock face keeps stable digit widths; metadata readouts use Spline Sans Mono. Section labels are normal case (not tracked-out uppercase). Dividers are 1 px hairlines. No colored stripes, no decorative blocks. |
@@ -60,7 +60,7 @@ Neutrals do not count toward the palette; the palette is two core colors + one a
 | `ink` | `#1E1C18` | `#F2ECDF` | Primary text, timer digits, window glyphs |
 | `ink_muted` | `#6B6558` | `#A79E8E` | Metadata, secondary labels, hover borders (≥4.5:1 on bg and surface) |
 | `line` | `#D8D0C2` | `#35302A` | 1 px hairline rules, unfilled dial blocks, input borders |
-| `accent` | `#C94518` | `#E26A36` | Signal orange: focus arc, primary button, active mode, Add button, focus ring, break-due cue |
+| `accent` | `#C94518` | `#E26A36` | Signal orange: focus arc, primary button, active mode, Add button, break-due cue |
 | `on_accent` | `#FFF9F0` | `#171512` | Text and glyphs on accent or danger fills (contrast verified ≥4.5:1) |
 | `rest` | `#586B54` | `#8FA487` | Moss: break arc, break label, break state |
 | `on_rest` | `#F7F5EE` | `#171512` | Text on rest fill |
@@ -114,7 +114,7 @@ Window: **phone-like portrait by default, 430×760**, minimum 360×520, freely r
 
 - Height 88 px below 600 px width: row 1 is a 44 px title bar with the wordmark on the left and the Minimize, Maximize/Restore, and Close buttons flush right; row 2 is a 44 px utility row with `Focus today` on the left and the `Stats`, `Focus`, `Settings` nav group at the right inset.
 - Height 44 px at 600 px width and above: wordmark, 16 px gap, `Focus today`, and the `Stats`, `Focus`, `Settings` nav group near the right before the same three window buttons.
-- Nav buttons use the shared text-button treatment (Instrument Sans 14 SemiBold `ink`, 44 px tall, width = label galley + 12 px, min 44 px, hover underline, 2 px accent focus ring) in the order `Stats`, `Focus`, `Settings`, with 4 px gaps between them and 8 px from the nav group to the window buttons. At 600 px their widths are about 48, 50, and 68 px.
+- Nav buttons use the shared text-button treatment (Instrument Sans 14 SemiBold `ink`, 44 px tall, width = label galley + 12 px, min 44 px, hover underline) in the order `Stats`, `Focus`, `Settings`, with 4 px gaps between them and 8 px from the nav group to the window buttons. At 600 px their widths are about 48, 50, and 68 px.
 - `Focus today` collision guards: on two rows the readout is omitted for a frame if its right edge plus 8 px would meet the nav group; on one row the guard is 12 px. Typical values fit even at 360 px and 600 px.
 - A 1 px bottom hairline stays. The 600 px strip threshold is independent of the 780 px content breakpoint.
 - `Focus today` uses the muted sans label plus a Spline Sans Mono duration.
@@ -133,7 +133,7 @@ NARROW (default, 430)                   WIDE (desktop, resized)
 | Focus today 12m                  |    +--------------------------------------------------------------+
 | Stats  Focus  Settings           |    +--------------------------------------------------------------+
 +----------------------------------+    | Tasks                 3 open | (task title being focused)    |
-+----------------------------------+    | [ + Add a task… #tag  Add ]  |      .---------.              |
++----------------------------------+    | [ + Add a task… #tag t1.5h  Add ]  |      .---------.              |
 | (task title being focused)       |    | ( ) Draft launch notes 18m x |    / 25:00 dial \             |
 |       .---------.                |    | ( ) Reply to Sami      12m x |    \             /            |
 |     / 25:00 dial \               |    |                               |      '---------'             |
@@ -141,11 +141,11 @@ NARROW (default, 430)                   WIDE (desktop, resized)
 |       '---------'                |    |   [x] Old task          12m x |    ( Start )   ( Stop )      |
 |   [Pomodoro|Flow|Countdown]      |    +--------------------------------------------------------------+
 |   1 of 4 work sessions ...       |    +--------------------------------------------------------------+
-|     ( Start )   ( Stop )         |    | [ + Add a task… #tag  Add ]                                  |
+|     ( Start )   ( Stop )         |    | [ + Add a task… #tag t1.5h  Add ]                                  |
 +----------------------------------+    | ( ) Draft launch notes 18m x                                 |
 +----------------------------------+    | ( ) Reply to Sami      12m x                                 |
 | Tasks                 3 open     |    | Done (2)                                                     |
-| [ + Add a task… #tag  Add ]      |    +--------------------------------------------------------------+
+| [ + Add a task… #tag t1.5h  Add ]      |    +--------------------------------------------------------------+
 | ( ) Draft launch notes 18m x     |
 | ( ) Reply to Sami      12m x     |
 | Done (2)                         |
@@ -158,7 +158,7 @@ Decisions and reasons:
 - **Ledger is a list of hairline rows, not cards.** Each row is checkbox, title (plus a second plain-text tag line when tags exist), logged time right-aligned in Spline Sans Mono, and a delete affordance. No per-row cards, no shadows, no colored stripes, no tag pills.
 - **Selected task row** gets `surface` fill and a 1 px `line` border; the row being timed carries a small orange square marker before the title.
 - **Done tasks** fold under a `Done (n)` toggle; completed rows are muted with strikethrough and fade in over 160 ms when opened. Delete (`×`, danger on hover) appears on row hover or focus and is always reachable by keyboard.
-- **State is carried by the dial and one line of text**, not by banners. Idle: unfilled hairline ticks, digits at the ready duration, `Select a task to begin` hint if none selected. Focus running: orange blocks fill as time elapses. Paused: the filled part stays orange, the state line reads `Paused`, primary reads `Resume`. Break: arc and label switch to moss. Flowtime counts up with 60 blocks = 60 minutes; after 25 minutes a moss `Break is due` line and `Take a break` text button appear. Countdown has the stepper (`− 25 min +`, 5-minute steps, 5 to 180 range) under the mode track when idle.
+- **State is carried by the dial and one line of text**, not by banners. Idle: unfilled hairline ticks, digits at the ready duration, `Select a task to begin` hint if none selected. Focus running: orange blocks fill as time elapses, chunk labels turn moss as boundaries pass, and the line under the clock counts to the next boundary (`7:28 done · next 10 in 2:32`). Paused: the filled part stays orange, the state line reads `Paused`, primary reads `Resume`. Break: arc and label switch to moss. Flowtime counts up with 60 blocks = 60 minutes; after 25 minutes a moss `Break is due` line and `Take a break` text button appear. Countdown has the stepper (`− 25 min +`, 5-minute steps, 5 to 180 range) under the mode track when idle.
 - **Icons**: none from icon libraries. Checkbox, plus, delete ×, window glyphs, disclosure triangle, and the minimizer mark are drawn geometric marks or text labels.
 
 ## Quick-add composer
@@ -167,7 +167,7 @@ The old plain input is replaced by a task composer at the top of the ledger unde
 
 - Full-width 48 px track, radius 6, `surface` fill, 1 px `line` border that animates toward `ink_muted` on hover over 120 ms.
 - Left 44 px hit area paints a plus mark (two 1.5 px strokes, 12 px long, `ink_muted` shifting to `ink` on hover). Clicking it commits any pending inline edit and focuses the field.
-- Center: borderless `TextEdit::singleline` with hint `Add a task… #tag` at 15 px Medium `ink_muted` and typed text at 15 px Medium `ink`, vertically centered with the caret and selection. Selection uses `accent`. The field stays enabled while a timer is active.
+- Center: borderless `TextEdit::singleline` with hint `Add a task… #tag t1.5h` at 15 px Medium `ink_muted` and typed text at 15 px Medium `ink`, vertically centered with the caret and selection. Selection uses `accent`. The field stays enabled while a timer is active.
 - Right: inline `Add` button, 64×44 px, inset 2 px, radius 4. Disabled when trimmed input has no parsed title: `surface` fill, `line` border, `ink_muted` text, no pointing cursor. Enabled when a parsed title exists: `accent` fill, `on_accent` text, same hover/pressed mixes as the primary button, and a 1 px pressed label shift.
 - Behavior: Enter and clicking Add share the same add path: trim, ignore blank, parse tags, cap the title at 120 characters after removing tag words, clear, keep focus in the field for the next entry. Escape clears and leaves focus. Clicking the field commits any pending row edit first.
 - Accessibility: the field is the Tab stop; `Focus::Add` paints the 2 px `accent` ring around the whole track. Add registers `Role::Button`, label `Add task`, and its enabled state for AccessKit and pointer users, and is not a separate Tab stop.
@@ -177,7 +177,7 @@ The old plain input is replaced by a task composer at the top of the ledger unde
 - Inline syntax: whitespace-delimited words that start with `#`, followed by a Unicode alphanumeric first character and then only Unicode alphanumeric, `-`, or `_`. Bare `#`, `#-tag`, `C#`, `#work,`, and words containing `#` inside stay in the title. Shared parser in `src/tags.rs` serves both composer add and inline edit commit.
 - Normalization: drop `#`, lowercase with Unicode `to_lowercase()`, keep at most 24 chars, dedupe in first-occurrence order, cap at 5 unique tags (`MAX_TAGS`). Extra tag words are removed from the title and dropped. Title words rejoin with single spaces and trim, then cap at 120 chars. Tag-only input has an empty parsed title and is not addable; inline edit ignores it and keeps old title and tags.
 - Inline edit opens composed as title plus stored tags (`Write spec #work #deep`). Commit parses and updates title and tags together, saving once when anything changed. Cancel keeps both. Inline edit is locked while a timer is active.
-- Row display: when a task has tags, the 48 px row stacks the title line above a single muted 12.5 px `#tag #tag` line, truncated to the row width. Tags are plain text, never pills or colored chips. Done rows keep muted struck title with unstruck muted tags. Row checkbox, logged time, bound marker, delete target, selected fill, and focus ring geometry do not change.
+- Row display: when a task has tags, the 48 px row stacks the title line above a single muted 12.5 px `#tag #tag` line, truncated to the row width. Tags are plain text, never pills or colored chips. Done rows keep muted struck title with unstruck muted tags. Row checkbox, logged time, bound marker, delete target, selected fill geometry does not change. The right-hand readout shows the estimate as `est 1h 30m`, or `logged / estimate` once time is logged.
 - `#untagged` is an ordinary tag separate from the Stats `Untagged` bucket.
 
 ## Stats view
@@ -214,7 +214,7 @@ Focus view (`View::FocusMode`) is an in-window timer presentation using the same
 
 - The three-segment mode track is visible only while the timer is idle.
 - When the timer leaves idle, the track collapses to zero height and fades out over 180 ms cubic-out, including its 8 px gaps above and below, and the mode row and controls move up in the same transition. Returning to idle expands and fades it back in. Reduced motion makes both instant.
-- During collapse and while hidden the track is non-interactive: no hover, no pointing cursor, no click, no focus ring, no AccessKit radio entries once collapsed. `Focus::Mode` leaves the focus cycle while active; starting a timer normalizes focus to Primary. Tab skips the hidden track.
+- During collapse and while hidden the track is non-interactive: no hover, no pointing cursor, no click, no AccessKit radio entries once collapsed. `Focus::Mode` leaves the focus cycle while active; starting a timer normalizes focus to Primary. Tab skips the hidden track.
 - The current mode stays readable in the console context line (`Pomodoro · Focus`). The mode-specific row (cycle squares, countdown value, Flowtime hint or break-due prompt) stays visible.
 
 ## Settings view
@@ -225,15 +225,15 @@ Settings replaces the central content while the title strip and banners remain. 
 - Sections, separated by hairline rules:
   1. **Appearance**: label `Theme`, description `Light, Dark, or any of 122 Maia palettes.`, and a picker trigger showing the current theme swatch and label. It opens a popup with search, an All/Light/Dark filter, and a scrollable swatch list of all 124 built-in themes (44 light, 80 dark). Selecting applies immediately and saves; the choice persists in state.json (old `light`/`dark` values still load).
   2. **Motion**: label `Motion`, description `Short transitions that explain state changes. Reduced switches instantly.`, and a two-segment track `Full` / `Reduced`. Selecting persists, applies immediately, and sets egui animation time to zero under Reduced.
-  3. **Data**: label `Save location`, description `Tasks, timer and settings are saved in state.json in this folder.`, a `surface` box with 1 px `line` border holding the directory path in 12.5 px monospace with wrap-anywhere text, and a `Copy path` secondary button. Clicking or activating copies the directory path and shows `Copied` for about 1.5 seconds, then returns to `Copy path`.
+  3. **Data**: label `Save location`, description `Tasks, timer and settings are saved in state.json in this folder.`, a `surface` box with 1 px `line` border holding the directory path in 12.5 px monospace with wrap-anywhere text, and a `Copy path` secondary button. Clicking or activating copies the directory path and shows `Copied` for about 1.5 seconds, then returns to `Copy path`. Below it, label `Export and import` with description `Save everything to one JSON file, or replace the current data with an export. Import backs up the current data first and needs the timer stopped.` and two secondary buttons, `Export` and `Import` (44 px, 8 px gap). Both open the native file dialog; `Import` is disabled while a timer is running. A chosen import file is validated first and shown in a `surface` confirmation box (2 px radius, 12 px padding): `Replace current data with {file}?` in 15 px SemiBold, a 12.5 px muted summary line with task, session and focus totals, then a primary `Replace data` button and a secondary `Cancel`. Confirming writes a timestamped backup of the current data into the save folder before replacing anything. The outcome of an export or import appears as a 12.5 px status line under the buttons, muted for success and `danger` for failure; invalid files change nothing.
 - Footer hint: `Esc returns to the timer.` in 12 px muted text.
 - The timer keeps running and saving while Settings is open; notices still appear on the main view after returning. The top strip stays visible and usable (drag and window buttons work, and clicking `Settings` while Settings is open focuses `Back` and reveals it). Clicking `Stats` or `Focus` switches directly to that view, committing any pending inline edit first as every view open does.
 
 Navigation and focus:
 - Opening Settings commits any pending inline edit, sets the view to Settings, and focuses `Back`.
-- Settings focus cycle: `Back` → `Theme` → `Motion` → `Copy path` → wrap; Shift+Tab reverses. Every focused control paints the 2 px `accent` ring.
-- Keys on focused controls: Enter/Space activates Back and Copy path, opens the Theme picker, or toggles Motion; Left/Right selects Full/Reduced explicitly. In the open picker, typing searches, Up/Down moves the highlight, Tab cycles the All/Light/Dark filter, Enter applies the highlighted theme, and Escape closes without changing it.
-- Escape closes Settings and returns focus to the title strip `Settings` button.
+- Settings focus cycle: `Back` → `Theme` → `Motion` → `Copy path` → `Export` → `Import` → wrap; Shift+Tab reverses. `Import` leaves the cycle while a timer is running, and `Replace data` → `Cancel` join after it while an import waits for confirmation. The confirmation opens focused on `Cancel`, the safe choice. Every focused control paints the 2 px `accent` ring.
+- Keys on focused controls: Enter/Space activates Back, Copy path, Export, Import, Replace data and Cancel, opens the Theme picker, or toggles Motion; Left/Right selects Full/Reduced explicitly. In the open picker, typing searches, Up/Down moves the highlight, Tab cycles the All/Light/Dark filter, Enter applies the highlighted theme, and Escape closes without changing it.
+- Escape cancels a pending import first; otherwise it closes Settings and returns focus to the title strip `Settings` button.
 - Global timer and task shortcuts (`A`, `E`, `S`, `B`, `T`, `1/2/3`, arrows, Enter start) are inactive while Settings is open.
 - Pointer clicks on empty Settings background clear focus to None; Tab from None enters at Back.
 
@@ -262,15 +262,15 @@ Interaction and accessibility:
 
 **Focus view focus cycle (visual order, wrapping):** idle with open tasks: task picker → primary; idle with no open tasks: primary; active: primary → secondary; plus the `Take a break` control immediately before primary while the Flowtime due prompt is visible. **Focus view keys:** on the picker, Up/Down moves selection and Enter/Space starts on that task and normalizes focus to primary; on `Take a break`, Enter/Space calls the break action and normalizes focus to primary; on primary, Enter/Space starts, pauses, or resumes; on secondary, Enter/Space stops or skips the break and moves focus to primary; Escape closes to Main focusing the `Focus` strip button. Main global shortcuts are inactive in Focus view.
 
-**Settings focus cycle:** `Back` → `Theme` → `Motion` → `Copy path` → wrap.
+**Settings focus cycle:** `Back` → `Theme` → `Motion` → `Copy path` → `Export` → `Import` → wrap, with `Replace data` → `Cancel` after `Import` while an import waits and `Import` skipped while a timer runs.
 
-**Settings keys:** Enter/Space activates the focused control or opens the Theme picker; Left/Right chooses Full/Reduced explicitly; Escape closes to the `Settings` button in the title strip; Tab/Shift+Tab moves the ring. In the open Theme picker, typing searches, Up/Down moves, Tab cycles All/Light/Dark, Enter applies, Escape closes.
+**Settings keys:** Enter/Space activates the focused control or opens the Theme picker; Left/Right chooses Full/Reduced explicitly; Escape cancels a pending import, then closes to the `Settings` button in the title strip; Tab/Shift+Tab moves the ring. In the open Theme picker, typing searches, Up/Down moves, Tab cycles All/Light/Dark, Enter applies, Escape closes.
 
 **Main keys from neutral focus:** `A` focus quick-add; `F` open Focus view; `Up`/`Down` select; `Enter`/`Space` start, pause, or resume; `E` edit; `D` toggle done (idle); `Delete` delete selected task (bound task while active stops the timer without logging); `S` stop or skip break; `B` take a Flowtime break when due; `1`/`2`/`3` mode (idle); `T` toggle theme on the main view. Global shortcuts require exact modifiers and are inactive in Settings, Stats, and Focus view.
 
 **Focused controls:** Enter/Space activates; mode track Left/Right switches mode with wrap; countdown stepper Left/Right steps 5 minutes; focused row Enter/Space toggles done, Up/Down selects, E edits title and tags, D toggles, Delete removes; done fold Enter/Space expands or collapses; done row Up/Down moves, Enter/Space restores and focuses the open row, Delete removes the done task; strip `Stats`, `Focus`, and `Settings` open or refocus their views. Inline edit and composer keys are described above.
 
-Focused controls receive a 2 px accent focus ring. Window controls are intentionally outside the app Tab ring; they are pointer and AccessKit buttons, and keyboard users use operating system window shortcuts. Resize edges are pointer-only and intentionally hit-only.
+Focused controls paint no outline ring; keyboard focus is tracked internally and shown only through existing cues (selected row fill, text caret, theme picker row fill). Window controls are intentionally outside the app Tab ring; they are pointer and AccessKit buttons, and keyboard users use operating system window shortcuts. Resize edges are pointer-only and intentionally hit-only.
 
 ## Copy tone
 
@@ -278,7 +278,7 @@ Plain, specific, quiet. Examples: `No tasks yet. Write down the first thing you 
 
 ## Accessibility notes (egui)
 
-- Every painted control registers a label, role, enabled state, and selected/checked state through `Response::widget_info` so AccessKit sees it; standard widgets carry their own. Composer Add is `Role::Button`, label `Add task`, with enabled/disabled state. Window buttons are `Role::Button` labelled `Minimize`, `Maximize`/`Restore`, and `Close window`. Segmented tracks use `Role::RadioButton` with selected state. Top-strip `Stats`, `Focus`, and `Settings` are text buttons with their labels and focus rings. Task rows include title and tags in their labels when tags exist; hidden picker rows are absent from AccessKit while active. Focus view's clock exposes clock text plus state line, the 7-day bars expose `YYYY-MM-DD · <duration>`, tower columns expose the day total plus per-segment `{label} {duration}` entries, and the heatmap grid exposes `Past year focus heatmap, {n} active day(s), {total} total`. Focused controls paint a 2 px `accent` ring; selected rows use `surface` plus `line` and a focus ring.
+- Every painted control registers a label, role, enabled state, and selected/checked state through `Response::widget_info` so AccessKit sees it; standard widgets carry their own. Composer Add is `Role::Button`, label `Add task`, with enabled/disabled state. Window buttons are `Role::Button` labelled `Minimize`, `Maximize`/`Restore`, and `Close window`. Segmented tracks use `Role::RadioButton` with selected state. Top-strip `Stats`, `Focus`, and `Settings` are text buttons with their labels. Task rows include title and tags in their labels when tags exist; hidden picker rows are absent from AccessKit while active. Focus view's clock exposes clock text plus state line, the 7-day bars expose `YYYY-MM-DD · <duration>`, tower columns expose the day total plus per-segment `{label} {duration}` entries, and the heatmap grid exposes `Past year focus heatmap, {n} active day(s), {total} total`. Selected rows use `surface` plus `line`; no control paints a focus outline.
 - All pointer and touch targets are at least 44×44 px, including composer plus/Add, row delete, top-strip nav, Stats range segments, Focus picker rows and buttons, Settings controls, stepper, fold, and window buttons. Invisible resize edges are the deliberate exception sized by the window-behavior spec (5 px strips, 10 px corners).
 - Contrast is checked per palette in all 124 themes and for sampled animated midpoints; text meets 4.5:1 and non-text indicators meet 3:1.
 - Reduced motion makes custom and egui animations instant. No state is communicated by motion alone; labels, color, and dial blocks carry the same information.

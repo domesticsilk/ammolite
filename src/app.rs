@@ -1,9 +1,12 @@
 use egui::{Context, Event, Key, Modifiers};
 
+use std::path::{Path, PathBuf};
+
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter};
 use crate::stats::StatsRange;
 use crate::tags;
 use crate::timer::{self, Mode, Notice, Status, Timer};
+use crate::transfer::{self, ImportSummary};
 
 pub(crate) fn quick_add_id() -> egui::Id {
     egui::Id::unique("ammolite_quick_add")
@@ -11,6 +14,36 @@ pub(crate) fn quick_add_id() -> egui::Id {
 
 pub(crate) fn theme_search_id() -> egui::Id {
     egui::Id::unique("ammolite_theme_search")
+}
+
+pub fn count_label(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Whether two paths name the same file, resolving symlinks and `.`/`..`
+/// in the parent directory so the not-yet-existing side still compares.
+fn same_path(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> PathBuf {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path)
+        };
+        match (absolute.parent(), absolute.file_name()) {
+            (Some(parent), Some(name)) => parent
+                .canonicalize()
+                .map(|parent| parent.join(name))
+                .unwrap_or(absolute),
+            _ => absolute,
+        }
+    }
+    resolved(a) == resolved(b)
 }
 
 pub fn unix_now() -> i64 {
@@ -47,7 +80,14 @@ pub enum Focus {
     SettingsBack,
     SettingsTheme,
     SettingsMotion,
+    SettingsSound,
+    SettingsNotifications,
+    SettingsGoal,
     SettingsCopy,
+    SettingsExport,
+    SettingsImport,
+    SettingsImportConfirm,
+    SettingsImportCancel,
     StatsBack,
     StatsRange,
     FocusModeTask,
@@ -101,10 +141,32 @@ impl ThemePicker {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    Title,
+    Log,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     pub task_id: u64,
     pub text: String,
+    pub kind: EditKind,
+}
+
+/// A validated import waiting for the user to confirm replacing the
+/// current data. Nothing on disk changes until it is confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingImport {
+    pub path: PathBuf,
+    pub state: StateFile,
+    pub summary: ImportSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransferStatus {
+    Ok(String),
+    Err(String),
 }
 
 #[derive(Debug)]
@@ -121,10 +183,14 @@ pub struct App {
     pub done_open: bool,
     pub banner: Option<String>,
     pub save_error: Option<String>,
+    /// Last deleted task with its index, restorable for a few seconds.
+    pub undo_delete: Option<(crate::model::Task, usize, i64)>,
     pub notice: Option<Notice>,
     pub edit_focus_pending: bool,
     pub reveal_pending: bool,
     pub copied_until: Option<i64>,
+    pub pending_import: Option<PendingImport>,
+    pub transfer_status: Option<TransferStatus>,
     pub theme_picker: ThemePicker,
     pub(crate) last_theme: Option<Theme>,
     pub(crate) last_reduced_motion: Option<bool>,
@@ -150,10 +216,13 @@ impl App {
             done_open: false,
             banner,
             save_error: None,
+            undo_delete: None,
             notice: None,
             edit_focus_pending: false,
             reveal_pending: false,
             copied_until: None,
+            pending_import: None,
+            transfer_status: None,
             theme_picker: ThemePicker::default(),
             last_theme: None,
             last_reduced_motion: None,
@@ -217,6 +286,7 @@ impl App {
                 logged_secs: 0,
                 pomodoros: 0,
                 tags: parsed.tags,
+                estimate_mins: parsed.estimate_mins,
             },
         );
         self.add_text.clear();
@@ -249,10 +319,10 @@ impl App {
         self.save();
     }
 
-    pub fn delete_task(&mut self, id: u64, _now: i64) {
-        if !self.state.tasks.iter().any(|t| t.id == id) {
+    pub fn delete_task(&mut self, id: u64, now: i64) {
+        let Some(index) = self.state.tasks.iter().position(|t| t.id == id) else {
             return;
-        }
+        };
         let active = self.timer_active();
         let bound = active && self.state.timer.task_id == Some(id);
         if active && !bound {
@@ -264,7 +334,8 @@ impl App {
                 Timer::for_mode(self.state.settings.mode, self.state.settings.countdown_secs);
         }
         let was_selected = self.selected == Some(id);
-        self.state.tasks.retain(|t| t.id != id);
+        let removed = self.state.tasks.remove(index);
+        self.undo_delete = Some((removed, index, now + 10));
         if self.done_selected == Some(id) {
             self.done_selected = None;
         }
@@ -278,6 +349,56 @@ impl App {
         if self.focus == Focus::DoneRow {
             self.ensure_done_selection();
         }
+        self.save();
+    }
+
+    pub fn undo_delete(&mut self) {
+        let Some((task, index, _)) = self.undo_delete.take() else {
+            return;
+        };
+        if self.state.tasks.iter().any(|t| t.id == task.id) {
+            return;
+        }
+        let at = index.min(self.state.tasks.len());
+        let id = task.id;
+        let done = task.done;
+        self.state.tasks.insert(at, task);
+        if done {
+            self.done_selected = Some(id);
+        } else if !self.timer_active() {
+            self.selected = Some(id);
+        }
+        self.save();
+    }
+
+    /// Swap the selected open task with its open neighbour, so the list
+    /// order can follow the day's priorities. Done tasks keep their place.
+    pub fn move_task(&mut self, delta: i32) {
+        if self.timer_active() {
+            return;
+        }
+        let Some(id) = self.selected_open() else {
+            return;
+        };
+        let open: Vec<usize> = self
+            .state
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.done)
+            .map(|(index, _)| index)
+            .collect();
+        let Some(position) = open
+            .iter()
+            .position(|&index| self.state.tasks[index].id == id)
+        else {
+            return;
+        };
+        let target = position as i32 + delta;
+        if target < 0 || target as usize >= open.len() {
+            return;
+        }
+        self.state.tasks.swap(open[position], open[target as usize]);
         self.save();
     }
 
@@ -299,13 +420,29 @@ impl App {
             self.notice = None;
             self.editing = Some(Edit {
                 task_id: id,
-                text: tags::compose(&task.title, &task.tags),
+                text: tags::compose(&task.title, &task.tags, task.estimate_mins),
+                kind: EditKind::Title,
             });
             self.edit_focus_pending = true;
         }
     }
 
-    pub fn commit_edit(&mut self, _now: i64) {
+    pub fn start_log(&mut self, id: u64) {
+        if self.timer_active() {
+            return;
+        }
+        if self.state.tasks.iter().any(|t| t.id == id && !t.done) {
+            self.notice = None;
+            self.editing = Some(Edit {
+                task_id: id,
+                text: String::new(),
+                kind: EditKind::Log,
+            });
+            self.edit_focus_pending = true;
+        }
+    }
+
+    pub fn commit_edit(&mut self, now: i64) {
         if self.timer_active() {
             self.cancel_edit();
             return;
@@ -315,15 +452,26 @@ impl App {
         };
         self.notice = None;
         self.edit_focus_pending = false;
+        if edit.kind == EditKind::Log {
+            if let Some(mins) = tags::parse_duration_mins(&edit.text) {
+                timer::log_manual(&mut self.state, edit.task_id, mins, now);
+                self.save();
+            }
+            return;
+        }
         let parsed = tags::parse(&edit.text);
         if parsed.title.is_empty() {
             return;
         }
         let mut changed = false;
         if let Some(task) = self.state.tasks.iter_mut().find(|t| t.id == edit.task_id) {
-            if task.title != parsed.title || task.tags != parsed.tags {
+            if task.title != parsed.title
+                || task.tags != parsed.tags
+                || task.estimate_mins != parsed.estimate_mins
+            {
                 task.title = parsed.title;
                 task.tags = parsed.tags;
+                task.estimate_mins = parsed.estimate_mins;
                 changed = true;
             }
         }
@@ -455,6 +603,34 @@ impl App {
         self.save();
     }
 
+    pub fn set_sound(&mut self, sound: bool) {
+        if self.state.settings.sound == sound {
+            return;
+        }
+        self.state.settings.sound = sound;
+        self.save();
+        if sound {
+            crate::alerts::play_chime(crate::timer::Notice::WorkFinished);
+        }
+    }
+
+    pub fn step_daily_goal(&mut self, steps: i32) {
+        let next = (self.state.settings.daily_goal_mins as i32 + steps * 30).clamp(0, 720);
+        if next as u32 == self.state.settings.daily_goal_mins {
+            return;
+        }
+        self.state.settings.daily_goal_mins = next as u32;
+        self.save();
+    }
+
+    pub fn set_notifications(&mut self, notifications: bool) {
+        if self.state.settings.notifications == notifications {
+            return;
+        }
+        self.state.settings.notifications = notifications;
+        self.save();
+    }
+
     pub fn save_path(&self) -> String {
         self.store.dir.display().to_string()
     }
@@ -468,11 +644,141 @@ impl App {
         self.copied_until = Some(now.saturating_add(2));
     }
 
+    pub fn export_dialog(&mut self, now: i64) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Export Ammolite data")
+            .add_filter("Ammolite export", &["json"])
+            .set_file_name(transfer::default_export_name(now));
+        if let Some(path) = dialog.save_file() {
+            self.export_to(&path, now);
+        }
+    }
+
+    pub fn export_to(&mut self, path: &Path, now: i64) {
+        // An export is not a state file; writing one over state.json would
+        // send the next launch into recovery.
+        if same_path(path, &self.store.path) {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Choose a different file name: state.json is the live save file.".to_owned(),
+            ));
+            return;
+        }
+        self.transfer_status = Some(match transfer::write_export(path, &self.state, now) {
+            Ok(()) => TransferStatus::Ok(format!("Exported to {}.", path.display())),
+            Err(err) => TransferStatus::Err(err),
+        });
+    }
+
+    pub fn import_dialog(&mut self) {
+        if self.timer_active() {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        let dialog = rfd::FileDialog::new()
+            .set_title("Import Ammolite data")
+            .add_filter("Ammolite export", &["json"]);
+        if let Some(path) = dialog.pick_file() {
+            self.prepare_import(path);
+        }
+    }
+
+    /// Validate an import file and hold it for confirmation. The current
+    /// data stays untouched until `confirm_import`.
+    pub fn prepare_import(&mut self, path: PathBuf) {
+        if self.timer_active() {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        match transfer::read_import(&path) {
+            Ok(parsed) => {
+                self.pending_import = Some(PendingImport {
+                    path,
+                    state: parsed.state,
+                    summary: parsed.summary,
+                });
+                self.transfer_status = None;
+                // The safe choice holds focus; replacing data takes a
+                // deliberate move to the confirm button.
+                self.focus = Focus::SettingsImportCancel;
+                self.reveal_pending = true;
+            }
+            Err(err) => {
+                self.pending_import = None;
+                self.transfer_status = Some(TransferStatus::Err(err));
+            }
+        }
+    }
+
+    pub fn cancel_import(&mut self) {
+        self.pending_import = None;
+        self.focus = Focus::SettingsImport;
+        self.reveal_pending = true;
+    }
+
+    /// Replace the current data with the pending import. The current data
+    /// is backed up into the save folder first, and the import is written
+    /// to disk before it becomes the live state, so a failed backup or
+    /// save leaves everything as it was.
+    pub fn confirm_import(&mut self, now: i64) {
+        if self.timer_active() {
+            self.transfer_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        let Some(pending) = self.pending_import.take() else {
+            return;
+        };
+        let backup = transfer::backup_path(&self.store.dir, now);
+        if let Err(err) = transfer::write_export(&backup, &self.state, now) {
+            self.pending_import = Some(pending);
+            self.transfer_status = Some(TransferStatus::Err(format!(
+                "Import stopped because the backup failed. {err}"
+            )));
+            return;
+        }
+        if let Err(err) = self.store.save(&pending.state) {
+            self.pending_import = Some(pending);
+            self.transfer_status = Some(TransferStatus::Err(format!(
+                "Import stopped because the new data could not be saved. {err}"
+            )));
+            return;
+        }
+        let summary = pending.summary;
+        self.state = pending.state;
+        self.selected = self.first_open();
+        self.done_selected = None;
+        self.done_open = false;
+        self.editing = None;
+        self.edit_focus_pending = false;
+        self.notice = None;
+        self.banner = None;
+        self.save_error = None;
+        self.theme_picker = ThemePicker::default();
+        self.focus = Focus::SettingsImport;
+        self.reveal_pending = true;
+        let backup_name = backup
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| backup.display().to_string());
+        self.transfer_status = Some(TransferStatus::Ok(format!(
+            "Imported {} and {}. Previous data is backed up as {backup_name} in the save folder.",
+            count_label(summary.tasks, "task"),
+            count_label(summary.sessions, "session"),
+        )));
+    }
+
     pub fn open_settings(&mut self, now: i64) {
         self.commit_edit(now);
         self.view = View::Settings;
         self.focus = Focus::SettingsBack;
         self.copied_until = None;
+        self.pending_import = None;
+        self.transfer_status = None;
         self.theme_picker = ThemePicker::default();
         self.reveal_pending = true;
     }
@@ -481,6 +787,8 @@ impl App {
         self.view = View::Main;
         self.focus = Focus::Settings;
         self.copied_until = None;
+        self.pending_import = None;
+        self.transfer_status = None;
         self.theme_picker = ThemePicker::default();
         self.reveal_pending = true;
     }
@@ -532,11 +840,23 @@ impl App {
     }
 
     pub fn tick(&mut self, now: i64) {
+        if self
+            .undo_delete
+            .as_ref()
+            .is_some_and(|(_, _, expires)| now > *expires)
+        {
+            self.undo_delete = None;
+        }
         if self.state.timer.status == Status::Running {
             let notices = timer::advance(&mut self.state, now);
             if let Some(notice) = notices.last() {
                 self.notice = Some(*notice);
                 self.save();
+                crate::alerts::fire(
+                    *notice,
+                    self.state.settings.sound,
+                    self.state.settings.notifications,
+                );
             }
             if !notices.is_empty() && self.view == View::FocusMode {
                 if self.state.timer.status == Status::Idle {
@@ -687,7 +1007,14 @@ impl App {
             | Focus::SettingsBack
             | Focus::SettingsTheme
             | Focus::SettingsMotion
+            | Focus::SettingsSound
+            | Focus::SettingsNotifications
+            | Focus::SettingsGoal
             | Focus::SettingsCopy
+            | Focus::SettingsExport
+            | Focus::SettingsImport
+            | Focus::SettingsImportConfirm
+            | Focus::SettingsImportCancel
             | Focus::StatsBack
             | Focus::StatsRange
             | Focus::FocusModeTask
@@ -712,7 +1039,12 @@ impl App {
             return;
         }
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
-            self.close_settings();
+            // Escape first backs out of a pending import, then closes.
+            if self.pending_import.is_some() {
+                self.cancel_import();
+            } else {
+                self.close_settings();
+            }
             return;
         }
         self.normalize_focus(now);
@@ -749,8 +1081,52 @@ impl App {
                     self.set_reduced_motion(next);
                 }
             }
+            Focus::SettingsSound => {
+                if left {
+                    self.set_sound(true);
+                }
+                if right {
+                    self.set_sound(false);
+                }
+                if activate {
+                    let next = !self.state.settings.sound;
+                    self.set_sound(next);
+                }
+            }
+            Focus::SettingsNotifications => {
+                if left {
+                    self.set_notifications(true);
+                }
+                if right {
+                    self.set_notifications(false);
+                }
+                if activate {
+                    let next = !self.state.settings.notifications;
+                    self.set_notifications(next);
+                }
+            }
+            Focus::SettingsGoal => {
+                if left {
+                    self.step_daily_goal(-1);
+                }
+                if right || activate {
+                    self.step_daily_goal(1);
+                }
+            }
             Focus::SettingsCopy if activate => {
                 self.copy_path(ctx, now);
+            }
+            Focus::SettingsExport if activate => {
+                self.export_dialog(now);
+            }
+            Focus::SettingsImport if activate => {
+                self.import_dialog();
+            }
+            Focus::SettingsImportConfirm if activate => {
+                self.confirm_import(now);
+            }
+            Focus::SettingsImportCancel if activate => {
+                self.cancel_import();
             }
             _ => {}
         }
@@ -862,6 +1238,15 @@ impl App {
     }
 
     fn handle_row_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
+            self.undo_delete();
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::ArrowUp) {
+            self.move_task(-1);
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::ArrowDown) {
+            self.move_task(1);
+        }
         if consume_activate(ctx) {
             if let Some(id) = self.selected_open() {
                 self.toggle_done(id, now);
@@ -881,6 +1266,11 @@ impl App {
         if consume_exact(ctx, Modifiers::NONE, Key::D) {
             if let Some(id) = self.selected_open() {
                 self.toggle_done(id, now);
+            }
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::L) {
+            if let Some(id) = self.selected_open() {
+                self.start_log(id);
             }
         }
         if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
@@ -916,6 +1306,15 @@ impl App {
     }
 
     fn handle_global_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
+            self.undo_delete();
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::ArrowUp) {
+            self.move_task(-1);
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::ArrowDown) {
+            self.move_task(1);
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::F) {
             self.open_focus_view(now);
             return;
@@ -965,6 +1364,15 @@ impl App {
                 self.toggle_done(id, now);
             }
         }
+        if consume_exact(ctx, Modifiers::NONE, Key::L) {
+            if let Some(id) = self.selected_open() {
+                self.start_log(id);
+                if self.editing.is_some() {
+                    self.focus = Focus::Row;
+                }
+            }
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
             if let Some(id) = self.selected_open() {
                 self.delete_task(id, now);
@@ -1008,12 +1416,26 @@ impl App {
     fn focus_cycle(&self, now: i64) -> Vec<Focus> {
         match self.view {
             View::Settings => {
-                return vec![
+                let mut cycle = vec![
                     Focus::SettingsBack,
                     Focus::SettingsTheme,
                     Focus::SettingsMotion,
+                    Focus::SettingsSound,
+                    Focus::SettingsNotifications,
+                    Focus::SettingsGoal,
                     Focus::SettingsCopy,
+                    Focus::SettingsExport,
                 ];
+                // Import replaces data, so it joins the cycle only while
+                // no timer is running, like other task changes.
+                if !self.timer_active() {
+                    cycle.push(Focus::SettingsImport);
+                }
+                if self.pending_import.is_some() {
+                    cycle.push(Focus::SettingsImportConfirm);
+                    cycle.push(Focus::SettingsImportCancel);
+                }
+                return cycle;
             }
             View::Stats => return vec![Focus::StatsBack, Focus::StatsRange],
             View::FocusMode => {
@@ -1101,11 +1523,15 @@ impl App {
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
             ];
-            const SETTINGS_ORDER: [Focus; 4] = [
+            const SETTINGS_ORDER: [Focus; 8] = [
                 Focus::SettingsBack,
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
                 Focus::SettingsCopy,
+                Focus::SettingsExport,
+                Focus::SettingsImport,
+                Focus::SettingsImportConfirm,
+                Focus::SettingsImportCancel,
             ];
             const STATS_ORDER: [Focus; 2] = [Focus::StatsBack, Focus::StatsRange];
             const FOCUS_ORDER: [Focus; 4] = [
@@ -1480,6 +1906,37 @@ mod tests {
         app.add_task(T0 + 2);
         let long = app.state.tasks.iter().find(|t| t.title == "Long").unwrap();
         assert_eq!(long.tags, vec!["dup".to_owned(), "a".repeat(24)]);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn task_estimate_token_is_parsed_edited_and_cleared() {
+        let (store, root) = temp_store("estimate");
+        let mut app = App::new(store, T0);
+        app.add_text = "Study calculus #math t1.5h".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.state.tasks[0].title, "Study calculus");
+        assert_eq!(app.state.tasks[0].estimate_mins, Some(90));
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].estimate_mins, Some(90));
+
+        let id = app.state.tasks[0].id;
+        app.start_edit(id);
+        assert_eq!(
+            app.editing.as_ref().unwrap().text,
+            "Study calculus #math t1.5h"
+        );
+        app.editing.as_mut().unwrap().text = "Study calculus #math t45m".to_owned();
+        app.commit_edit(T0 + 1);
+        assert_eq!(app.state.tasks[0].estimate_mins, Some(45));
+
+        app.start_edit(id);
+        app.editing.as_mut().unwrap().text = "Study calculus #math".to_owned();
+        app.commit_edit(T0 + 2);
+        assert_eq!(app.state.tasks[0].estimate_mins, None);
         cleanup(&root);
     }
 
@@ -1893,6 +2350,95 @@ mod tests {
     }
 
     #[test]
+    fn manual_log_credits_task_day_and_session() {
+        let (store, root) = temp_store("manual-log");
+        let mut app = App::new(store, T0);
+        app.add_text = "Study #math".to_owned();
+        app.add_task(T0);
+        app.start_log(1);
+        app.editing.as_mut().unwrap().text = "1h30m".to_owned();
+        app.commit_edit(T0 + 10);
+        let task = &app.state.tasks[0];
+        assert_eq!(task.logged_secs, 5400);
+        assert_eq!(task.pomodoros, 0);
+        assert_eq!(app.state.sessions.len(), 1);
+        assert_eq!(app.state.sessions[0].secs, 5400);
+        assert_eq!(app.state.sessions[0].tags, vec!["math".to_owned()]);
+        assert_eq!(
+            app.state
+                .day_log
+                .get(&crate::model::today_key(T0 + 10))
+                .copied(),
+            Some(5400)
+        );
+        // Invalid durations change nothing.
+        app.start_log(1);
+        app.editing.as_mut().unwrap().text = "soon".to_owned();
+        app.commit_edit(T0 + 20);
+        assert_eq!(app.state.tasks[0].logged_secs, 5400);
+        assert_eq!(app.state.sessions.len(), 1);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn undo_delete_restores_task_at_its_index_and_expires() {
+        let (store, root) = temp_store("undo-delete");
+        let mut app = App::new(store, T0);
+        for title in ["One", "Two", "Three"] {
+            app.add_text = title.to_owned();
+            app.add_task(T0);
+        }
+        app.delete_task(2, T0 + 1);
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![3, 1]
+        );
+        app.undo_delete();
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        assert_eq!(app.selected, Some(2));
+        // After the window passes, the snapshot is gone.
+        app.delete_task(2, T0 + 2);
+        app.tick(T0 + 13);
+        assert!(app.undo_delete.is_none());
+        app.undo_delete();
+        assert_eq!(app.state.tasks.len(), 2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn move_task_swaps_with_open_neighbour_only() {
+        let (store, root) = temp_store("move-task");
+        let mut app = App::new(store, T0);
+        for title in ["One", "Two", "Three"] {
+            app.add_text = title.to_owned();
+            app.add_task(T0);
+        }
+        app.state.tasks[1].done = true;
+        // List starts newest-first: [3, 2(done), 1].
+        app.selected = Some(1);
+        app.move_task(-1);
+        // One swaps with Three; the done task keeps its slot.
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        app.move_task(-1);
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        app.move_task(1);
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        cleanup(&root);
+    }
+
+    #[test]
     fn delete_task_does_not_touch_unrelated_task_time() {
         let (store, root) = temp_store("delete-unrelated");
         let mut app = App::new(store, T0);
@@ -1904,6 +2450,7 @@ mod tests {
             logged_secs: 300,
             pomodoros: 2,
             tags: Vec::new(),
+            estimate_mins: None,
         });
         app.state.tasks.push(Task {
             id: 2,
@@ -1913,6 +2460,7 @@ mod tests {
             logged_secs: 0,
             pomodoros: 0,
             tags: Vec::new(),
+            estimate_mins: None,
         });
         app.state.next_id = 3;
         app.selected = Some(2);
@@ -2420,6 +2968,7 @@ mod tests {
         app.editing = Some(Edit {
             task_id: 1,
             text: "Write the core".to_owned(),
+            kind: EditKind::Title,
         });
         let inline_id = egui::Id::unique(("ammolite_inline_edit", 1u64));
         let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
@@ -2571,7 +3120,7 @@ mod tests {
         assert_eq!(app.focus, Focus::SettingsBack);
 
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..9 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -2580,12 +3129,17 @@ mod tests {
             vec![
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
+                Focus::SettingsSound,
+                Focus::SettingsNotifications,
+                Focus::SettingsGoal,
                 Focus::SettingsCopy,
+                Focus::SettingsExport,
+                Focus::SettingsImport,
                 Focus::SettingsBack
             ]
         );
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::SettingsCopy);
+        assert_eq!(app.focus, Focus::SettingsImport);
 
         app.focus = Focus::None;
         press_tab(&mut app, false);
@@ -2652,6 +3206,96 @@ mod tests {
         key(&mut app, Key::Enter, T0 + 21);
         assert_eq!(app.view, View::Settings);
         assert_eq!(app.focus, Focus::SettingsBack);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn export_then_import_replaces_data_and_backs_up_current() {
+        let (mut app, root) = app_with_task("export-import");
+        app.open_settings(T0);
+
+        // Export the one-task state, then change the live data.
+        let export_path = root.join("my-export.json");
+        app.export_to(&export_path, T0);
+        assert!(matches!(app.transfer_status, Some(TransferStatus::Ok(_))));
+        app.add_text = "Second task".to_owned();
+        app.add_task(T0 + 1);
+        assert_eq!(app.state.tasks.len(), 2);
+
+        // Preparing holds the import for confirmation, focused on Cancel,
+        // and Escape backs out without touching the data.
+        app.prepare_import(export_path.clone());
+        let pending = app.pending_import.as_ref().expect("pending import");
+        assert_eq!(pending.summary.tasks, 1);
+        assert_eq!(app.focus, Focus::SettingsImportCancel);
+        key(&mut app, Key::Escape, T0 + 2);
+        assert!(app.pending_import.is_none());
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.state.tasks.len(), 2);
+
+        // Confirming replaces the data, persists it, and leaves a backup
+        // of the two-task state in the save folder.
+        app.prepare_import(export_path);
+        app.focus = Focus::SettingsImportConfirm;
+        key(&mut app, Key::Enter, T0 + 3);
+        assert!(app.pending_import.is_none());
+        assert_eq!(app.state.tasks.len(), 1);
+        assert_eq!(app.state.tasks[0].title, "Write the core");
+        assert_eq!(app.selected, Some(app.state.tasks[0].id));
+        assert_eq!(app.focus, Focus::SettingsImport);
+        match &app.transfer_status {
+            Some(TransferStatus::Ok(text)) => {
+                assert!(text.contains("Imported 1 task and 0 sessions"), "{text}");
+                assert!(text.contains("state-before-import-"), "{text}");
+            }
+            other => panic!("expected Ok status, got {other:?}"),
+        }
+        assert!(matches!(app.store.load(), LoadOutcome::Loaded(ref s) if s == &app.state));
+        let backups: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("state-before-import-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let backup = transfer::read_import(&backups[0]).unwrap();
+        assert_eq!(backup.summary.tasks, 2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn import_is_blocked_while_timer_runs_and_invalid_files_change_nothing() {
+        let (mut app, root) = app_with_task("import-blocked");
+        let export_path = root.join("export.json");
+        app.export_to(&export_path, T0);
+
+        app.toggle_primary(T0);
+        assert!(app.timer_active());
+        app.prepare_import(export_path);
+        assert!(app.pending_import.is_none());
+        assert!(matches!(
+            app.transfer_status,
+            Some(TransferStatus::Err(ref text)) if text.contains("Stop the timer")
+        ));
+        app.stop_timer(T0 + 60);
+
+        let bad_path = root.join("bad.json");
+        std::fs::write(&bad_path, b"{\"nope\": true}").unwrap();
+        app.prepare_import(bad_path);
+        assert!(app.pending_import.is_none());
+        assert!(matches!(app.transfer_status, Some(TransferStatus::Err(_))));
+        assert_eq!(app.state.tasks.len(), 1);
+
+        // Exporting over the live save file is refused and leaves it intact.
+        let before = std::fs::read(&app.store.path).unwrap();
+        app.export_to(&app.store.path.clone(), T0 + 120);
+        assert!(matches!(
+            app.transfer_status,
+            Some(TransferStatus::Err(ref text)) if text.contains("state.json")
+        ));
+        assert_eq!(std::fs::read(&app.store.path).unwrap(), before);
         cleanup(&root);
     }
 
