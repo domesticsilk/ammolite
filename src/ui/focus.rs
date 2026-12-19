@@ -8,7 +8,7 @@ use egui::{
 
 use crate::app::{App, Focus};
 use crate::motion;
-use crate::theme::{font, mono, Palette, Weight};
+use crate::theme::{font, Palette, Weight};
 use crate::timer::{self, Mode, Phase, Status};
 use crate::ui::{column_layout, console, view_entry, widgets};
 
@@ -126,18 +126,16 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     let state = state_line(app, now);
 
     ui.add_space(28.0);
-    let clock_size = widgets::fit_mono_size(ui, &clock, Weight::Bold, 112.0, 36.0, width);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(clock.clone(), mono(Weight::Bold, clock_size), p.ink);
+    let clock_size = widgets::fit_clock_size(ui, &clock, 112.0, 36.0, width);
+    let clock_layout = widgets::TabularClock::layout(ui.painter(), &clock, clock_size, p.ink);
     let (clock_rect, clock_resp) =
-        ui.allocate_exact_size(Vec2::new(width, galley.size().y), Sense::hover());
-    ui.painter().galley(
+        ui.allocate_exact_size(Vec2::new(width, clock_layout.size.y), Sense::hover());
+    clock_layout.paint(
+        ui.painter(),
         Pos2::new(
-            clock_rect.center().x - galley.size().x / 2.0,
+            clock_rect.center().x - clock_layout.size.x / 2.0,
             clock_rect.top(),
         ),
-        galley,
         p.ink,
     );
     let a11y = format!("{clock}. {}", state.text);

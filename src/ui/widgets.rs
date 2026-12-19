@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Layout, Painter, Pos2, Rect, Response, Role,
-    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Layout, Painter, Pos2, Rect,
+    Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::motion;
-use crate::theme::{font, mono, Palette, Weight};
+use crate::theme::{clock, font, mono, Palette, Weight};
 
 pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> (Rect, Response) {
     if enabled {
@@ -392,6 +394,76 @@ pub(crate) fn fit_mono_size(
     }
 }
 
+fn digit_cell(painter: &Painter, font_id: &FontId) -> f32 {
+    ('0'..='9')
+        .map(|c| {
+            painter
+                .layout_no_wrap(c.to_string(), font_id.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+}
+
+fn clock_width(painter: &Painter, text: &str, font_id: &FontId) -> f32 {
+    let digit = digit_cell(painter, font_id);
+    let colon = painter
+        .layout_no_wrap(":".to_owned(), font_id.clone(), Color32::PLACEHOLDER)
+        .size()
+        .x;
+    text.chars()
+        .map(|c| if c.is_ascii_digit() { digit } else { colon })
+        .sum()
+}
+
+pub(crate) fn fit_clock_size(ui: &Ui, text: &str, start: f32, min: f32, max_width: f32) -> f32 {
+    let mut size = start;
+    loop {
+        let width = clock_width(ui.painter(), text, &clock(size));
+        if width <= max_width || size <= min {
+            return size.max(min);
+        }
+        size = (size - 4.0).max(min);
+    }
+}
+
+/// Fixed-width glyph cells keep a running clock from shifting sideways as digits change.
+pub(crate) struct TabularClock {
+    cells: Vec<(f32, Arc<Galley>)>,
+    pub size: Vec2,
+}
+
+impl TabularClock {
+    pub(crate) fn layout(painter: &Painter, text: &str, size: f32, color: Color32) -> Self {
+        let font_id = clock(size);
+        let digit = digit_cell(painter, &font_id);
+        let mut cells = Vec::with_capacity(text.chars().count());
+        let mut x = 0.0_f32;
+        let mut height = 0.0_f32;
+        for c in text.chars() {
+            let galley = painter.layout_no_wrap(c.to_string(), font_id.clone(), color);
+            let cell = if c.is_ascii_digit() {
+                digit
+            } else {
+                galley.size().x
+            };
+            height = height.max(galley.size().y);
+            cells.push((x + (cell - galley.size().x) / 2.0, galley));
+            x += cell;
+        }
+        Self {
+            cells,
+            size: Vec2::new(x, height),
+        }
+    }
+
+    pub(crate) fn paint(&self, painter: &Painter, top_left: Pos2, color: Color32) {
+        for (offset, galley) in &self.cells {
+            painter.galley(top_left + Vec2::new(*offset, 0.0), galley.clone(), color);
+        }
+    }
+}
+
 pub fn text_button_width(ui: &Ui, label: &str) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -459,6 +531,34 @@ mod tests {
     use crate::theme::{contrast, palette};
 
     const SAMPLES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    #[test]
+    fn tabular_clock_cells_keep_clock_width_stable() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            egui::Area::new(egui::Id::unique("clock-test")).show(ctx, |ui| {
+                let a = TabularClock::layout(ui.painter(), "11:11", 112.0, Color32::WHITE);
+                let b = TabularClock::layout(ui.painter(), "04:47", 112.0, Color32::WHITE);
+                assert!(
+                    (a.size.x - b.size.x).abs() < 0.01,
+                    "{} vs {}",
+                    a.size.x,
+                    b.size.x
+                );
+                assert_eq!(a.cells.len(), 5);
+                assert!(a.size.y > 0.0);
+                let wide = fit_clock_size(ui, "04:47", 112.0, 36.0, 10_000.0);
+                assert_eq!(wide, 112.0);
+                let narrow = fit_clock_size(ui, "04:47", 112.0, 36.0, 100.0);
+                assert_eq!(narrow, 36.0);
+                let fit = fit_clock_size(ui, "04:47", 112.0, 36.0, 250.0);
+                assert!(fit > 36.0 && fit < 112.0, "fit {fit}");
+                assert!(clock_width(ui.painter(), "04:47", &crate::theme::clock(fit)) <= 250.0);
+            });
+        });
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn sampled_widget_state_colors_meet_wcag_aa() {

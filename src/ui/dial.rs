@@ -6,7 +6,7 @@ use egui::{
 
 use crate::model::StateFile;
 use crate::motion;
-use crate::theme::{font, mono, Palette, Weight};
+use crate::theme::{font, Palette, Weight};
 use crate::timer::{fmt_clock, Mode, Phase, Status, Timer};
 use crate::ui::widgets;
 
@@ -108,15 +108,11 @@ pub(crate) fn dial_with_line(
     };
     let clock = fmt_clock(clock_secs);
     let max_text_width = (2.0 * (radius_outer - thickness - 12.0)).max(24.0);
-    let mut size = 72.0_f32;
-    let mut galley = painter.layout_no_wrap(clock.clone(), mono(Weight::Bold, size), p.ink);
-    while galley.size().x > max_text_width && size > 20.0 {
-        size = (size - 4.0).max(20.0);
-        galley = painter.layout_no_wrap(clock.clone(), mono(Weight::Bold, size), p.ink);
-    }
+    let size = widgets::fit_clock_size(ui, &clock, 72.0, 20.0, max_text_width);
+    let clock_layout = widgets::TabularClock::layout(painter, &clock, size, p.ink);
     let digit_center = Pos2::new(center.x, center.y - 8.0);
-    let digit_rect = Align2::CENTER_CENTER.anchor_size(digit_center, galley.size());
-    painter.galley(digit_rect.min, galley, p.ink);
+    let digit_rect = Align2::CENTER_CENTER.anchor_size(digit_center, clock_layout.size);
+    clock_layout.paint(painter, digit_rect.min, p.ink);
 
     let (line, line_color) = match line_override {
         Some(over) => over,
