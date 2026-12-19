@@ -756,7 +756,10 @@ mod tests {
         assert_eq!(s.tasks[0].pomodoros, 4);
         assert_eq!(s.tasks[0].logged_secs, 4 * POMODORO_WORK);
         assert_eq!(total_logged(&s), 4 * POMODORO_WORK);
-        assert_eq!(s.day_log.len(), 1);
+        // The cycle may cross local midnight depending on the timezone the
+        // test runs in, splitting the credit across two days.
+        assert!((1..=2).contains(&s.day_log.len()));
+        assert_eq!(s.day_log.values().sum::<u64>(), 4 * POMODORO_WORK);
         assert_eq!(s.sessions.len(), 4);
         assert!(s.sessions.iter().all(|session| {
             session.mode == Mode::Pomodoro
