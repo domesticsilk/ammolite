@@ -3,6 +3,7 @@ pub mod dial;
 pub mod focus;
 pub mod ledger;
 pub mod settings;
+pub mod stats;
 pub mod top_strip;
 pub mod widgets;
 pub mod window;
@@ -88,8 +89,9 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
             let w = ui.available_width();
             match app.view {
                 View::Settings => settings::settings(ui, app, now, w, window_width, &p),
+                View::Stats => stats::stats_view(ui, app, now, w, window_width, &p),
                 View::FocusMode => focus::focus_view(ui, app, now, w, window_width, &p),
-                View::Main | View::Stats => {
+                View::Main => {
                     if window_width >= BREAKPOINT {
                         wide(ui, app, now, w, &p);
                     } else {
