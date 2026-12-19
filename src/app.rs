@@ -1,6 +1,7 @@
 use egui::{Context, Event, Key, Modifiers};
 
 use crate::model::{LoadOutcome, StateFile, Store, Task, Theme};
+use crate::tags;
 use crate::timer::{self, Mode, Notice, Status, Timer};
 
 pub(crate) fn quick_add_id() -> egui::Id {
@@ -135,24 +136,23 @@ impl App {
     }
 
     pub fn add_task(&mut self, now: i64) {
-        let trimmed = self.add_text.trim();
-        if trimmed.is_empty() {
+        let parsed = tags::parse(&self.add_text);
+        if parsed.title.is_empty() {
             return;
         }
         self.notice = None;
-        let title: String = trimmed.chars().take(120).collect();
         let id = self.state.next_id;
         self.state.next_id = self.state.next_id.saturating_add(1);
         self.state.tasks.insert(
             0,
             Task {
                 id,
-                title,
+                title: parsed.title,
                 done: false,
                 created_at: now,
                 logged_secs: 0,
                 pomodoros: 0,
-                tags: Vec::new(),
+                tags: parsed.tags,
             },
         );
         self.add_text.clear();
@@ -235,7 +235,7 @@ impl App {
             self.notice = None;
             self.editing = Some(Edit {
                 task_id: id,
-                text: task.title.clone(),
+                text: tags::compose(&task.title, &task.tags),
             });
             self.edit_focus_pending = true;
         }
@@ -251,15 +251,20 @@ impl App {
         };
         self.notice = None;
         self.edit_focus_pending = false;
-        let title: String = edit.text.trim().chars().take(120).collect();
-        if title.is_empty() {
+        let parsed = tags::parse(&edit.text);
+        if parsed.title.is_empty() {
             return;
         }
+        let mut changed = false;
         if let Some(task) = self.state.tasks.iter_mut().find(|t| t.id == edit.task_id) {
-            if task.title != title {
-                task.title = title;
-                self.save();
+            if task.title != parsed.title || task.tags != parsed.tags {
+                task.title = parsed.title;
+                task.tags = parsed.tags;
+                changed = true;
             }
+        }
+        if changed {
+            self.save();
         }
     }
 
@@ -1097,6 +1102,78 @@ mod tests {
     }
 
     #[test]
+    fn add_task_parses_tags_and_persists_them() {
+        let (store, root) = temp_store("tags-add");
+        let mut app = App::new(store, T0);
+        app.add_text = "  Write   spec #Work #deep  ".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.state.tasks.len(), 1);
+        assert_eq!(app.state.tasks[0].title, "Write spec");
+        assert_eq!(
+            app.state.tasks[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+        assert_eq!(app.add_text, "");
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].title, "Write spec");
+        assert_eq!(
+            loaded.tasks[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+
+        app.add_text = "Cap #One #two #three #four #five #six".to_owned();
+        app.add_task(T0 + 1);
+        let capped = app.state.tasks.iter().find(|t| t.title == "Cap").unwrap();
+        assert_eq!(
+            capped.tags,
+            vec![
+                "one".to_owned(),
+                "two".to_owned(),
+                "three".to_owned(),
+                "four".to_owned(),
+                "five".to_owned()
+            ]
+        );
+
+        app.add_text = format!("Long #dup #DUP #{}", "a".repeat(30));
+        app.add_task(T0 + 2);
+        let long = app.state.tasks.iter().find(|t| t.title == "Long").unwrap();
+        assert_eq!(long.tags, vec!["dup".to_owned(), "a".repeat(24)]);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn add_task_ignores_tag_only_input_without_saving_or_clearing_text() {
+        let (store, root) = temp_store("tags-only");
+        let mut app = App::new(store, T0);
+        for input in ["#onlytag", "#a #b"] {
+            app.add_text = input.to_owned();
+            app.add_task(T0);
+            assert!(app.state.tasks.is_empty());
+            assert_eq!(app.selected, None);
+            assert_eq!(app.add_text, input);
+            assert!(!app.store.path.exists());
+        }
+
+        app.add_text = "Keep me".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.selected, Some(1));
+        std::fs::remove_file(&app.store.path).unwrap();
+        for input in ["#onlytag", "#a #b"] {
+            app.add_text = input.to_owned();
+            app.add_task(T0 + 1);
+            assert_eq!(app.state.tasks.len(), 1);
+            assert_eq!(app.selected, Some(1));
+            assert_eq!(app.add_text, input);
+            assert!(!app.store.path.exists());
+        }
+        cleanup(&root);
+    }
+
+    #[test]
     fn toggle_done_guards_active_timer_and_adjusts_selection() {
         let (store, root) = temp_store("done");
         let mut app = App::new(store, T0);
@@ -1239,6 +1316,85 @@ mod tests {
         app.toggle_primary(T0 + 100);
         app.start_edit(1);
         assert!(app.editing.is_none());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn inline_edit_composes_tags_and_updates_title_and_tags_together() {
+        let (store, root) = temp_store("tags-edit");
+        let mut app = App::new(store, T0);
+        app.add_text = "Write spec #Work #deep".to_owned();
+        app.add_task(T0);
+        assert_eq!(app.state.tasks[0].title, "Write spec");
+        assert_eq!(
+            app.state.tasks[0].tags,
+            vec!["work".to_owned(), "deep".to_owned()]
+        );
+
+        app.start_edit(1);
+        assert_eq!(app.editing.as_ref().unwrap().text, "Write spec #work #deep");
+        std::fs::remove_file(&app.store.path).unwrap();
+        app.commit_edit(T0 + 1);
+        assert!(app.editing.is_none());
+        assert!(!app.store.path.exists());
+
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed #deep #new".to_owned();
+        app.commit_edit(T0 + 2);
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Renamed");
+        assert_eq!(task.tags, vec!["deep".to_owned(), "new".to_owned()]);
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].title, "Renamed");
+        assert_eq!(
+            loaded.tasks[0].tags,
+            vec!["deep".to_owned(), "new".to_owned()]
+        );
+
+        // Removing a tag word removes only that tag.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed #new".to_owned();
+        app.commit_edit(T0 + 3);
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Renamed");
+        assert_eq!(task.tags, vec!["new".to_owned()]);
+
+        // A title without tags clears the tag list.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Tagless".to_owned();
+        app.commit_edit(T0 + 4);
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Tagless");
+        assert!(task.tags.is_empty());
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert!(loaded.tasks[0].tags.is_empty());
+
+        // Tag-only edit closes and leaves title and tags untouched.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Keep #work".to_owned();
+        app.commit_edit(T0 + 5);
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "#only".to_owned();
+        app.commit_edit(T0 + 6);
+        assert!(app.editing.is_none());
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Keep");
+        assert_eq!(task.tags, vec!["work".to_owned()]);
+
+        // Cancel leaves title and tags untouched.
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Discard #other".to_owned();
+        app.cancel_edit();
+        assert!(app.editing.is_none());
+        let task = app.state.tasks.iter().find(|t| t.id == 1).unwrap();
+        assert_eq!(task.title, "Keep");
+        assert_eq!(task.tags, vec!["work".to_owned()]);
         cleanup(&root);
     }
 
