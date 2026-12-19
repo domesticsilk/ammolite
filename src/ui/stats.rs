@@ -27,6 +27,7 @@ const HEAT_GAP_NARROW: f32 = 1.0;
 const HEAT_WEEKDAY_WIDTH: f32 = 30.0;
 const HEAT_CAPTION_HEIGHT: f32 = 16.0;
 const HEAT_MONTH_HEIGHT: f32 = 12.0;
+const HEAT_MONTH_GAP: f32 = 3.0;
 
 pub(crate) fn bar_height(secs: u64, max_secs: u64) -> f32 {
     if secs == 0 || max_secs == 0 {
@@ -655,6 +656,19 @@ fn heat_cell_at(
         .map(|cell| (cell.day.clone(), cell.secs))
 }
 
+fn next_month_label_x(
+    column_x: f32,
+    label_width: f32,
+    grid_left: f32,
+    grid_right: f32,
+    previous_right: Option<f32>,
+) -> Option<f32> {
+    let min_x = previous_right.map_or(grid_left, |right| right + HEAT_MONTH_GAP);
+    let desired = column_x.max(min_x).min(grid_right - label_width);
+    (desired >= min_x && desired >= grid_left && desired + label_width <= grid_right + 0.01)
+        .then_some(desired)
+}
+
 fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, p: &Palette) {
     let layout = heat_layout(width);
     let pitch = layout.cell + layout.gap;
@@ -691,13 +705,19 @@ fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, p: &Palette) {
     );
 
     let painter = ui.painter();
+    let mut previous_right: Option<f32> = None;
     for &(column, abbrev) in &heatmap.month_labels {
         let galley =
             painter.layout_no_wrap(abbrev.to_owned(), font(Weight::Medium, 10.0), p.ink_muted);
+        let label_width = galley.size().x;
         let column_x = grid_left + column as f32 * pitch;
-        let x = column_x.min(grid_right - galley.size().x);
-        let y = month_rect.bottom() - galley.size().y;
-        painter.galley(Pos2::new(x, y), galley, p.ink_muted);
+        if let Some(x) =
+            next_month_label_x(column_x, label_width, grid_left, grid_right, previous_right)
+        {
+            let y = month_rect.bottom() - galley.size().y;
+            painter.galley(Pos2::new(x, y), galley, p.ink_muted);
+            previous_right = Some(x + label_width);
+        }
     }
     if layout.show_weekdays {
         for (row, label) in [(0usize, "Mon"), (2, "Wed"), (4, "Fri")] {
@@ -850,8 +870,8 @@ fn tag_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
 mod tests {
     use super::{
         active_days_label, bar_height, bucket_label, empty_week_note, heat_cell_at, heat_fill,
-        heat_layout, heatmap_a11y_label, notes, session_count_label, tower_color,
-        tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
+        heat_layout, heatmap_a11y_label, next_month_label_x, notes, session_count_label,
+        tower_color, tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
         tower_width_for, truncate_legend_label,
     };
     use crate::model::{StateFile, Theme};
@@ -1123,6 +1143,29 @@ mod tests {
         assert_eq!(
             heatmap_a11y_label(0, 0),
             "Past year focus heatmap, 0 active days, 0m total"
+        );
+    }
+
+    #[test]
+    fn month_labels_shift_to_avoid_overlap_and_stay_inside_grid() {
+        let grid_left = 50.0;
+        let grid_right = 440.0;
+        let dec = next_month_label_x(50.0, 20.0, grid_left, grid_right, None);
+        assert_eq!(dec, Some(50.0));
+        let previous_right = dec.map(|x| x + 20.0);
+        let jan = next_month_label_x(63.62, 12.0, grid_left, grid_right, previous_right);
+        assert_eq!(jan, Some(73.0));
+        let feb = next_month_label_x(90.87, 16.0, grid_left, grid_right, jan.map(|x| x + 12.0));
+        assert_eq!(feb, Some(90.87));
+        let last = next_month_label_x(430.0, 25.0, grid_left, grid_right, None);
+        assert_eq!(last, Some(415.0));
+        assert_eq!(
+            next_month_label_x(430.0, 25.0, grid_left, grid_right, Some(420.0)),
+            None
+        );
+        assert_eq!(
+            next_month_label_x(50.0, 500.0, grid_left, grid_right, None),
+            None
         );
     }
 
