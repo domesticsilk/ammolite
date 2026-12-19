@@ -14,7 +14,7 @@ const BOLD: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf");
 const MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Medium.ttf");
 const MONO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-SemiBold.ttf");
 const MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Bold.ttf");
-const CLOCK: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const CLOCK: &[u8] = include_bytes!("../assets/fonts/Sora-SemiBold.ttf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
