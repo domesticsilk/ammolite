@@ -465,6 +465,9 @@ mod tests {
             task_id: Some(1),
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
             mode: Mode::Pomodoro,
+            id: 0,
+            counted_pomodoro: false,
+            repeat_closed: false,
         }
     }
 
@@ -478,6 +481,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         }
     }
 
@@ -488,6 +497,9 @@ mod tests {
             task_id,
             tags: Vec::new(),
             mode: Mode::Pomodoro,
+            id: 0,
+            counted_pomodoro: false,
+            repeat_closed: false,
         }
     }
 
@@ -1062,8 +1074,12 @@ pub fn estimate_accuracy(state: &StateFile) -> Option<EstimateAccuracy> {
     if !any_estimate {
         return None;
     }
-    let estimate_secs: u64 = rows.iter().map(|row| row.estimate_secs).sum();
-    let logged_secs: u64 = rows.iter().map(|row| row.logged_secs).sum();
+    let estimate_secs = rows
+        .iter()
+        .fold(0u64, |total, row| total.saturating_add(row.estimate_secs));
+    let logged_secs = rows
+        .iter()
+        .fold(0u64, |total, row| total.saturating_add(row.logged_secs));
     let ratio = if estimate_secs > 0 {
         logged_secs as f32 / estimate_secs as f32
     } else {
@@ -1108,6 +1124,12 @@ mod accuracy_tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         }
     }
 
@@ -1132,5 +1154,21 @@ mod accuracy_tests {
         assert_eq!(accuracy.open_over, 1);
         // Worst deviation first: 1.5x and 0.5x before the exact one.
         assert_eq!(accuracy.rows[2].title, "Task 3");
+    }
+
+    #[test]
+    fn accuracy_logged_total_saturates_on_extreme_imported_values() {
+        let state = StateFile {
+            tasks: vec![
+                task(1, true, u64::MAX, Some(60)),
+                task(2, true, u64::MAX, Some(60)),
+            ],
+            ..Default::default()
+        };
+        let accuracy = estimate_accuracy(&state).unwrap();
+        assert_eq!(accuracy.logged_secs, u64::MAX);
+        assert_eq!(accuracy.estimate_secs, 7200);
+        assert!(accuracy.ratio.is_finite());
+        assert!(accuracy.rows.iter().all(|row| row.ratio.is_finite()));
     }
 }

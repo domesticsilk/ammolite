@@ -107,7 +107,7 @@ fn button(ui: &mut Ui, rect: Rect, index: u8, action: WindowAction, maximized: b
     let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
     let fill = effective_fill(action, hover_t, press_t, p);
     let glyph = glyph_color(action, hover_t, press_t, p);
-    let shift = if pressed { 1.0 } else { 0.0 };
+    let shift = press_t;
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
     paint_glyph(

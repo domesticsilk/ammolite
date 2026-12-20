@@ -148,6 +148,19 @@ fn credit_focus(
     if secs == 0 {
         return;
     }
+    let mut id = state.next_session_id.max(1);
+    let Some(next_id) = (loop {
+        if let Some(next) = id.checked_add(1) {
+            if !state.sessions.iter().any(|session| session.id == id) {
+                break Some(next);
+            }
+            id = next;
+        } else {
+            break None;
+        }
+    }) else {
+        return;
+    };
     let tags = task_id
         .and_then(|id| state.tasks.iter().find(|task| task.id == id))
         .map(|task| task.tags.clone())
@@ -161,12 +174,16 @@ fn credit_focus(
             }
         }
     }
+    state.next_session_id = next_id;
     state.sessions.push(FocusSession {
+        id,
         day: today_key(ts),
         secs,
         task_id,
         tags,
         mode,
+        counted_pomodoro: count_pomodoro,
+        repeat_closed: false,
     });
 }
 
@@ -207,10 +224,22 @@ pub fn start(state: &mut StateFile, selected_task: Option<u64>, now: i64) -> boo
 }
 
 pub fn pause(state: &mut StateFile, now: i64) -> bool {
+    pause_at(state, now)
+}
+
+/// Pause the running timer as of `at`, folding only the time up to then so
+/// idle minutes after `at` are never credited. A timestamp before the current
+/// segment starts folds nothing.
+pub fn pause_at(state: &mut StateFile, at: i64) -> bool {
     if state.timer.status != Status::Running {
         return false;
     }
-    state.timer.elapsed_secs = state.timer.now_elapsed(now);
+    let started = state.timer.run_started_at.unwrap_or(at);
+    let elapsed = state
+        .timer
+        .elapsed_secs
+        .saturating_add(at.saturating_sub(started).max(0) as u64);
+    state.timer.elapsed_secs = elapsed;
     state.timer.run_started_at = None;
     state.timer.status = Status::Paused;
     true
@@ -428,6 +457,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         }
     }
 
@@ -544,6 +579,9 @@ mod tests {
                 task_id: Some(1),
                 tags: vec!["work".into(), "deep".into()],
                 mode: Mode::Pomodoro,
+                id: 1,
+                counted_pomodoro: false,
+                repeat_closed: false,
             }]
         );
 
@@ -565,6 +603,9 @@ mod tests {
                 task_id: Some(1),
                 tags: vec!["changed".into()],
                 mode: Mode::Pomodoro,
+                id: 2,
+                counted_pomodoro: false,
+                repeat_closed: false,
             })
         );
 
@@ -589,6 +630,9 @@ mod tests {
                 task_id: Some(1),
                 tags: vec!["work".into()],
                 mode: Mode::Pomodoro,
+                id: 1,
+                counted_pomodoro: true,
+                repeat_closed: false,
             }]
         );
         let break_end = work_end + POMODORO_SHORT_BREAK as i64;
@@ -619,6 +663,9 @@ mod tests {
                 task_id: Some(1),
                 tags: vec!["work".into()],
                 mode: Mode::Countdown,
+                id: 1,
+                counted_pomodoro: false,
+                repeat_closed: false,
             }]
         );
 
@@ -636,6 +683,9 @@ mod tests {
                 task_id: Some(1),
                 tags: vec!["work".into()],
                 mode: Mode::Countdown,
+                id: 2,
+                counted_pomodoro: false,
+                repeat_closed: false,
             })
         );
         assert_eq!(s.sessions.len(), 2);
@@ -656,6 +706,9 @@ mod tests {
                 task_id: Some(1),
                 tags: vec!["work".into(), "deep".into()],
                 mode: Mode::Flowtime,
+                id: 1,
+                counted_pomodoro: false,
+                repeat_closed: false,
             }]
         );
         assert!(!take_break(&mut s, T0 + 1700));
@@ -947,6 +1000,77 @@ mod tests {
     }
 
     #[test]
+    fn credit_focus_skips_credit_when_session_ids_are_exhausted() {
+        let mut s = state_with_task();
+        s.next_session_id = u64::MAX;
+        s.day_log.insert("2026-12-19".to_owned(), 30);
+        credit_focus(&mut s, Some(1), 60, T0, true, Mode::Pomodoro);
+        assert!(s.sessions.is_empty());
+        assert_eq!(s.tasks[0].logged_secs, 0);
+        assert_eq!(s.tasks[0].pomodoros, 0);
+        assert_eq!(s.day_log.get("2026-12-19"), Some(&30));
+    }
+
+    #[test]
+    fn pause_at_folds_elapsed_up_to_the_clamped_timestamp() {
+        let mut s = state_with_task();
+        assert!(!pause_at(&mut s, T0));
+        assert!(start(&mut s, Some(1), T0));
+        assert!(pause_at(&mut s, T0 + 100));
+        assert_eq!(s.timer.status, Status::Paused);
+        assert_eq!(s.timer.elapsed_secs, 100);
+        assert_eq!(s.timer.run_started_at, None);
+        assert!(!pause_at(&mut s, T0 + 200));
+
+        assert!(start(&mut s, None, T0 + 500));
+        assert!(pause_at(&mut s, T0 + 440));
+        assert_eq!(s.timer.elapsed_secs, 100);
+        assert!(resume(&mut s, T0 + 600));
+        assert!(pause_at(&mut s, T0 + 630));
+        assert_eq!(s.timer.elapsed_secs, 130);
+    }
+
+    #[test]
+    fn credit_focus_allocates_unique_session_ids_and_counts_only_completed_pomodoros() {
+        let mut s = state_with_task();
+        s.sessions.push(FocusSession {
+            id: 1,
+            day: "2026-12-19".into(),
+            secs: 30,
+            task_id: None,
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        });
+        s.next_session_id = 1;
+        assert!(start(&mut s, Some(1), T0));
+        assert_eq!(
+            advance(&mut s, T0 + POMODORO_WORK as i64),
+            vec![Notice::WorkFinished]
+        );
+        assert_eq!(s.sessions.len(), 2);
+        assert_eq!(s.sessions[1].id, 2);
+        assert!(s.sessions[1].counted_pomodoro);
+        assert_eq!(s.next_session_id, 3);
+        assert_eq!(s.tasks[0].pomodoros, 1);
+
+        assert!(stop(&mut s, T0 + POMODORO_WORK as i64 + 10));
+        assert!(start(&mut s, Some(1), T0 + 10_000));
+        assert!(stop(&mut s, T0 + 10_095));
+        assert_eq!(s.sessions.len(), 3);
+        assert_eq!(s.sessions[2].id, 3);
+        assert!(!s.sessions[2].counted_pomodoro);
+
+        log_manual(&mut s, 1, 10, T0 + 20_000);
+        assert_eq!(s.sessions.len(), 4);
+        assert_eq!(s.sessions[3].id, 4);
+        assert!(!s.sessions[3].counted_pomodoro);
+        assert_eq!(s.next_session_id, 5);
+        assert_eq!(s.tasks[0].pomodoros, 1);
+    }
+
+    #[test]
     fn formats_clock_and_totals() {
         assert_eq!(fmt_clock(0), "00:00");
         assert_eq!(fmt_clock(59), "00:59");
@@ -1054,6 +1178,9 @@ mod tests {
                 task_id: Some(999),
                 tags: Vec::new(),
                 mode: Mode::Pomodoro,
+                id: 1,
+                counted_pomodoro: true,
+                repeat_closed: false,
             }]
         );
     }

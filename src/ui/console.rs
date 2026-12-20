@@ -25,6 +25,10 @@ pub(crate) fn mode_track_visible_height(t: f32) -> f32 {
     (MODE_TRACK_HEIGHT + MODE_TRACK_GAP * 2.0) * t.clamp(0.0, 1.0)
 }
 
+pub(crate) fn mode_track_content_ready(t: f32) -> bool {
+    MODE_TRACK_HEIGHT * t.clamp(0.0, 1.0) >= ROW_HEIGHT
+}
+
 pub fn console(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
     if column_width <= 0.0 {
         return;
@@ -103,11 +107,19 @@ fn context_line(ui: &mut Ui, app: &App, p: &Palette) {
 fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let idle = mode_track_target(app.state.timer.status);
     let reduced = motion::reduced(ui.ctx());
-    let t = motion::expand(
+    let t = motion::ease(
         ui.ctx(),
         Id::unique("ammolite_mode_track_visible"),
         idle,
         motion::STANDARD,
+        reduced,
+    );
+    let content_ready = idle && mode_track_content_ready(t);
+    let content_t = motion::expand(
+        ui.ctx(),
+        Id::unique("ammolite_mode_track_content"),
+        content_ready,
+        motion::FAST,
         reduced,
     );
     let visible_height = mode_track_visible_height(t);
@@ -125,13 +137,13 @@ fn mode_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
             .max_rect(track_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    track_ui.multiply_opacity(t);
+    track_ui.multiply_opacity(content_t);
     track_ui.shrink_clip_rect(track_rect);
     {
         let painter = track_ui.painter();
         painter.rect_stroke(
             track_rect,
-            CornerRadius::same(6),
+            CornerRadius::same(widgets::CORNER),
             Stroke::new(1.0, p.line),
             StrokeKind::Inside,
         );
@@ -262,7 +274,7 @@ fn step_button(ui: &mut Ui, glyph: &str, enabled: bool, label: &str, p: &Palette
     let pressed = enabled && response.is_pointer_button_down_on();
     let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(widgets::CORNER);
     let stroke_color = if enabled {
         motion::mix_state(p.line, p.ink_muted, p.ink, hover_t, press_t)
     } else {
@@ -494,6 +506,15 @@ mod tests {
         assert!((mode_track_visible_height(0.5) - 32.0).abs() < 0.001);
         assert_eq!(mode_track_visible_height(2.0), 64.0);
         assert_eq!(mode_track_visible_height(-1.0), 0.0);
+    }
+
+    #[test]
+    fn mode_track_content_waits_for_full_row_height() {
+        assert!(!mode_track_content_ready(0.0));
+        assert!(!mode_track_content_ready(0.5));
+        assert!(!mode_track_content_ready(0.9));
+        assert!(mode_track_content_ready(0.95));
+        assert!(mode_track_content_ready(1.0));
     }
 
     #[test]

@@ -156,8 +156,8 @@ pub fn apply(ctx: &egui::Context, theme: Theme, reduced_motion: bool) {
     visuals.selection.bg_fill = p.accent;
     visuals.selection.stroke = Stroke::new(1.0, p.on_accent);
     visuals.window_stroke = Stroke::new(1.0, p.line);
-    visuals.window_corner_radius = CornerRadius::same(6);
-    visuals.menu_corner_radius = CornerRadius::same(6);
+    visuals.window_corner_radius = CornerRadius::same(crate::ui::widgets::CORNER);
+    visuals.menu_corner_radius = CornerRadius::same(crate::ui::widgets::CORNER);
     visuals.window_shadow = Shadow::NONE;
     visuals.popup_shadow = Shadow::NONE;
 
@@ -189,7 +189,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme, reduced_motion: bool) {
         &mut widgets.active,
         &mut widgets.open,
     ] {
-        w.corner_radius = CornerRadius::same(2);
+        w.corner_radius = CornerRadius::same(crate::ui::widgets::CORNER);
     }
 
     ctx.set_visuals(visuals);
@@ -319,6 +319,8 @@ mod tests {
             assert_aa(theme, p.on_accent, p.accent, "on_accent on accent");
             assert_aa(theme, p.on_rest, p.rest, "on_rest on rest");
             assert_aa(theme, p.danger, p.bg, "danger on bg");
+            assert_aa(theme, p.ink, p.line, "ink on line");
+            assert_aa(theme, p.bg, p.ink, "picker cursor bg on ink");
             assert_ne!(p.accent, p.rest, "{theme:?}");
         }
     }

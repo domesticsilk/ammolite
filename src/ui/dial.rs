@@ -30,6 +30,19 @@ pub fn filled_blocks(timer: &Timer, now: i64) -> usize {
     ((timer.ring_fraction(now) * 60.0).round() as usize).min(60)
 }
 
+fn dial_signature(timer: &Timer) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        timer.mode as u8,
+        timer.phase as u8,
+        timer.status as u8,
+        timer.target_secs,
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn dial(ui: &mut Ui, diameter: f32, state: &StateFile, now: i64, p: &Palette) -> Response {
     dial_with_line(ui, diameter, state, now, None, p)
 }
@@ -90,6 +103,23 @@ pub(crate) fn dial_with_line(
     let shrinking = fading && filled < transition.prev_filled;
     let slot_angle = TAU / 60.0;
     let block_angle = 4.4_f32.to_radians();
+    let tick_id = Id::unique("ammolite_dial_tick_transition");
+    let prev_tick = ui
+        .ctx()
+        .data(|data| data.get_temp::<motion::TickTransition>(tick_id));
+    let tick = motion::update_tick(
+        prev_tick,
+        dial_signature(timer),
+        elapsed,
+        timer.ring_fraction(now),
+        (elapsed % 60) as f32 / 60.0,
+        anim_now,
+    );
+    ui.ctx().data_mut(|data| data.insert_temp(tick_id, tick));
+    let (ring_fraction, seconds_fraction, tick_p) = motion::tick_sample(tick, anim_now, reduced);
+    if tick_p < 1.0 {
+        ui.ctx().request_repaint();
+    }
     // Blocks beside a chunk boundary are trimmed a little more, so the ring
     // reads as a handful of chunks instead of sixty identical blocks.
     let blocks_per_chunk = scale.map(|scale| 60 / scale.chunks as usize);
@@ -164,7 +194,19 @@ pub(crate) fn dial_with_line(
             };
             let angle = -FRAC_PI_2 + (at_secs as f32 / scale.total_secs as f32) * TAU;
             let dir = Vec2::new(angle.cos(), angle.sin());
-            let color = if reached { p.rest } else { p.ink_muted };
+            let reach_t = motion::ease(
+                ui.ctx(),
+                Id::unique((
+                    "ammolite_dial_reach",
+                    timer.mode as u8,
+                    timer.phase as u8,
+                    chunk,
+                )),
+                reached,
+                motion::FAST,
+                reduced,
+            );
+            let color = widgets::mix(p.ink_muted, p.rest, reach_t);
             painter.circle_filled(center + dir * (radius_outer + 6.0), 2.2, color);
             painter.text(
                 center + dir * (radius_outer + 15.0),
@@ -179,14 +221,29 @@ pub(crate) fn dial_with_line(
     // Flowtime has no finish line, so no chunk scale: only the break-cue
     // marker at 25 minutes and the hour at the top.
     if timer.mode == Mode::Flowtime && timer.phase == Phase::Focus {
-        for (at_secs, label) in [
+        for (index, (at_secs, label)) in [
             (crate::timer::FLOW_BREAK_CUE, "25"),
             (crate::timer::FLOW_RING, "60"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let angle = -FRAC_PI_2 + (at_secs as f32 / crate::timer::FLOW_RING as f32) * TAU;
             let dir = Vec2::new(angle.cos(), angle.sin());
             let reached = timer.status != Status::Idle && elapsed >= at_secs;
-            let color = if reached { p.rest } else { p.ink_muted };
+            let reach_t = motion::ease(
+                ui.ctx(),
+                Id::unique((
+                    "ammolite_dial_reach",
+                    timer.mode as u8,
+                    timer.phase as u8,
+                    index as u64,
+                )),
+                reached,
+                motion::FAST,
+                reduced,
+            );
+            let color = widgets::mix(p.ink_muted, p.rest, reach_t);
             painter.circle_filled(center + dir * (radius_outer + 6.0), 2.2, color);
             painter.text(
                 center + dir * (radius_outer + 15.0),
@@ -243,11 +300,10 @@ pub(crate) fn dial_with_line(
     }
 
     // Head dot on the leading edge, so progress can be found at a glance.
-    let fraction = timer.ring_fraction(now);
     let head_fraction = if timer.mode == Mode::Countdown && timer.phase == Phase::Focus {
-        1.0 - fraction
+        1.0 - ring_fraction
     } else {
-        fraction
+        ring_fraction
     };
     if timer.status != Status::Idle && head_fraction > 0.0 && head_fraction < 1.0 {
         let angle = -FRAC_PI_2 + head_fraction * TAU;
@@ -266,7 +322,6 @@ pub(crate) fn dial_with_line(
             seconds_radius,
             Stroke::new(1.5, widgets::mix(p.line, p.bg, 0.4)),
         );
-        let seconds_fraction = (elapsed % 60) as f32 / 60.0;
         if seconds_fraction > 0.0 {
             let steps = 72;
             let points: Vec<Pos2> = (0..=steps)
@@ -429,6 +484,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         s.next_id = 2;
         s
@@ -444,6 +505,29 @@ mod tests {
             assert_ne!(mid, p.accent);
             assert_ne!(mid, p.rest);
         }
+    }
+
+    #[test]
+    fn dial_signature_tracks_mode_phase_status_and_target() {
+        let base = Timer::for_mode(Mode::Pomodoro, 1500);
+        let same = Timer::for_mode(Mode::Pomodoro, 1500);
+        assert_eq!(dial_signature(&base), dial_signature(&same));
+
+        let mut mode = base.clone();
+        mode.mode = Mode::Flowtime;
+        assert_ne!(dial_signature(&base), dial_signature(&mode));
+
+        let mut phase = base.clone();
+        phase.phase = Phase::Break;
+        assert_ne!(dial_signature(&base), dial_signature(&phase));
+
+        let mut status = base.clone();
+        status.status = Status::Running;
+        assert_ne!(dial_signature(&base), dial_signature(&status));
+
+        let mut target = base.clone();
+        target.target_secs += 300;
+        assert_ne!(dial_signature(&base), dial_signature(&target));
     }
 
     #[test]

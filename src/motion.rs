@@ -90,6 +90,64 @@ pub fn ring_progress(transition: RingTransition, now: f64, reduced: bool) -> f32
     progress(transition.start, now, STANDARD, reduced)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TickTransition {
+    pub signature: u64,
+    pub tick: u64,
+    pub from_ring: f32,
+    pub to_ring: f32,
+    pub from_seconds: f32,
+    pub to_seconds: f32,
+    pub start: f64,
+}
+
+fn snap_tick(signature: u64, tick: u64, ring: f32, seconds: f32) -> TickTransition {
+    TickTransition {
+        signature,
+        tick,
+        from_ring: ring,
+        to_ring: ring,
+        from_seconds: seconds,
+        to_seconds: seconds,
+        start: f64::NEG_INFINITY,
+    }
+}
+
+pub fn update_tick(
+    prev: Option<TickTransition>,
+    signature: u64,
+    tick: u64,
+    ring: f32,
+    seconds: f32,
+    now: f64,
+) -> TickTransition {
+    let Some(prev) = prev else {
+        return snap_tick(signature, tick, ring, seconds);
+    };
+    if prev.signature == signature && prev.tick == tick {
+        return prev;
+    }
+    if prev.signature == signature && prev.tick.checked_add(1) == Some(tick) {
+        return TickTransition {
+            signature,
+            tick,
+            from_ring: prev.to_ring,
+            to_ring: ring,
+            from_seconds: prev.to_seconds,
+            to_seconds: seconds,
+            start: now,
+        };
+    }
+    snap_tick(signature, tick, ring, seconds)
+}
+
+pub fn tick_sample(transition: TickTransition, now: f64, reduced: bool) -> (f32, f32, f32) {
+    let p = progress(transition.start, now, STANDARD, reduced);
+    let ring = transition.from_ring + (transition.to_ring - transition.from_ring) * p;
+    let seconds = transition.from_seconds + (transition.to_seconds - transition.from_seconds) * p;
+    (ring, seconds, p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +212,60 @@ mod tests {
         assert_eq!(ring_progress(grown, 2.0, false), 0.0);
         assert_eq!(ring_progress(grown, 2.0 + STANDARD as f64, false), 1.0);
         assert_eq!(ring_progress(grown, 2.0, true), 1.0);
+    }
+
+    #[test]
+    fn tick_transition_snaps_first_and_same_tick() {
+        let first = update_tick(None, 7, 100, 0.1, 0.2, 10.0);
+        assert_eq!(first.signature, 7);
+        assert_eq!(first.tick, 100);
+        assert_eq!(first.start, f64::NEG_INFINITY);
+        assert_eq!(tick_sample(first, 10.0, false), (0.1, 0.2, 1.0));
+
+        let same = update_tick(Some(first), 7, 100, 0.5, 0.6, 50.0);
+        assert_eq!(same, first);
+    }
+
+    #[test]
+    fn tick_transition_interpolates_consecutive_ticks() {
+        let first = update_tick(None, 7, 100, 0.1, 0.2, 10.0);
+        let next = update_tick(Some(first), 7, 101, 0.2, 0.3, 11.0);
+        assert_eq!(next.from_ring, 0.1);
+        assert_eq!(next.to_ring, 0.2);
+        assert_eq!(next.from_seconds, 0.2);
+        assert_eq!(next.to_seconds, 0.3);
+        assert_eq!(next.start, 11.0);
+
+        let start_sample = tick_sample(next, 11.0, false);
+        assert!((start_sample.0 - 0.1).abs() < 1e-6);
+        assert!((start_sample.1 - 0.2).abs() < 1e-6);
+        assert_eq!(start_sample.2, 0.0);
+
+        let end_sample = tick_sample(next, 11.0 + STANDARD as f64, false);
+        assert!((end_sample.0 - 0.2).abs() < 1e-6);
+        assert!((end_sample.1 - 0.3).abs() < 1e-6);
+        assert_eq!(end_sample.2, 1.0);
+
+        let reduced_sample = tick_sample(next, 11.0, true);
+        assert!((reduced_sample.0 - 0.2).abs() < 1e-6);
+        assert!((reduced_sample.1 - 0.3).abs() < 1e-6);
+        assert_eq!(reduced_sample.2, 1.0);
+    }
+
+    #[test]
+    fn tick_transition_snaps_jumps_backwards_and_signature_changes() {
+        let first = update_tick(None, 7, 100, 0.1, 0.2, 10.0);
+
+        let jumped = update_tick(Some(first), 7, 105, 0.9, 0.8, 12.0);
+        assert_eq!(jumped.start, f64::NEG_INFINITY);
+        assert_eq!(tick_sample(jumped, 12.0, false), (0.9, 0.8, 1.0));
+
+        let back = update_tick(Some(first), 7, 99, 0.3, 0.4, 13.0);
+        assert_eq!(back.start, f64::NEG_INFINITY);
+        assert_eq!(tick_sample(back, 13.0, false), (0.3, 0.4, 1.0));
+
+        let changed = update_tick(Some(first), 8, 101, 0.5, 0.6, 14.0);
+        assert_eq!(changed.start, f64::NEG_INFINITY);
+        assert_eq!(tick_sample(changed, 14.0, false), (0.5, 0.6, 1.0));
     }
 }

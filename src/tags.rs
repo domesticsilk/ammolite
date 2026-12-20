@@ -4,17 +4,30 @@ pub const MAX_TITLE_CHARS: usize = 120;
 /// Longest task time estimate, in minutes (24 hours).
 pub const MAX_ESTIMATE_MINS: u32 = 24 * 60;
 
+use crate::model::Repeat;
+use crate::schedule;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedTask {
     pub title: String,
     pub tags: Vec<String>,
     pub estimate_mins: Option<u32>,
+    pub due: Option<String>,
+    pub repeat: Option<Repeat>,
+    pub remind_mins: Option<u16>,
 }
 
 pub fn parse(input: &str) -> ParsedTask {
-    let mut words = Vec::new();
+    parse_at(input, crate::app::unix_now())
+}
+
+pub fn parse_at(input: &str, now: i64) -> ParsedTask {
+    let today = schedule::local_date(now);
     let mut tags: Vec<String> = Vec::new();
     let mut estimate_mins = None;
+    let mut due: Option<String> = None;
+    let mut repeat: Option<Repeat> = None;
+    let mut remind_mins: Option<u16> = None;
     for word in input.split_whitespace() {
         if let Some(tag) = tag_word(word) {
             if tags.len() < MAX_TAGS && !tags.contains(&tag) {
@@ -23,9 +36,26 @@ pub fn parse(input: &str) -> ParsedTask {
         } else if let Some(mins) = estimate_word(word) {
             // A later estimate token replaces an earlier one.
             estimate_mins = Some(mins);
-        } else {
-            words.push(word);
+        } else if let Some(date) = schedule::parse_due(word, today) {
+            due = Some(date);
+        } else if let Some(rhythm) = repeat_word(word) {
+            repeat = Some(rhythm);
+        } else if let Some(mins) = schedule::parse_remind(word) {
+            remind_mins = Some(mins);
         }
+    }
+    let has_due = due.is_some();
+    let mut words = Vec::new();
+    for word in input.split_whitespace() {
+        if tag_word(word).is_some()
+            || estimate_word(word).is_some()
+            || schedule::parse_due(word, today).is_some()
+            || repeat_word(word).is_some()
+            || (has_due && schedule::parse_remind(word).is_some())
+        {
+            continue;
+        }
+        words.push(word);
     }
     let title: String = words.join(" ").chars().take(MAX_TITLE_CHARS).collect();
     if title.is_empty() {
@@ -33,12 +63,32 @@ pub fn parse(input: &str) -> ParsedTask {
             title: String::new(),
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
         };
+    }
+    if !has_due {
+        remind_mins = None;
     }
     ParsedTask {
         title,
         tags,
         estimate_mins,
+        due,
+        repeat,
+        remind_mins,
+    }
+}
+
+fn repeat_word(word: &str) -> Option<Repeat> {
+    let raw = word.strip_prefix('~')?.to_lowercase();
+    match raw.as_str() {
+        "daily" => Some(Repeat::Daily),
+        "weekdays" => Some(Repeat::Weekdays),
+        "weekly" => Some(Repeat::Weekly),
+        "monthly" => Some(Repeat::Monthly),
+        _ => None,
     }
 }
 
@@ -129,7 +179,14 @@ pub fn hashtags(tags: &[String]) -> String {
         .join(" ")
 }
 
-pub fn compose(title: &str, tags: &[String], estimate_mins: Option<u32>) -> String {
+pub fn compose(
+    title: &str,
+    tags: &[String],
+    estimate_mins: Option<u32>,
+    due: Option<&str>,
+    repeat: Option<Repeat>,
+    remind_mins: Option<u16>,
+) -> String {
     let mut text = title.to_owned();
     let tags = hashtags(tags);
     if !tags.is_empty() {
@@ -140,11 +197,28 @@ pub fn compose(title: &str, tags: &[String], estimate_mins: Option<u32>) -> Stri
         text.push(' ');
         text.push_str(&estimate_token(mins));
     }
+    if let Some(due) = due {
+        text.push(' ');
+        text.push('@');
+        text.push_str(due);
+    }
+    if let Some(repeat) = repeat {
+        text.push(' ');
+        text.push('~');
+        text.push_str(schedule::repeat_label(repeat));
+    }
+    if due.is_some() {
+        if let Some(mins) = remind_mins {
+            text.push(' ');
+            text.push('!');
+            text.push_str(&schedule::fmt_remind(mins));
+        }
+    }
     text
 }
 
 pub fn labeled(title: &str, tags: &[String]) -> String {
-    compose(title, tags, None)
+    compose(title, tags, None, None, None, None)
 }
 
 #[cfg(test)]
@@ -159,6 +233,9 @@ mod tests {
                 title: "Write spec".into(),
                 tags: vec!["work".into(), "deep".into()],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -167,6 +244,9 @@ mod tests {
                 title: "Fix bug".into(),
                 tags: vec!["کار".into()],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -175,6 +255,9 @@ mod tests {
                 title: "Issue #work,".into(),
                 tags: vec!["deep".into()],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -183,6 +266,9 @@ mod tests {
                 title: "C# notes #".into(),
                 tags: vec![],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -191,6 +277,9 @@ mod tests {
                 title: String::new(),
                 tags: vec![],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -199,6 +288,9 @@ mod tests {
                 title: String::new(),
                 tags: vec![],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -207,6 +299,9 @@ mod tests {
                 title: "#-tag #work.".into(),
                 tags: vec![],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -221,6 +316,9 @@ mod tests {
                     "five".into(),
                 ],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(parse("  spaced   out\ttitle  ").title, "spaced out title");
@@ -247,6 +345,9 @@ mod tests {
                 title: "T".into(),
                 tags: vec!["beta".into(), "alpha".into()],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -255,6 +356,9 @@ mod tests {
                 title: "T".into(),
                 tags: vec!["a".repeat(24)],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
         assert_eq!(
@@ -268,6 +372,9 @@ mod tests {
                     "a1".into()
                 ],
                 estimate_mins: None,
+                due: None,
+                repeat: None,
+                remind_mins: None,
             }
         );
     }
@@ -276,9 +383,19 @@ mod tests {
     fn format_helpers_join_plain_hashtags() {
         assert_eq!(hashtags(&[]), "");
         assert_eq!(hashtags(&["work".into(), "deep".into()]), "#work #deep");
-        assert_eq!(compose("Write spec", &[], None), "Write spec");
         assert_eq!(
-            compose("Write spec", &["work".into(), "deep".into()], Some(90)),
+            compose("Write spec", &[], None, None, None, None),
+            "Write spec"
+        );
+        assert_eq!(
+            compose(
+                "Write spec",
+                &["work".into(), "deep".into()],
+                Some(90),
+                None,
+                None,
+                None
+            ),
             "Write spec #work #deep t1.5h"
         );
         assert_eq!(labeled("Write spec", &[]), "Write spec");
@@ -325,6 +442,114 @@ mod tests {
         assert_eq!(estimate_token(120), "t2h");
         assert_eq!(estimate_token(45), "t45m");
     }
+    fn local_ts(y: i32, m: u32, d: u32) -> i64 {
+        use chrono::{Local, TimeZone};
+        Local
+            .with_ymd_and_hms(y, m, d, 12, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn parse_schedule_tokens_into_fields_and_keep_title_words() {
+        let now = local_ts(2026, 12, 20);
+        let parsed = parse_at("Ship @2026-12-25 ~weekly !09:00 #work", now);
+        assert_eq!(parsed.title, "Ship");
+        assert_eq!(parsed.tags, vec!["work"]);
+        assert_eq!(parsed.due.as_deref(), Some("2026-12-25"));
+        assert_eq!(parsed.repeat, Some(crate::model::Repeat::Weekly));
+        assert_eq!(parsed.remind_mins, Some(540));
+
+        assert_eq!(parse_at("T @today", now).due.as_deref(), Some("2026-12-20"));
+        assert_eq!(
+            parse_at("T @TOMORROW", now).due.as_deref(),
+            Some("2026-12-21")
+        );
+        assert_eq!(parse_at("T @mon", now).due.as_deref(), Some("2026-12-21"));
+        assert_eq!(parse_at("T @sun", now).due.as_deref(), Some("2026-12-20"));
+        for (token, repeat) in [
+            ("~daily", crate::model::Repeat::Daily),
+            ("~WEEKDAYS", crate::model::Repeat::Weekdays),
+            ("~weekly", crate::model::Repeat::Weekly),
+            ("~monthly", crate::model::Repeat::Monthly),
+        ] {
+            assert_eq!(parse_at(&format!("T {token}"), now).repeat, Some(repeat));
+        }
+    }
+
+    #[test]
+    fn later_schedule_tokens_replace_earlier_ones() {
+        let now = local_ts(2026, 12, 20);
+        let parsed = parse_at(
+            "T @today @2026-12-25 !08:00 !09:30 ~daily ~weekly #a #b",
+            now,
+        );
+        assert_eq!(parsed.title, "T");
+        assert_eq!(parsed.tags, vec!["a", "b"]);
+        assert_eq!(parsed.due.as_deref(), Some("2026-12-25"));
+        assert_eq!(parsed.repeat, Some(crate::model::Repeat::Weekly));
+        assert_eq!(parsed.remind_mins, Some(9 * 60 + 30));
+    }
+
+    #[test]
+    fn invalid_schedule_tokens_and_reminder_without_due_stay_in_title() {
+        let now = local_ts(2026, 12, 20);
+        let invalid = "T @2026-02-30 @foo ~yearly !9:00 !24:00";
+        let parsed = parse_at(invalid, now);
+        assert_eq!(parsed.title, invalid);
+        assert_eq!(parsed.due, None);
+        assert_eq!(parsed.repeat, None);
+        assert_eq!(parsed.remind_mins, None);
+
+        let reminder_only = "Call !09:00";
+        let parsed = parse_at(reminder_only, now);
+        assert_eq!(parsed.title, reminder_only);
+        assert_eq!(parsed.remind_mins, None);
+
+        let kept_order = "A @foo B @today C ~bad D";
+        let parsed = parse_at(kept_order, now);
+        assert_eq!(parsed.title, "A @foo B C ~bad D");
+        assert_eq!(parsed.due.as_deref(), Some("2026-12-20"));
+    }
+
+    #[test]
+    fn schedule_fields_compose_in_canonical_order_and_round_trip() {
+        let now = local_ts(2026, 12, 20);
+        let text = compose(
+            "Write spec",
+            &["work".into(), "deep".into()],
+            Some(90),
+            Some("2026-12-25"),
+            Some(crate::model::Repeat::Weekly),
+            Some(545),
+        );
+        assert_eq!(
+            text,
+            "Write spec #work #deep t1.5h @2026-12-25 ~weekly !09:05"
+        );
+        let parsed = parse_at(&text, now);
+        assert_eq!(parsed.title, "Write spec");
+        assert_eq!(parsed.tags, vec!["work", "deep"]);
+        assert_eq!(parsed.estimate_mins, Some(90));
+        assert_eq!(parsed.due.as_deref(), Some("2026-12-25"));
+        assert_eq!(parsed.repeat, Some(crate::model::Repeat::Weekly));
+        assert_eq!(parsed.remind_mins, Some(545));
+
+        assert_eq!(
+            compose("T", &[], None, None, None, Some(540)),
+            "T",
+            "reminder without due is not composed"
+        );
+        let only_schedule = parse_at("@today ~daily t30m #work", now);
+        assert!(only_schedule.title.is_empty());
+        assert_eq!(only_schedule.tags, Vec::<String>::new());
+        assert_eq!(only_schedule.estimate_mins, None);
+        assert_eq!(only_schedule.due, None);
+        assert_eq!(only_schedule.repeat, None);
+        assert_eq!(only_schedule.remind_mins, None);
+    }
+
     #[test]
     fn duration_mins_accepts_log_syntax() {
         assert_eq!(parse_duration_mins("25m"), Some(25));

@@ -10,7 +10,7 @@ use egui::{
 };
 
 use crate::app::{count_label, App, Focus, TransferStatus};
-use crate::model::{Theme, ThemeFilter};
+use crate::model::{today_key, Theme, ThemeFilter};
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::fmt_total;
 use crate::ui::{column_layout, view_entry, widgets};
@@ -108,16 +108,24 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             p,
         );
         notifications_track(ui, app, width, p);
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Idle pause",
+            "Pause the running focus timer after 5 minutes without keyboard or mouse input. Idle time is not logged.",
+            p,
+        );
+        idle_track(ui, app, width, p);
     });
     rule(ui, width, p);
     section(ui, "Goal", p, |ui| {
         field(
             ui,
             "Daily goal",
-            "Focus time to aim for each day, in half-hour steps. Off hides it everywhere.",
+            "Daily focus target. Use − / + for half-hour steps, or pick a common goal below. Off hides it everywhere.",
             p,
         );
-        goal_stepper(ui, app, p);
+        goal_stepper(ui, app, now, p);
     });
     rule(ui, width, p);
     section(ui, "Data", p, |ui| {
@@ -227,7 +235,7 @@ fn appearance_picker(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
 }
 
 fn paint_swatch(painter: &Painter, rect: Rect, palette: &Palette) {
-    let radius = CornerRadius::same(4);
+    let radius = CornerRadius::same(widgets::CORNER);
     painter.rect_filled(rect, radius, palette.bg);
     painter.rect_stroke(
         rect,
@@ -272,9 +280,9 @@ fn theme_trigger(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) -> Rect {
     let pressed = response.is_pointer_button_down_on();
     let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(widgets::CORNER);
     painter.rect_filled(rect, radius, p.surface);
-    let border_t = if open { 0.5 } else { hover_t.max(press_t) };
+    let border_t = if open { 1.0 } else { hover_t.max(press_t) };
     painter.rect_stroke(
         rect,
         radius,
@@ -353,7 +361,7 @@ fn filter_button(
     let pressed = response.is_pointer_button_down_on();
     let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
-    let radius = CornerRadius::same(4);
+    let radius = CornerRadius::same(widgets::CORNER);
     let text_color = if active {
         let fill = crate::motion::mix_state(
             p.ink,
@@ -409,34 +417,39 @@ fn theme_row(
     let pressed = response.is_pointer_button_down_on();
     let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
-    let radius = CornerRadius::same(4);
-    let base_t = if highlighted {
-        0.85
-    } else if current {
-        0.55
-    } else {
-        0.0
-    };
+    let radius = CornerRadius::same(widgets::CORNER);
     let state_t = hover_t.max(press_t);
-    let fill_t = base_t + (1.0 - base_t) * 0.45 * state_t;
-    if fill_t > 0.0 {
-        painter.rect_filled(rect, radius, widgets::mix(p.surface, p.bg, fill_t));
-    }
-    if state_t > 0.0 {
-        painter.rect_stroke(
+    let text_color = if highlighted {
+        let fill = crate::motion::mix_state(
+            p.ink,
+            widgets::mix(p.ink, p.bg, 0.08),
+            widgets::mix(p.ink, p.bg, 0.18),
+            hover_t,
+            press_t,
+        );
+        painter.rect_filled(rect, radius, fill);
+        p.bg
+    } else if current {
+        painter.rect(
             rect,
             radius,
+            p.bg,
             Stroke::new(1.0, widgets::mix(p.line, p.ink_muted, state_t)),
             StrokeKind::Inside,
         );
-    }
-    if current {
         let bar = Rect::from_min_size(
             Pos2::new(rect.left() + 3.0, rect.top() + 9.0),
             Vec2::new(2.0, rect.height() - 18.0),
         );
         painter.rect_filled(bar, CornerRadius::same(1), p.accent);
-    }
+        p.ink
+    } else {
+        if state_t > 0.0 {
+            painter.rect_filled(rect, radius, widgets::mix(p.surface, p.bg, state_t));
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        }
+        p.ink
+    };
 
     let swatch = Rect::from_min_size(
         Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
@@ -446,22 +459,29 @@ fn theme_row(
 
     let text_x = swatch.right() + 8.0;
     let text_width = (rect.right() - 18.0 - text_x).max(1.0);
-    let weight = if current {
+    let weight = if current || highlighted {
         Weight::Semibold
     } else {
         Weight::Medium
     };
-    let galley = single_line(ui, theme.label(), font(weight, 13.0), p.ink, text_width);
+    let galley = single_line(
+        ui,
+        theme.label(),
+        font(weight, 13.0),
+        text_color,
+        text_width,
+    );
     painter.galley(
         Pos2::new(text_x, rect.center().y - galley.size().y / 2.0),
         galley,
-        p.ink,
+        text_color,
     );
 
     if current {
         let cx = rect.right() - 12.0;
         let cy = rect.center().y;
-        let stroke = Stroke::new(1.5, p.ink);
+        let stroke_color = if highlighted { p.bg } else { p.ink };
+        let stroke = Stroke::new(1.5, stroke_color);
         painter.line_segment(
             [Pos2::new(cx - 4.5, cy), Pos2::new(cx - 1.0, cy + 3.5)],
             stroke,
@@ -499,7 +519,7 @@ fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
             Frame::NONE
                 .fill(p.surface)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(6)
+                .corner_radius(widgets::CORNER)
                 .inner_margin(Margin::same(THEME_POPUP_PAD as i8))
                 .show(ui, |ui| {
                     ui.set_width(inner_width);
@@ -527,7 +547,7 @@ fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
                                         Frame::NONE
                                             .fill(p.bg)
                                             .stroke(Stroke::new(1.0, p.line))
-                                            .corner_radius(4),
+                                            .corner_radius(widgets::CORNER),
                                     )
                                     .margin(Margin::symmetric(10, 11))
                                     .desired_width(inner_width)
@@ -536,7 +556,16 @@ fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
                             },
                         )
                         .inner;
+                    let search_rect = search_output.response.rect;
                     let search_response = search_output.response.response;
+                    if search_response.has_focus() {
+                        ui.painter().rect_stroke(
+                            search_rect,
+                            CornerRadius::same(widgets::CORNER),
+                            Stroke::new(1.0, p.ink_muted),
+                            StrokeKind::Inside,
+                        );
+                    }
                     if pending_focus {
                         search_response.request_focus();
                         if !ui.is_sizing_pass() || search_response.has_focus() {
@@ -712,8 +741,22 @@ fn notifications_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     }
 }
 
-fn goal_stepper(ui: &mut Ui, app: &mut App, p: &Palette) {
+fn idle_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let idle = app.state.settings.idle_pause;
+    let focused = app.focus == Focus::SettingsIdle;
+    let (rect, chosen) = widgets::segmented_track(ui, width, &[("On", idle), ("Off", !idle)], p);
+    if focused {
+        app.reveal_focus(ui, rect);
+    }
+    if let Some(index) = chosen {
+        app.set_idle_pause(index == 0);
+        app.focus = Focus::SettingsIdle;
+    }
+}
+
+fn goal_stepper(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let goal = app.state.settings.daily_goal_mins;
+    let top = ui.cursor().top();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let minus = widgets::button(ui, "−", widgets::Kind::Secondary, goal > 0, p);
@@ -731,10 +774,6 @@ fn goal_stepper(ui: &mut Ui, app: &mut App, p: &Palette) {
             p.ink,
         );
         let plus = widgets::button(ui, "+", widgets::Kind::Secondary, goal < 720, p);
-        if app.focus == Focus::SettingsGoal {
-            let group = Rect::from_min_max(minus.rect.left_top(), plus.rect.right_bottom());
-            app.reveal_focus(ui, group);
-        }
         if minus.clicked() && goal > 0 {
             app.step_daily_goal(-1);
             app.focus = Focus::SettingsGoal;
@@ -744,6 +783,91 @@ fn goal_stepper(ui: &mut Ui, app: &mut App, p: &Palette) {
             app.focus = Focus::SettingsGoal;
         }
     });
+    ui.add_space(10.0);
+    let goal = app.state.settings.daily_goal_mins;
+    let mut chosen_preset = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (label, mins) in [
+            ("Off", 0),
+            ("1h", 60),
+            ("2h", 120),
+            ("4h", 240),
+            ("6h", 360),
+            ("8h", 480),
+        ] {
+            if goal_preset(ui, label, goal == mins, p).clicked() {
+                chosen_preset = Some(mins);
+            }
+        }
+    });
+    if let Some(mins) = chosen_preset {
+        app.set_daily_goal(mins);
+        app.focus = Focus::SettingsGoal;
+    }
+    ui.add_space(8.0);
+    let goal = app.state.settings.daily_goal_mins;
+    let summary = if goal == 0 {
+        "Off: no daily target is tracked.".to_owned()
+    } else {
+        let today = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
+        format!(
+            "Today {} of {}",
+            fmt_total(today),
+            fmt_total(goal as u64 * 60)
+        )
+    };
+    let summary_response = ui.add(
+        Label::new(
+            RichText::new(summary)
+                .font(font(Weight::Medium, 12.5))
+                .color(p.ink_muted),
+        )
+        .wrap(),
+    );
+    if app.focus == Focus::SettingsGoal {
+        let group = Rect::from_min_max(
+            Pos2::new(ui.max_rect().left(), top),
+            Pos2::new(ui.max_rect().right(), summary_response.rect.bottom()),
+        );
+        app.reveal_focus(ui, group);
+    }
+}
+
+fn goal_preset(ui: &mut Ui, label: &str, active: bool, p: &Palette) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        font(Weight::Semibold, 14.0),
+        Color32::PLACEHOLDER,
+    );
+    let width = (galley.size().x + 24.0).max(44.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let painter = ui.painter();
+    let radius = egui::CornerRadius::same(widgets::CORNER);
+    if active {
+        painter.rect_filled(rect, radius, p.ink);
+    } else {
+        let t = hover_t.max(press_t);
+        if t > 0.0 {
+            painter.rect_filled(rect, radius, widgets::overlay(p.surface, t));
+        }
+        let border = widgets::mix(p.line, p.ink_muted, hover_t);
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    let color = if active { p.bg } else { p.ink };
+    painter.text(
+        rect.center() + Vec2::new(0.0, press_t),
+        Align2::CENTER_CENTER,
+        label,
+        font(Weight::Semibold, 14.0),
+        color,
+    );
+    response
+        .widget_info(|| WidgetInfo::selected(Role::RadioButton, true, active, label.to_owned()));
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn save_location(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
@@ -953,6 +1077,137 @@ mod tests {
     use crate::app::{PendingImport, TransferStatus};
     use crate::model::{StateFile, Store};
     use crate::transfer::ImportSummary;
+
+    #[test]
+    fn theme_row_cursor_and_current_states_use_distinct_tokens() {
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = crate::theme::palette(crate::model::Theme::Light);
+
+        let current = render_theme_row(&ctx, crate::model::Theme::Light, true, false);
+        let rects = shapes_by(&current, |shape| match shape {
+            egui::Shape::Rect(rect) => Some(rect.clone()),
+            _ => None,
+        });
+        assert!(rects.iter().any(|rect| {
+            rect.fill == p.bg
+                && rect.stroke.color == p.line
+                && rect.stroke.width == 1.0
+                && rect.corner_radius == CornerRadius::same(widgets::CORNER)
+        }));
+        let accent_bars: Vec<_> = rects
+            .iter()
+            .filter(|rect| {
+                rect.fill == p.accent && rect.rect.width() == 2.0 && rect.rect.height() == 26.0
+            })
+            .collect();
+        assert_eq!(accent_bars.len(), 1);
+        assert_eq!(accent_bars[0].corner_radius, CornerRadius::same(1));
+        let texts = shapes_by(&current, text_shape);
+        assert!(texts.iter().any(|text| text.fallback_color == p.ink));
+
+        let highlighted = render_theme_row(&ctx, crate::model::Theme::Dark, false, true);
+        let rects = shapes_by(&highlighted, |shape| match shape {
+            egui::Shape::Rect(rect) => Some(rect.clone()),
+            _ => None,
+        });
+        assert!(rects.iter().any(|rect| {
+            rect.fill == p.ink
+                && rect.stroke == Stroke::NONE
+                && rect.corner_radius == CornerRadius::same(widgets::CORNER)
+        }));
+        assert!(!has_accent_bar(&rects, p.accent));
+        let texts = shapes_by(&highlighted, text_shape);
+        assert!(texts.iter().any(|text| text.fallback_color == p.bg));
+
+        let both = render_theme_row(&ctx, crate::model::Theme::Light, true, true);
+        let rects = shapes_by(&both, |shape| match shape {
+            egui::Shape::Rect(rect) => Some(rect.clone()),
+            _ => None,
+        });
+        assert!(!has_accent_bar(&rects, p.accent));
+        let check_strokes = shapes_by(&both, |shape| match shape {
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == p.bg => Some(*stroke),
+            _ => None,
+        });
+        assert_eq!(check_strokes.len(), 2);
+        let texts = shapes_by(&both, text_shape);
+        assert!(texts.iter().any(|text| text.fallback_color == p.bg));
+    }
+
+    fn text_shape(shape: &egui::Shape) -> Option<egui::epaint::TextShape> {
+        match shape {
+            egui::Shape::Text(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    fn has_accent_bar(rects: &[egui::epaint::RectShape], accent: egui::Color32) -> bool {
+        rects.iter().any(|rect| {
+            rect.fill == accent && rect.rect.width() == 2.0 && rect.rect.height() == 26.0
+        })
+    }
+
+    fn render_theme_row(
+        ctx: &Context,
+        theme: crate::model::Theme,
+        current: bool,
+        highlighted: bool,
+    ) -> Vec<egui::Shape> {
+        let p = crate::theme::palette(crate::model::Theme::Light);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events: vec![egui::Event::PointerMoved(Pos2::new(-1000.0, -1000.0))],
+                ..Default::default()
+            };
+            let output = ctx.run_pass(input, |ctx| {
+                egui::Area::new(egui::Id::unique("theme-row-test"))
+                    .fade_in(false)
+                    .show(ctx, |ui| {
+                        ui.set_width(200.0);
+                        theme_row(ui, theme, current, highlighted, 180.0, &p);
+                    });
+            });
+            shapes = output
+                .shapes
+                .iter()
+                .map(|clipped| clipped.shape.clone())
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        shapes
+    }
+
+    fn shapes_by<T>(
+        shapes: &[egui::Shape],
+        mut pick: impl FnMut(&egui::Shape) -> Option<T>,
+    ) -> Vec<T> {
+        fn visit<T>(
+            shape: &egui::Shape,
+            pick: &mut impl FnMut(&egui::Shape) -> Option<T>,
+            out: &mut Vec<T>,
+        ) {
+            match shape {
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        visit(child, pick, out);
+                    }
+                }
+                other => {
+                    if let Some(value) = pick(other) {
+                        out.push(value);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for shape in shapes {
+            visit(shape, &mut pick, &mut out);
+        }
+        out
+    }
 
     #[test]
     fn data_section_renders_export_import_and_confirmation_at_narrow_width() {

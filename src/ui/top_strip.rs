@@ -164,12 +164,20 @@ fn focus_line(ui: &Ui, today_secs: u64, goal_mins: u32, p: &Palette) -> std::syn
     } else {
         fmt_total(today_secs)
     };
+    let reached = goal_mins > 0 && today_secs >= u64::from(goal_mins) * 60;
+    let value_color = if reached {
+        p.rest
+    } else if goal_mins > 0 {
+        p.ink
+    } else {
+        p.ink_muted
+    };
     job.append(
         &value,
         0.0,
         TextFormat {
             font_id: mono(Weight::Medium, 12.5),
-            color: p.ink_muted,
+            color: value_color,
             ..Default::default()
         },
     );
@@ -210,10 +218,31 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
             let painter = ui.painter().clone();
             let wordmark =
                 painter.layout_no_wrap("Ammolite".to_owned(), font(Weight::Semibold, 17.0), p.ink);
+            let mark_size = 14.0;
+            let mark_gap = 7.0;
+            let wordmark_block = Vec2::new(
+                mark_size + mark_gap + wordmark.size().x,
+                wordmark.size().y.max(mark_size),
+            );
             let focus = focus_line(ui, today_secs, app.state.settings.daily_goal_mins, p);
             let nav_widths = NAV_LABELS.map(|label| widgets::text_button_width(ui, label));
-            let layout = strip_layout(rect, wordmark.size(), focus.size(), nav_widths);
-            painter.galley(layout.wordmark_rect.min, wordmark, p.ink);
+            let layout = strip_layout(rect, wordmark_block, focus.size(), nav_widths);
+            let mark_rect = Rect::from_center_size(
+                Pos2::new(
+                    layout.wordmark_rect.left() + mark_size / 2.0,
+                    layout.wordmark_rect.center().y,
+                ),
+                Vec2::splat(mark_size),
+            );
+            widgets::hatch_swatch(&painter, mark_rect, p);
+            painter.galley(
+                Pos2::new(
+                    layout.wordmark_rect.left() + mark_size + mark_gap,
+                    layout.wordmark_rect.center().y - wordmark.size().y / 2.0,
+                ),
+                wordmark,
+                p.ink,
+            );
             if let Some(focus_rect) = layout.focus_rect {
                 painter.galley(focus_rect.min, focus, p.ink_muted);
             }

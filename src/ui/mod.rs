@@ -8,6 +8,7 @@ pub mod top_strip;
 pub mod widgets;
 pub mod window;
 
+use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{Align, Context, Frame, Id, Margin, ScrollArea, Sense, Ui, Vec2};
 
@@ -58,6 +59,18 @@ pub(crate) fn clear_view_entry(ctx: &Context, key: &'static str) {
     ctx.data_mut(|data| data.remove::<f64>(view_entry_id(key)));
 }
 
+fn main_view_entry(ctx: &Context) -> f32 {
+    let booted = Id::unique("ammolite_main_booted");
+    if ctx.data(|data| data.get_temp::<bool>(booted)).is_none() {
+        let past = ctx.input(|i| i.time) - f64::from(motion::SLOW);
+        ctx.data_mut(|data| {
+            data.insert_temp(booted, true);
+            data.insert_temp(view_entry_id("main"), past);
+        });
+    }
+    view_entry(ctx, "main")
+}
+
 pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let ctx = ui.ctx().clone();
     sync_style(&ctx, app);
@@ -68,6 +81,7 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
         (View::Settings, "settings"),
         (View::Stats, "stats"),
         (View::FocusMode, "focus"),
+        (View::Main, "main"),
     ] {
         if app.view != view {
             clear_view_entry(&ctx, key);
@@ -91,13 +105,7 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
                 View::Settings => settings::settings(ui, app, now, w, window_width, &p),
                 View::Stats => stats::stats_view(ui, app, now, w, window_width, &p),
                 View::FocusMode => focus::focus_view(ui, app, now, w, window_width, &p),
-                View::Main => {
-                    if window_width >= BREAKPOINT {
-                        wide(ui, app, now, w, &p);
-                    } else {
-                        narrow(ui, app, now, &p);
-                    }
-                }
+                View::Main => main_view(ui, app, now, w, window_width, &p),
             }
         });
 
@@ -118,12 +126,13 @@ fn sync_style(ctx: &Context, app: &mut App) {
 fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     let recovery = app.banner.clone();
     let save_error = app.save_error.clone();
-    let deleted = app
-        .undo_delete
-        .as_ref()
-        .map(|(task, _, _)| format!("Deleted \u{201c}{}\u{201d}", task.title));
+    let deleted = app.undo_banner_text();
+    let idle_pause = app.idle_banner.clone();
+    let reminder_banners = app.reminders.clone();
     let mut dismiss_banner = false;
     let mut dismiss_error = false;
+    let mut dismiss_idle = false;
+    let mut dismiss_reminders = Vec::new();
     let mut undo = false;
     if let Some(text) = recovery {
         banner_row(ui, &text, "Dismiss", p, &mut dismiss_banner);
@@ -134,14 +143,30 @@ fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     if let Some(text) = deleted {
         banner_row(ui, &text, "Undo", p, &mut undo);
     }
+    if let Some(text) = idle_pause {
+        banner_row(ui, &text, "Dismiss", p, &mut dismiss_idle);
+    }
+    for (index, text) in reminder_banners.iter().enumerate() {
+        let mut dismissed = false;
+        banner_row(ui, text, "Dismiss", p, &mut dismissed);
+        if dismissed {
+            dismiss_reminders.push(index);
+        }
+    }
     if dismiss_banner {
         app.banner = None;
     }
     if dismiss_error {
         app.save_error = None;
     }
+    if dismiss_idle {
+        app.idle_banner = None;
+    }
+    for index in dismiss_reminders.into_iter().rev() {
+        app.reminders.remove(index);
+    }
     if undo {
-        app.undo_delete();
+        app.undo_last();
     }
     if dismiss_banner || dismiss_error {
         ui.add_space(12.0);
@@ -181,7 +206,43 @@ fn banner_row(ui: &mut Ui, text: &str, action: &str, p: &Palette, dismissed: &mu
     ui.add_space(8.0);
 }
 
-fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
+fn main_view(
+    ui: &mut Ui,
+    app: &mut App,
+    now: i64,
+    content_width: f32,
+    window_width: f32,
+    p: &Palette,
+) {
+    let progress = main_view_entry(ui.ctx());
+    if progress < 1.0 {
+        let offset = (1.0 - progress) * 10.0;
+        ui.with_visual_transform(
+            TSTransform::from_translation(Vec2::new(offset, 0.0)),
+            |ui| main_content(ui, app, now, content_width, window_width, p, progress),
+        );
+    } else {
+        main_content(ui, app, now, content_width, window_width, p, progress);
+    }
+}
+
+fn main_content(
+    ui: &mut Ui,
+    app: &mut App,
+    now: i64,
+    content_width: f32,
+    window_width: f32,
+    p: &Palette,
+    progress: f32,
+) {
+    if window_width >= BREAKPOINT {
+        wide(ui, app, now, content_width, p, progress);
+    } else {
+        narrow(ui, app, now, p, progress);
+    }
+}
+
+fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette, progress: f32) {
     let gutter = 28.0;
     let ledger_width = ((content_width - gutter) * 0.42).floor();
     let console_width = content_width - gutter - ledger_width;
@@ -199,6 +260,9 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
                     .show(ui, |ui| {
                         let width = ui.available_width();
                         ui.set_width(width);
+                        if progress < 1.0 {
+                            ui.multiply_opacity(progress);
+                        }
                         ledger::ledger(ui, app, now, p);
                     });
             },
@@ -215,6 +279,9 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
                     .show(ui, |ui| {
                         let width = ui.available_width();
                         ui.set_width(width);
+                        if progress < 1.0 {
+                            ui.multiply_opacity(progress);
+                        }
                         console::console(ui, app, now, width, p);
                     });
             },
@@ -222,7 +289,7 @@ fn wide(ui: &mut Ui, app: &mut App, now: i64, content_width: f32, p: &Palette) {
     });
 }
 
-fn narrow(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
+fn narrow(ui: &mut Ui, app: &mut App, now: i64, p: &Palette, progress: f32) {
     ScrollArea::vertical()
         .id_salt("main_scroll")
         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
@@ -230,6 +297,9 @@ fn narrow(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
         .show(ui, |ui| {
             let column_width = ui.available_width();
             ui.set_width(column_width);
+            if progress < 1.0 {
+                ui.multiply_opacity(progress);
+            }
             console::console(ui, app, now, column_width, p);
             ui.add_space(20.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(column_width, 1.0), Sense::hover());
@@ -247,7 +317,17 @@ fn today_secs(app: &App, now: i64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::column_layout;
+    use super::*;
+
+    #[test]
+    fn main_entry_skips_first_launch_then_animates_after_clear() {
+        let ctx = Context::default();
+        assert_eq!(main_view_entry(&ctx), 1.0);
+        assert_eq!(main_view_entry(&ctx), 1.0);
+        clear_view_entry(&ctx, "main");
+        let returned = main_view_entry(&ctx);
+        assert!(returned < 1.0);
+    }
 
     #[test]
     fn column_layout_centers_capped_column_at_breakpoint_and_above() {

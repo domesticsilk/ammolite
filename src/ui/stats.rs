@@ -1,12 +1,16 @@
+use chrono::{Datelike, NaiveDate};
 use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
+use egui::text::LayoutJob;
 use egui::{
-    Align, Align2, Color32, CornerRadius, Label, Layout, Painter, Pos2, Rect, RichText, Role,
-    ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Pos2, Rect,
+    RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+    WidgetInfo,
 };
 
-use crate::app::{App, Focus};
-use crate::model::today_key;
+use crate::app::{App, Focus, SESSION_LOG_CAP};
+use crate::model::{today_key, FocusSession};
+use crate::motion;
 use crate::stats::{
     self, past_year_heatmap, stack_heights, weekly_towers, Heatmap, StatsRange, StatsSummary,
     TagBucket, TowerDay, WeeklyTowers, HEATMAP_WEEKS,
@@ -28,6 +32,9 @@ const HEAT_WEEKDAY_WIDTH: f32 = 30.0;
 const HEAT_CAPTION_HEIGHT: f32 = 16.0;
 const HEAT_MONTH_HEIGHT: f32 = 12.0;
 const HEAT_MONTH_GAP: f32 = 3.0;
+const LOG_ROW_HEIGHT: f32 = 48.0;
+const LOG_DELETE_WIDTH: f32 = 44.0;
+const LOG_LINE_GAP: f32 = 2.0;
 
 pub(crate) fn bar_height(secs: u64, max_secs: u64) -> f32 {
     if secs == 0 || max_secs == 0 {
@@ -130,10 +137,10 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let summary = stats::summarize(&app.state, app.stats_range, now);
     let week = stats::last_seven_days(&app.state, now);
 
-    header(ui, app, width, p);
+    header(ui, app, now, width, p);
     rule(ui, width, p);
     ui.add_space(16.0);
-    range_track(ui, app, width, p);
+    range_track(ui, app, now, width, p);
     ui.add_space(20.0);
     general_block(ui, &summary, width, p);
     if app.state.settings.daily_goal_mins > 0 {
@@ -152,6 +159,12 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     rule(ui, width, p);
     ui.add_space(20.0);
     tag_block(ui, &summary, width, p);
+    if app.session_log_total(now) > 0 {
+        ui.add_space(20.0);
+        rule(ui, width, p);
+        ui.add_space(20.0);
+        focus_log_block(ui, app, now, width, p);
+    }
     if let Some(accuracy) = stats::estimate_accuracy(&app.state) {
         ui.add_space(20.0);
         rule(ui, width, p);
@@ -171,7 +184,7 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     ui.add_space(20.0);
 }
 
-fn header(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+fn header(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let focused = app.focus == Focus::StatsBack;
     let mut back_rect = None;
     let mut back_clicked = false;
@@ -197,6 +210,7 @@ fn header(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
         }
     }
     if back_clicked {
+        app.commit_session_edit(now);
         app.close_stats();
     }
 }
@@ -206,7 +220,7 @@ fn rule(ui: &mut Ui, width: f32, p: &Palette) {
     ui.painter().rect_filled(rect, 0.0, p.line);
 }
 
-fn range_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+fn range_track(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let focused = app.focus == Focus::StatsRange;
     let options = StatsRange::ALL.map(|range| (range.label(), app.stats_range == range));
     let (rect, chosen) = widgets::segmented_track(ui, width, &options, p);
@@ -214,7 +228,8 @@ fn range_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
         app.reveal_focus(ui, rect);
     }
     if let Some(index) = chosen {
-        app.set_stats_range(StatsRange::ALL[index]);
+        app.commit_session_edit(now);
+        app.set_stats_range(StatsRange::ALL[index], now);
         app.focus = Focus::StatsRange;
     }
 }
@@ -244,41 +259,122 @@ fn general_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
 fn goal_block(ui: &mut Ui, app: &App, now: i64, width: f32, p: &Palette) {
     let goal_secs = app.state.settings.daily_goal_mins as u64 * 60;
     let today_secs = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
-    let fraction = (today_secs as f32 / goal_secs as f32).clamp(0.0, 1.0);
     let reached = today_secs >= goal_secs;
-    ui.add(Label::new(
-        RichText::new("Daily goal")
-            .font(font(Weight::Medium, 12.5))
-            .color(p.ink_muted),
-    ));
-    ui.add_space(8.0);
-    let (track, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
+    let fraction = (today_secs as f32 / goal_secs as f32).clamp(0.0, 1.0);
+    let percent = (fraction * 100.0).round() as u32;
+
+    let (head_rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(track, 4.0, p.line);
+    painter.text(
+        Pos2::new(head_rect.left(), head_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Daily goal",
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    if reached {
+        painter.text(
+            Pos2::new(head_rect.right(), head_rect.center().y),
+            Align2::RIGHT_CENTER,
+            "Goal reached",
+            font(Weight::Semibold, 12.5),
+            p.rest,
+        );
+    } else {
+        painter.text(
+            Pos2::new(head_rect.right(), head_rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{percent}%"),
+            mono(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+    }
+
+    ui.add_space(8.0);
+    let (track, track_response) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(track, 1.0, p.line);
     if fraction > 0.0 {
         let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * fraction, 8.0));
-        painter.rect_filled(fill, 4.0, if reached { p.rest } else { p.accent });
+        painter.rect_filled(fill, 1.0, if reached { p.rest } else { p.accent });
     }
-    ui.add_space(6.0);
-    let text = if reached {
+    let a11y = if reached {
         format!(
-            "Goal reached · {} of {}",
+            "Daily goal reached, {} of {}",
             timer::fmt_total(today_secs),
             timer::fmt_total(goal_secs)
         )
     } else {
         format!(
-            "{} of {} · {}%",
+            "Daily goal, {} of {}, {percent}%, {} to go",
             timer::fmt_total(today_secs),
             timer::fmt_total(goal_secs),
-            (fraction * 100.0).round() as u32
+            timer::fmt_total(goal_secs - today_secs)
         )
     };
-    ui.add(Label::new(
-        RichText::new(text)
-            .font(font(Weight::Medium, 12.5))
-            .color(if reached { p.rest } else { p.ink_muted }),
-    ));
+    track_response.widget_info(|| WidgetInfo::labeled(Role::Label, true, a11y.clone()));
+
+    ui.add_space(8.0);
+    let (foot_rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    let left_text = format!(
+        "{} of {}",
+        timer::fmt_total(today_secs),
+        timer::fmt_total(goal_secs)
+    );
+    let right_text = if reached {
+        if today_secs > goal_secs {
+            format!("+{} over", timer::fmt_total(today_secs - goal_secs))
+        } else {
+            "On target".to_owned()
+        }
+    } else {
+        format!("{} to go", timer::fmt_total(goal_secs - today_secs))
+    };
+    let left_galley =
+        ui.painter()
+            .layout_no_wrap(left_text, font(Weight::Medium, 12.5), p.ink_muted);
+    let right_galley = ui.painter().layout_no_wrap(
+        right_text,
+        font(Weight::Medium, 12.5),
+        if reached { p.rest } else { p.ink },
+    );
+    let painter = ui.painter();
+    if left_galley.size().x + right_galley.size().x + 8.0 <= foot_rect.width() {
+        painter.galley(
+            Pos2::new(
+                foot_rect.left(),
+                foot_rect.center().y - left_galley.size().y / 2.0,
+            ),
+            left_galley,
+            p.ink_muted,
+        );
+        painter.galley(
+            Pos2::new(
+                foot_rect.right() - right_galley.size().x,
+                foot_rect.center().y - right_galley.size().y / 2.0,
+            ),
+            right_galley,
+            if reached { p.rest } else { p.ink },
+        );
+    } else {
+        let compact = format!(
+            "{} of {} · {}",
+            timer::fmt_total(today_secs),
+            timer::fmt_total(goal_secs),
+            if reached {
+                "reached".to_owned()
+            } else {
+                format!("{} to go", timer::fmt_total(goal_secs - today_secs))
+            }
+        );
+        painter.text(
+            Pos2::new(foot_rect.left(), foot_rect.center().y),
+            Align2::LEFT_CENTER,
+            compact,
+            font(Weight::Medium, 12.5),
+            if reached { p.rest } else { p.ink_muted },
+        );
+    }
 }
 
 fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, p: &Palette) {
@@ -409,26 +505,6 @@ fn empty_week_note(towers: &WeeklyTowers) -> Option<&'static str> {
     }
 }
 
-fn paint_hatch(painter: &Painter, rect: Rect, p: &Palette) {
-    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
-    }
-    let clip = painter.with_clip_rect(rect);
-    let stroke = Stroke::new(1.0, p.ink_muted);
-    let height = rect.height();
-    let mut offset = -height;
-    while offset < rect.width() {
-        clip.line_segment(
-            [
-                Pos2::new(rect.left() + offset, rect.bottom()),
-                Pos2::new(rect.left() + offset + height, rect.top()),
-            ],
-            stroke,
-        );
-        offset += 5.0;
-    }
-}
-
 fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Palette) {
     ui.add(Label::new(
         RichText::new("Weekly towers")
@@ -508,7 +584,7 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Pal
                 let painter = ui.painter();
                 painter.rect_filled(segment_rect, 0.0, fill);
                 if segment.older {
-                    paint_hatch(painter, segment_rect, p);
+                    widgets::paint_hatch(painter, segment_rect, p);
                 }
                 let duration = timer::fmt_total(segment.secs);
                 let galley =
@@ -541,14 +617,7 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Pal
 
     if let Some(note) = empty_week_note(towers) {
         ui.add_space(8.0);
-        ui.add(
-            Label::new(
-                RichText::new(note)
-                    .font(font(Weight::Medium, 12.5))
-                    .color(p.ink_muted),
-            )
-            .wrap(),
-        );
+        empty_note(ui, note, p);
         return;
     }
 
@@ -579,9 +648,10 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Pal
                 Pos2::new(rect.left(), rect.center().y - 5.0),
                 Vec2::splat(10.0),
             );
-            painter.rect_filled(swatch_rect, CornerRadius::same(2), fill);
             if total.older {
-                paint_hatch(painter, swatch_rect, p);
+                widgets::hatch_swatch(painter, swatch_rect, p);
+            } else {
+                painter.rect_filled(swatch_rect, CornerRadius::same(widgets::CORNER), fill);
             }
             let text_x = swatch_rect.right() + 6.0;
             painter.galley(
@@ -976,18 +1046,369 @@ fn tag_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
     if !summary.rows.is_empty() && !lines.is_empty() {
         ui.add_space(8.0);
     }
+    let empty_tags = summary.rows.is_empty();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             ui.add_space(8.0);
         }
+        if index == 0 && empty_tags {
+            empty_note(ui, line, p);
+        } else {
+            ui.add(
+                Label::new(
+                    RichText::new(*line)
+                        .font(font(Weight::Medium, 12.5))
+                        .color(p.ink_muted),
+                )
+                .wrap(),
+            );
+        }
+    }
+}
+
+fn empty_note(ui: &mut Ui, text: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        widgets::hatch_tile(ui, 12.0, p);
         ui.add(
             Label::new(
-                RichText::new(*line)
+                RichText::new(text)
                     .font(font(Weight::Medium, 12.5))
                     .color(p.ink_muted),
             )
             .wrap(),
         );
+    });
+}
+
+fn month_abbrev(month: u32) -> &'static str {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    MONTHS[(month.clamp(1, 12) - 1) as usize]
+}
+
+pub(crate) fn session_date_label(day: &str, today: NaiveDate) -> String {
+    let Ok(date) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
+        return day.to_owned();
+    };
+    let base = format!("{} {}", month_abbrev(date.month()), date.day());
+    if date.year() == today.year() {
+        base
+    } else {
+        format!("{base} {}", date.year())
+    }
+}
+
+pub(crate) fn session_meta_label(
+    session: &FocusSession,
+    range: StatsRange,
+    today: NaiveDate,
+) -> String {
+    let mut parts = Vec::new();
+    if !session.tags.is_empty() {
+        let tags: Vec<String> = session.tags.iter().map(|tag| format!("#{tag}")).collect();
+        parts.push(tags.join(" "));
+    }
+    parts.push(crate::ui::console::mode_label(session.mode).to_owned());
+    if range != StatsRange::Today {
+        parts.push(session_date_label(&session.day, today));
+    }
+    parts.join(" \u{b7} ")
+}
+
+pub(crate) fn session_log_note(total: usize) -> Option<String> {
+    (total > SESSION_LOG_CAP)
+        .then(|| format!("Showing the latest {SESSION_LOG_CAP} of {total} sessions in this range."))
+}
+
+pub(crate) fn session_row_label(title: &str, secs: u64, meta: &str) -> String {
+    format!("{title}, {}, {meta}", timer::fmt_total(secs))
+}
+
+fn focus_log_block(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let sessions = app.visible_session_log(now);
+    if sessions.is_empty() {
+        return;
+    }
+    let total = app.session_log_total(now);
+    ui.add(Label::new(
+        RichText::new("Focus log")
+            .font(font(Weight::Semibold, 16.0))
+            .color(p.ink),
+    ));
+    ui.add_space(6.0);
+    for session in &sessions {
+        session_row(ui, app, session, now, width, p);
+    }
+    if let Some(note) = session_log_note(total) {
+        ui.add_space(8.0);
+        ui.add(
+            Label::new(
+                RichText::new(note)
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+    }
+}
+
+fn log_delete_rect(row_rect: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(
+            row_rect.right() - LOG_DELETE_WIDTH,
+            row_rect.center().y - 22.0,
+        ),
+        Vec2::new(LOG_DELETE_WIDTH, 44.0),
+    )
+}
+
+fn truncated(
+    ui: &Ui,
+    text: &str,
+    font_id: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::simple(text.to_owned(), font_id, color, width.max(1.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
+fn session_row(
+    ui: &mut Ui,
+    app: &mut App,
+    session: &FocusSession,
+    now: i64,
+    width: f32,
+    p: &Palette,
+) {
+    let selected = app.stats_log_selected == Some(session.id);
+    let focused = app.focus == Focus::StatsLog && selected;
+    let editing_this = app
+        .session_edit
+        .as_ref()
+        .is_some_and(|edit| edit.session_id == session.id);
+    let title = app.session_task_label(session.task_id);
+    let today = crate::schedule::local_date(now);
+    let meta = session_meta_label(session, app.stats_range, today);
+    let duration = timer::fmt_total(session.secs);
+    let a11y = session_row_label(&title, session.secs, &meta);
+
+    let (row_rect, row_resp) =
+        ui.allocate_exact_size(Vec2::new(width, LOG_ROW_HEIGHT), Sense::click());
+    let row_hovered = ui.rect_contains_pointer(row_rect);
+    let reduced = motion::reduced(ui.ctx());
+    let hover_t = motion::ease(
+        ui.ctx(),
+        row_resp.id.with("hover"),
+        row_hovered && !editing_this,
+        motion::FAST,
+        reduced,
+    );
+    let painter = ui.painter();
+    if selected || hover_t > 0.0 {
+        let radius = CornerRadius::same(2);
+        if selected {
+            painter.rect_filled(row_rect, radius, p.surface);
+            painter.rect_stroke(
+                row_rect.shrink(0.5),
+                radius,
+                Stroke::new(1.0, p.line),
+                StrokeKind::Inside,
+            );
+        } else {
+            painter.rect_filled(row_rect, radius, widgets::overlay(p.surface, hover_t));
+        }
+    }
+    if focused && !editing_this {
+        app.reveal_focus(ui, row_rect);
+    }
+    painter.line_segment(
+        [
+            Pos2::new(row_rect.left(), row_rect.bottom() - 0.5),
+            Pos2::new(row_rect.right(), row_rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0, p.line),
+    );
+
+    let del_rect = log_delete_rect(row_rect);
+    let time_right = del_rect.left() - 6.0;
+    let time_galley =
+        ui.painter()
+            .layout_no_wrap(duration, mono(Weight::Medium, 12.5), p.ink_muted);
+    let time_left = time_right - time_galley.size().x;
+    let time_pos = Pos2::new(time_left, row_rect.center().y - time_galley.size().y / 2.0);
+    ui.painter().galley(time_pos, time_galley, p.ink_muted);
+
+    let title_x = row_rect.left() + 8.0;
+    let title_max_w = (time_left - 8.0 - title_x).max(20.0);
+    let title_rect = Rect::from_min_max(
+        Pos2::new(title_x, row_rect.top() + 2.0),
+        Pos2::new(
+            (time_left - 4.0).max(title_x + 20.0),
+            row_rect.bottom() - 2.0,
+        ),
+    );
+    let pointer = row_resp.interact_pointer_pos();
+    let on_delete = pointer.is_some_and(|pos| del_rect.contains(pos));
+    if !editing_this {
+        if row_resp.double_clicked() && pointer.is_some_and(|pos| title_rect.contains(pos)) {
+            app.commit_session_edit(now);
+            app.stats_log_selected = Some(session.id);
+            app.focus = Focus::StatsLog;
+            app.start_session_edit(session.id);
+        } else if row_resp.clicked() && !on_delete {
+            app.commit_session_edit(now);
+            app.stats_log_selected = Some(session.id);
+            app.focus = Focus::StatsLog;
+        }
+    }
+    row_resp.widget_info(|| WidgetInfo::selected(Role::Button, true, focused, a11y.clone()));
+
+    let still_editing = app
+        .session_edit
+        .as_ref()
+        .is_some_and(|edit| edit.session_id == session.id);
+    if still_editing {
+        let edit_rect = Rect::from_min_size(
+            Pos2::new(title_x, row_rect.center().y - 22.0),
+            Vec2::new(title_max_w.min(280.0), 44.0),
+        );
+        inline_session_edit(ui, app, now, edit_rect, p);
+    } else {
+        let title_galley = truncated(ui, &title, font(Weight::Medium, 15.0), p.ink, title_max_w);
+        let meta_galley = truncated(
+            ui,
+            &meta,
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+            title_max_w,
+        );
+        let total_h = title_galley.size().y + LOG_LINE_GAP + meta_galley.size().y;
+        let title_top = row_rect.center().y - total_h / 2.0;
+        let meta_top = title_top + title_galley.size().y + LOG_LINE_GAP;
+        ui.painter()
+            .galley(Pos2::new(title_x, title_top), title_galley, p.ink);
+        ui.painter()
+            .galley(Pos2::new(title_x, meta_top), meta_galley, p.ink_muted);
+    }
+
+    let delete_target = row_hovered || selected;
+    let delete_t = motion::ease(
+        ui.ctx(),
+        ui.scope_id().with(("session_log_delete_show", session.id)),
+        delete_target,
+        motion::FAST,
+        reduced,
+    );
+    if delete_t > 0.0 {
+        let resp = delete_target.then(|| {
+            ui.interact(
+                del_rect,
+                ui.scope_id().with(("session_log_delete", session.id)),
+                Sense::click(),
+            )
+        });
+        let hover_t = resp.as_ref().map_or(0.0, |resp| {
+            motion::ease(
+                ui.ctx(),
+                resp.id.with("hover"),
+                resp.hovered(),
+                motion::FAST,
+                reduced,
+            )
+        });
+        let color = widgets::overlay(widgets::mix(p.ink_muted, p.danger, hover_t), delete_t);
+        let center = del_rect.center();
+        let arm = 5.0;
+        let stroke = Stroke::new(1.5, color);
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x - arm, center.y - arm),
+                Pos2::new(center.x + arm, center.y + arm),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x + arm, center.y - arm),
+                Pos2::new(center.x - arm, center.y + arm),
+            ],
+            stroke,
+        );
+        let box_t = hover_t * delete_t;
+        if box_t > 0.0 {
+            ui.painter().rect_stroke(
+                del_rect.shrink(4.0),
+                CornerRadius::same(2),
+                Stroke::new(1.0, widgets::overlay(p.danger, box_t)),
+                StrokeKind::Inside,
+            );
+        }
+        if let Some(resp) = resp {
+            resp.widget_info(|| {
+                WidgetInfo::labeled(
+                    Role::Button,
+                    true,
+                    format!("Delete session {}", timer::fmt_total(session.secs)),
+                )
+            });
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                app.commit_session_edit(now);
+                app.delete_session(session.id, now);
+                app.focus = Focus::StatsLog;
+            }
+        }
+    }
+}
+
+fn inline_session_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
+    let pending = app
+        .session_edit
+        .as_ref()
+        .is_some_and(|edit| edit.focus_pending);
+    let session_id = match app.session_edit.as_ref() {
+        Some(edit) => edit.session_id,
+        None => return,
+    };
+    let edit_id = Id::unique(("ammolite_session_log_edit", session_id));
+    let response = {
+        let Some(edit) = app.session_edit.as_mut() else {
+            return;
+        };
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        TextEdit::singleline(&mut edit.text)
+            .id(edit_id)
+            .font(font(Weight::Medium, 15.0))
+            .text_color(p.ink)
+            .frame(
+                Frame::NONE
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.line))
+                    .corner_radius(2),
+            )
+            .margin(Margin::symmetric(8, 11))
+            .desired_width(rect.width())
+            .min_size(Vec2::new(rect.width(), 44.0))
+            .show(&mut child)
+            .response
+    };
+    if pending {
+        response.request_focus();
+        if let Some(edit) = app.session_edit.as_mut() {
+            edit.focus_pending = false;
+        }
+        app.reveal_focus(ui, rect);
+    }
+    if response.lost_focus() && app.session_edit.is_some() {
+        app.commit_session_edit(now);
     }
 }
 
@@ -1291,6 +1712,67 @@ mod tests {
         assert_eq!(
             next_month_label_x(50.0, 500.0, grid_left, grid_right, None),
             None
+        );
+    }
+
+    #[test]
+    fn focus_log_note_appears_only_past_the_cap() {
+        assert_eq!(super::session_log_note(0), None);
+        assert_eq!(super::session_log_note(20), None);
+        assert_eq!(
+            super::session_log_note(21).as_deref(),
+            Some("Showing the latest 20 of 21 sessions in this range.")
+        );
+    }
+
+    #[test]
+    fn focus_log_meta_joins_tags_mode_and_range_appropriate_date() {
+        use crate::model::FocusSession;
+        use crate::stats::StatsRange;
+        use crate::timer::Mode;
+        use chrono::NaiveDate;
+        let session = FocusSession {
+            id: 1,
+            day: "2026-12-20".to_owned(),
+            secs: 1500,
+            task_id: Some(1),
+            tags: vec!["work".to_owned(), "deep".to_owned()],
+            mode: Mode::Flowtime,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        };
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        assert_eq!(
+            super::session_meta_label(&session, StatsRange::Today, today),
+            "#work #deep · Flowtime"
+        );
+        assert_eq!(
+            super::session_meta_label(&session, StatsRange::SevenDays, today),
+            "#work #deep · Flowtime · Dec 20"
+        );
+        assert_eq!(
+            super::session_meta_label(&session, StatsRange::AllTime, today),
+            "#work #deep · Flowtime · Dec 20"
+        );
+        let untagged = FocusSession {
+            id: 2,
+            day: "2025-01-05".to_owned(),
+            secs: 60,
+            task_id: None,
+            tags: Vec::new(),
+            mode: Mode::Countdown,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        };
+        assert_eq!(
+            super::session_meta_label(&untagged, StatsRange::AllTime, today),
+            "Countdown · Jan 5 2025"
+        );
+        assert_eq!(super::session_date_label("2025-01-05", today), "Jan 5 2025");
+        assert_eq!(super::session_date_label("2026-12-20", today), "Dec 20");
+        assert_eq!(
+            super::session_row_label("Live", 1500, "#work · Pomodoro"),
+            "Live, 25m, #work · Pomodoro"
         );
     }
 

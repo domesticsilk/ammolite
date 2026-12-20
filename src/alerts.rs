@@ -7,9 +7,13 @@
 //! on Windows. Any failure is silent: the in-app notice still shows.
 
 #[cfg(not(test))]
-use std::path::PathBuf;
+use std::io::Write;
+#[cfg(not(test))]
+use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::process::{Command, Stdio};
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::timer::Notice;
 
@@ -18,6 +22,41 @@ pub fn notice_text(notice: Notice) -> (&'static str, &'static str) {
         Notice::WorkFinished => ("Work finished", "Time for a break."),
         Notice::BreakOver => ("Break over", "Back to focus."),
         Notice::CountdownFinished => ("Countdown finished", "The timer reached zero."),
+    }
+}
+
+pub fn idle_text() -> (&'static str, &'static str) {
+    ("Timer paused", "No input for 5 minutes.")
+}
+
+pub fn reminder_text(title: &str) -> (String, String) {
+    ("Reminder".to_owned(), title.to_owned())
+}
+
+/// System notification for an idle pause. Idle pause has no chime.
+pub fn notify_idle(notifications: bool) {
+    #[cfg(test)]
+    let _ = notifications;
+    #[cfg(not(test))]
+    if notifications {
+        let (title, body) = idle_text();
+        notify_raw(title, body);
+    }
+}
+
+/// Reminder notification, optionally playing the short work chime.
+pub fn notify_reminder(title: &str, sound: bool, notifications: bool) {
+    #[cfg(test)]
+    let _ = (title, sound, notifications);
+    #[cfg(not(test))]
+    {
+        if sound {
+            play_chime(Notice::WorkFinished);
+        }
+        if notifications {
+            let (heading, body) = reminder_text(title);
+            notify_raw(&heading, &body);
+        }
     }
 }
 
@@ -84,12 +123,21 @@ pub fn chime_wav(notice: Notice) -> Vec<u8> {
 
 #[cfg(not(test))]
 fn chime_path(notice: Notice) -> PathBuf {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
     let name = match notice {
-        Notice::WorkFinished => "ammolite-work-finished.wav",
-        Notice::BreakOver => "ammolite-break-over.wav",
-        Notice::CountdownFinished => "ammolite-countdown-finished.wav",
+        Notice::WorkFinished => "work-finished",
+        Notice::BreakOver => "break-over",
+        Notice::CountdownFinished => "countdown-finished",
     };
-    std::env::temp_dir().join(name)
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ammolite-{}-{nanos}-{serial}-{name}.wav",
+        std::process::id()
+    ))
 }
 
 #[cfg(not(test))]
@@ -102,38 +150,86 @@ fn spawn_quiet(command: &mut Command) -> bool {
         .is_ok()
 }
 
+#[cfg(not(test))]
+fn play_file(mut command: Command, path: &Path) -> bool {
+    match command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                let _ = std::fs::remove_file(path);
+            });
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 pub fn play_chime(notice: Notice) {
     #[cfg(test)]
     let _ = notice;
     #[cfg(not(test))]
     {
         let path = chime_path(notice);
-        if std::fs::write(&path, chime_wav(notice)).is_err() {
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(_) => return,
+        };
+        if file.write_all(&chime_wav(notice)).is_err() {
+            let _ = std::fs::remove_file(&path);
             return;
         }
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = format!(
-                "(New-Object Media.SoundPlayer '{}').PlaySync()",
-                path.display()
-            );
-            let mut command = Command::new("powershell");
-            command
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW);
-            spawn_quiet(&mut command);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            spawn_quiet(Command::new("afplay").arg(&path));
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            if !spawn_quiet(Command::new("paplay").arg(&path)) {
-                spawn_quiet(Command::new("aplay").arg("-q").arg(&path));
+        drop(file);
+        let played = {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let script = format!(
+                    "(New-Object Media.SoundPlayer {}).PlaySync()",
+                    powershell_quote(&path.to_string_lossy())
+                );
+                let mut command = Command::new("powershell");
+                command
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .creation_flags(CREATE_NO_WINDOW);
+                play_file(command, &path)
             }
+            #[cfg(target_os = "macos")]
+            {
+                let mut command = Command::new("afplay");
+                command.arg(&path);
+                play_file(command, &path)
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            {
+                let mut command = Command::new("paplay");
+                command.arg(&path);
+                if !play_file(command, &path) {
+                    let mut command = Command::new("aplay");
+                    command.arg("-q").arg(&path);
+                    play_file(command, &path)
+                } else {
+                    true
+                }
+            }
+        };
+        if !played {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -141,6 +237,11 @@ pub fn play_chime(notice: Notice) {
 #[cfg(not(test))]
 fn notify(notice: Notice) {
     let (title, body) = notice_text(notice);
+    notify_raw(title, body);
+}
+
+#[cfg(not(test))]
+fn notify_raw(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -205,6 +306,23 @@ mod tests {
         assert_ne!(
             chime_wav(Notice::WorkFinished),
             chime_wav(Notice::BreakOver)
+        );
+    }
+
+    #[test]
+    fn pause_and_reminder_copy_match_the_spec() {
+        assert_eq!(idle_text(), ("Timer paused", "No input for 5 minutes."));
+        assert_eq!(
+            reminder_text("Ship it #work"),
+            ("Reminder".to_owned(), "Ship it #work".to_owned())
+        );
+    }
+
+    #[test]
+    fn powershell_paths_escape_single_quotes() {
+        assert_eq!(
+            powershell_quote(r"C:\Users\O'Brien\Temp\chime.wav"),
+            r"'C:\Users\O''Brien\Temp\chime.wav'"
         );
     }
 }

@@ -193,6 +193,31 @@ fn sanitized(mut state: StateFile) -> Result<StateFile, String> {
             .estimate_mins
             .filter(|mins| *mins > 0)
             .map(|mins| mins.min(MAX_ESTIMATE_MINS));
+        if task.archived && !task.done {
+            return Err(format!(
+                "This file has an archived task that is not done ({}), so it was not imported.",
+                task.title
+            ));
+        }
+        if let Some(due) = task.due.as_deref() {
+            if !is_day_key(due) || !(1970..=9999).contains(&due_year(due)) {
+                return Err(format!(
+                    "This file has an invalid due date ({due}), so it was not imported."
+                ));
+            }
+        }
+        if let Some(reminded) = task.reminded_for.as_deref() {
+            if !is_day_key(reminded) || !(1970..=9999).contains(&due_year(reminded)) {
+                return Err(format!(
+                    "This file has an invalid reminded date ({reminded}), so it was not imported."
+                ));
+            }
+        }
+        if task.remind_mins.is_some_and(|mins| mins > 1439) {
+            return Err(
+                "This file has an out-of-range reminder time, so it was not imported.".to_owned(),
+            );
+        }
     }
     let past_last = ids.last().map(|id| id.saturating_add(1)).unwrap_or(1);
     state.next_id = state.next_id.max(past_last).max(1);
@@ -216,8 +241,18 @@ fn sanitized(mut state: StateFile) -> Result<StateFile, String> {
         .settings
         .countdown_secs
         .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX);
+    state.settings.daily_goal_mins = state.settings.daily_goal_mins.min(720);
+    state
+        .normalize_session_ids()
+        .map_err(|_| "This file has run out of session ids, so it was not imported.".to_owned())?;
     state.timer = Timer::for_mode(state.settings.mode, state.settings.countdown_secs);
     Ok(state)
+}
+
+fn due_year(day: &str) -> i32 {
+    day.get(0..4)
+        .and_then(|year| year.parse().ok())
+        .unwrap_or(0)
 }
 
 fn normalized_tags(tags: &[String]) -> Vec<String> {
@@ -259,6 +294,12 @@ mod tests {
             pomodoros: 1,
             tags: vec!["work".to_owned()],
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         state.tasks.push(Task {
             id: 1,
@@ -269,6 +310,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         state.next_id = 3;
         state.day_log.insert("2026-12-18".to_owned(), 1800);
@@ -279,6 +326,9 @@ mod tests {
             task_id: Some(2),
             tags: vec!["work".to_owned()],
             mode: Mode::Pomodoro,
+            id: 1,
+            counted_pomodoro: false,
+            repeat_closed: false,
         });
         state.settings.theme = Theme::TokyoNight;
         state
@@ -326,6 +376,88 @@ mod tests {
         assert_eq!(parsed.state.tasks, state.tasks);
         assert_eq!(parsed.summary.tasks, 2);
         assert_eq!(parsed.state.timer.status, Status::Idle);
+    }
+
+    #[test]
+    fn scoped_fields_round_trip_and_bad_values_are_rejected() {
+        let mut state = sample_state();
+        state.tasks[0].due = Some("2026-12-25".into());
+        state.tasks[0].repeat = Some(crate::model::Repeat::Monthly);
+        state.tasks[0].remind_mins = Some(9 * 60 + 30);
+        state.tasks[0].reminded_for = Some("2026-12-25".into());
+        state.tasks[1].done_at = Some(1_700_000_000);
+        state.tasks[1].archived = true;
+        state.sessions[0].id = 4;
+        state.sessions[0].counted_pomodoro = true;
+        state.next_session_id = 5;
+        let bytes = serde_json::to_vec(&state).unwrap();
+        let imported = parse_import(&bytes).unwrap().state;
+        assert_eq!(imported.tasks[0].due, Some("2026-12-25".into()));
+        assert_eq!(
+            imported.tasks[0].repeat,
+            Some(crate::model::Repeat::Monthly)
+        );
+        assert_eq!(imported.tasks[0].remind_mins, Some(570));
+        assert_eq!(imported.tasks[0].reminded_for, Some("2026-12-25".into()));
+        assert_eq!(imported.tasks[1].done_at, Some(1_700_000_000));
+        assert!(imported.tasks[1].archived);
+        assert_eq!(imported.sessions[0].id, 4);
+        assert!(imported.sessions[0].counted_pomodoro);
+
+        let mut bad_due = state.clone();
+        bad_due.tasks[0].due = Some("2026-02-30".into());
+        assert!(parse_import(&serde_json::to_vec(&bad_due).unwrap())
+            .unwrap_err()
+            .contains("due date"));
+
+        let mut bad_reminded = state.clone();
+        bad_reminded.tasks[0].reminded_for = Some("25/12/2026".into());
+        assert!(parse_import(&serde_json::to_vec(&bad_reminded).unwrap())
+            .unwrap_err()
+            .contains("reminded date"));
+
+        let mut bad_remind = state.clone();
+        bad_remind.tasks[0].remind_mins = Some(1440);
+        assert!(parse_import(&serde_json::to_vec(&bad_remind).unwrap())
+            .unwrap_err()
+            .contains("reminder time"));
+
+        let mut bad_archive = state.clone();
+        bad_archive.tasks[0].archived = true;
+        assert!(parse_import(&serde_json::to_vec(&bad_archive).unwrap())
+            .unwrap_err()
+            .contains("archived"));
+
+        // Session ids are normalized rather than rejected.
+        let mut sessions = sample_state();
+        sessions.sessions.push(FocusSession {
+            day: "2026-12-19".into(),
+            secs: 60,
+            task_id: Some(2),
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            id: 0,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        });
+        sessions.sessions[0].id = 0;
+        sessions.next_session_id = 1;
+        let imported = parse_import(&serde_json::to_vec(&sessions).unwrap()).unwrap();
+        let ids: Vec<u64> = imported
+            .state
+            .sessions
+            .iter()
+            .map(|session| session.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(|id| *id > 0));
+        assert_ne!(ids[0], ids[1]);
+        assert!(imported.state.next_session_id > ids.iter().copied().max().unwrap());
+
+        let mut exhausted = sample_state();
+        exhausted.sessions[0].id = u64::MAX;
+        let err = parse_import(&serde_json::to_vec(&exhausted).unwrap()).unwrap_err();
+        assert!(err.contains("run out of session ids"));
     }
 
     #[test]
@@ -405,6 +537,7 @@ mod tests {
         ];
         repaired.settings.countdown_secs = 60;
         repaired.settings.mode = Mode::Countdown;
+        repaired.settings.daily_goal_mins = u32::MAX;
         let parsed = parse_import(&serde_json::to_vec(&repaired).unwrap()).unwrap();
         assert_eq!(parsed.state.next_id, 3);
         assert_eq!(
@@ -412,6 +545,7 @@ mod tests {
             vec!["work", "deep", "a", "b", "c"]
         );
         assert_eq!(parsed.state.settings.countdown_secs, COUNTDOWN_MIN);
+        assert_eq!(parsed.state.settings.daily_goal_mins, 720);
         assert_eq!(parsed.state.timer.mode, Mode::Countdown);
         assert_eq!(parsed.state.timer.target_secs, COUNTDOWN_MIN);
     }

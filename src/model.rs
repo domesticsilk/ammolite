@@ -169,6 +169,15 @@ impl ThemeFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: u64,
@@ -182,15 +191,35 @@ pub struct Task {
     /// Planned duration from a `t1.5h` token in the title, in minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_mins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<Repeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_mins: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<i64>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_for: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusSession {
+    #[serde(default)]
+    pub id: u64,
     pub day: String,
     pub secs: u64,
     pub task_id: Option<u64>,
     pub tags: Vec<String>,
     pub mode: Mode,
+    #[serde(default)]
+    pub counted_pomodoro: bool,
+    /// Belongs to an already completed occurrence of a repeating task; edits
+    /// keep totals in step without touching the current cycle counters.
+    #[serde(default)]
+    pub repeat_closed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +233,7 @@ pub struct Settings {
     pub notifications: bool,
     /// Daily focus goal in minutes; 0 means no goal.
     pub daily_goal_mins: u32,
+    pub idle_pause: bool,
 }
 
 impl Default for Settings {
@@ -216,6 +246,7 @@ impl Default for Settings {
             sound: true,
             notifications: true,
             daily_goal_mins: 0,
+            idle_pause: true,
         }
     }
 }
@@ -230,6 +261,12 @@ pub struct StateFile {
     pub day_log: BTreeMap<String, u64>,
     #[serde(default)]
     pub sessions: Vec<FocusSession>,
+    #[serde(default = "one")]
+    pub next_session_id: u64,
+}
+
+fn one() -> u64 {
+    1
 }
 
 impl Default for StateFile {
@@ -243,7 +280,49 @@ impl Default for StateFile {
             settings,
             day_log: BTreeMap::new(),
             sessions: Vec::new(),
+            next_session_id: 1,
         }
+    }
+}
+
+impl StateFile {
+    /// Give every legacy or duplicate session id a fresh unique id and raise
+    /// `next_session_id` past every id. Returns whether anything changed.
+    pub fn normalize_session_ids(&mut self) -> Result<bool, String> {
+        let before = (
+            self.next_session_id,
+            self.sessions.iter().map(|s| s.id).collect::<Vec<_>>(),
+        );
+        let exhausted = || "This data has run out of session ids and was not loaded.".to_owned();
+        let highest = self
+            .sessions
+            .iter()
+            .map(|session| session.id)
+            .max()
+            .unwrap_or(0);
+        let mut next = self
+            .next_session_id
+            .max(1)
+            .max(highest.checked_add(1).ok_or_else(|| {
+                "This data has run out of session ids and was not loaded.".to_owned()
+            })?);
+        let mut seen = std::collections::BTreeSet::new();
+        for session in &mut self.sessions {
+            if session.id != 0 && seen.insert(session.id) {
+                continue;
+            }
+            while session.id == 0 || seen.contains(&session.id) {
+                session.id = next;
+                next = next.checked_add(1).ok_or_else(exhausted)?;
+            }
+            seen.insert(session.id);
+        }
+        self.next_session_id = next;
+        Ok(before
+            != (
+                self.next_session_id,
+                self.sessions.iter().map(|s| s.id).collect::<Vec<_>>(),
+            ))
     }
 }
 
@@ -313,7 +392,12 @@ impl Store {
             }
             Err(_) => self.recover(),
             Ok(bytes) => match serde_json::from_slice::<StateFile>(&bytes) {
-                Ok(state) if state.version == STATE_VERSION => LoadOutcome::Loaded(state),
+                Ok(mut state) if state.version == STATE_VERSION => {
+                    match state.normalize_session_ids() {
+                        Ok(_) => LoadOutcome::Loaded(state),
+                        Err(_) => self.recover(),
+                    }
+                }
                 _ => self.recover(),
             },
         }
@@ -466,6 +550,12 @@ mod tests {
             pomodoros: 1,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         state.next_id = 2;
         state.day_log.insert("2026-02-10".to_owned(), 90);
@@ -502,6 +592,12 @@ mod tests {
             pomodoros: 1,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         let mut value = serde_json::to_value(&state).unwrap();
         value["settings"]
@@ -549,6 +645,12 @@ mod tests {
             pomodoros: 1,
             tags: vec!["work".to_owned()],
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         state.tasks.push(Task {
             id: 2,
@@ -559,6 +661,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         state.sessions.push(FocusSession {
             day: "2026-02-10".to_owned(),
@@ -566,6 +674,9 @@ mod tests {
             task_id: Some(1),
             tags: vec!["work".to_owned()],
             mode: Mode::Pomodoro,
+            id: 1,
+            counted_pomodoro: false,
+            repeat_closed: false,
         });
 
         let mut value = serde_json::to_value(&state).unwrap();
@@ -713,6 +824,175 @@ mod tests {
     }
 
     #[test]
+    fn old_state_without_schedule_session_and_idle_fields_loads_with_defaults() {
+        let dir = temp_dir("old-deep-fields");
+        let store = Store::from_dir(dir.clone());
+        let mut state = StateFile::default();
+        state.tasks.push(Task {
+            id: 1,
+            title: "Old task".to_owned(),
+            done: false,
+            created_at: 1_700_000_000,
+            logged_secs: 60,
+            pomodoros: 0,
+            tags: Vec::new(),
+            estimate_mins: None,
+            due: Some("2026-12-25".to_owned()),
+            repeat: Some(Repeat::Weekly),
+            remind_mins: Some(540),
+            done_at: None,
+            archived: false,
+            reminded_for: None,
+        });
+        state.sessions.push(FocusSession {
+            id: 7,
+            day: "2026-12-19".to_owned(),
+            secs: 60,
+            task_id: Some(1),
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        });
+        state.next_session_id = 9;
+        state.settings.idle_pause = false;
+        let mut value = serde_json::to_value(&state).unwrap();
+        value.as_object_mut().unwrap().remove("next_session_id");
+        value["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("idle_pause");
+        for task in value["tasks"].as_array_mut().unwrap() {
+            for field in [
+                "due",
+                "repeat",
+                "remind_mins",
+                "done_at",
+                "archived",
+                "reminded_for",
+            ] {
+                task.as_object_mut().unwrap().remove(field);
+            }
+        }
+        for session in value["sessions"].as_array_mut().unwrap() {
+            session.as_object_mut().unwrap().remove("id");
+            session.as_object_mut().unwrap().remove("counted_pomodoro");
+        }
+        std::fs::write(&store.path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = match store.load() {
+            LoadOutcome::Loaded(loaded) => loaded,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert!(loaded.settings.idle_pause);
+        assert_eq!(loaded.tasks[0].due, None);
+        assert_eq!(loaded.tasks[0].repeat, None);
+        assert_eq!(loaded.tasks[0].remind_mins, None);
+        assert_eq!(loaded.tasks[0].done_at, None);
+        assert!(!loaded.tasks[0].archived);
+        assert_eq!(loaded.tasks[0].reminded_for, None);
+        assert!(!loaded.sessions[0].counted_pomodoro);
+        // The legacy session had no id and is normalized in memory.
+        assert_eq!(loaded.sessions[0].id, 1);
+        assert_eq!(loaded.next_session_id, 2);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn normalize_session_ids_assigns_zero_and_duplicate_ids_and_raises_counter() {
+        let mut state = StateFile {
+            sessions: vec![
+                FocusSession {
+                    id: 0,
+                    day: "2026-12-19".into(),
+                    secs: 60,
+                    task_id: None,
+                    tags: Vec::new(),
+                    mode: Mode::Pomodoro,
+                    counted_pomodoro: false,
+                    repeat_closed: false,
+                },
+                FocusSession {
+                    id: 5,
+                    day: "2026-12-19".into(),
+                    secs: 60,
+                    task_id: None,
+                    tags: Vec::new(),
+                    mode: Mode::Pomodoro,
+                    counted_pomodoro: false,
+                    repeat_closed: false,
+                },
+                FocusSession {
+                    id: 5,
+                    day: "2026-12-19".into(),
+                    secs: 60,
+                    task_id: None,
+                    tags: Vec::new(),
+                    mode: Mode::Pomodoro,
+                    counted_pomodoro: false,
+                    repeat_closed: false,
+                },
+                FocusSession {
+                    id: 0,
+                    day: "2026-12-19".into(),
+                    secs: 60,
+                    task_id: None,
+                    tags: Vec::new(),
+                    mode: Mode::Pomodoro,
+                    counted_pomodoro: false,
+                    repeat_closed: false,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(state.normalize_session_ids().unwrap());
+        assert_eq!(
+            state.sessions.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![6, 5, 7, 8]
+        );
+        assert_eq!(state.next_session_id, 9);
+        assert!(!state.normalize_session_ids().unwrap());
+
+        let mut raised = StateFile::default();
+        raised.sessions.push(FocusSession {
+            id: 3,
+            day: "2026-12-19".into(),
+            secs: 60,
+            task_id: None,
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        });
+        assert!(raised.normalize_session_ids().unwrap());
+        assert_eq!(raised.next_session_id, 4);
+        assert!(!raised.normalize_session_ids().unwrap());
+    }
+
+    #[test]
+    fn exhausted_session_ids_error_and_recover_instead_of_looping() {
+        let mut state = StateFile::default();
+        state.sessions.push(FocusSession {
+            id: u64::MAX,
+            day: "2026-12-19".into(),
+            secs: 60,
+            task_id: None,
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        });
+        assert!(state.normalize_session_ids().is_err());
+
+        let root = temp_dir("exhausted-session-ids");
+        let store = Store::from_dir(root.join("exhausted"));
+        std::fs::create_dir_all(&store.dir).unwrap();
+        std::fs::write(&store.path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(matches!(store.load(), LoadOutcome::Recovered { .. }));
+        cleanup(&root);
+    }
+
+    #[test]
     fn missing_file_loads_fresh() {
         let root = temp_dir("missing");
         let store = Store::from_dir(root.join("nested"));
@@ -748,6 +1028,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         fresh.next_id = 2;
         store.save(&fresh).unwrap();

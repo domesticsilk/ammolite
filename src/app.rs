@@ -2,14 +2,35 @@ use egui::{Context, Event, Key, Modifiers};
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter};
+use crate::model::{FocusSession, LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter};
 use crate::stats::StatsRange;
 use crate::tags;
-use crate::timer::{self, Mode, Notice, Status, Timer};
+use crate::timer::{self, Mode, Notice, Phase, Status, Timer};
 use crate::transfer::{self, ImportSummary};
+
+/// No keyboard or mouse input for this long pauses a running focus timer.
+pub const IDLE_PAUSE_SECS: u64 = 300;
+pub const SESSION_LOG_CAP: usize = 20;
+
+/// Canonical editable duration: whole minutes in a form the duration parser
+/// accepts back unchanged (`25m`, `1h30m`, `1h`).
+pub fn canonical_duration_text(secs: u64) -> String {
+    let mins = (secs / 60).clamp(1, tags::MAX_ESTIMATE_MINS as u64);
+    if mins < 60 {
+        format!("{mins}m")
+    } else if mins.is_multiple_of(60) {
+        format!("{}h", mins / 60)
+    } else {
+        format!("{}h{}m", mins / 60, mins % 60)
+    }
+}
 
 pub(crate) fn quick_add_id() -> egui::Id {
     egui::Id::unique("ammolite_quick_add")
+}
+
+pub(crate) fn search_id() -> egui::Id {
+    egui::Id::unique("ammolite_task_search")
 }
 
 pub(crate) fn theme_search_id() -> egui::Id {
@@ -24,8 +45,8 @@ pub fn count_label(count: usize, noun: &str) -> String {
     }
 }
 
-/// Whether two paths name the same file, resolving symlinks and `.`/`..`
-/// in the parent directory so the not-yet-existing side still compares.
+/// Whether two paths name the same file, resolving symlinks along every
+/// existing component and collapsing `.`/`..` even through missing folders.
 fn same_path(a: &Path, b: &Path) -> bool {
     fn resolved(path: &Path) -> PathBuf {
         let absolute = if path.is_absolute() {
@@ -35,15 +56,31 @@ fn same_path(a: &Path, b: &Path) -> bool {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join(path)
         };
-        match (absolute.parent(), absolute.file_name()) {
-            (Some(parent), Some(name)) => parent
-                .canonicalize()
-                .map(|parent| parent.join(name))
-                .unwrap_or(absolute),
-            _ => absolute,
+        let mut out = PathBuf::new();
+        for component in absolute.components() {
+            match component {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                other => {
+                    out.push(other.as_os_str());
+                    if let Ok(canonical) = out.canonicalize() {
+                        out = canonical;
+                    }
+                }
+            }
         }
+        out
     }
-    resolved(a) == resolved(b)
+    #[cfg(windows)]
+    {
+        resolved(a).to_string_lossy().to_lowercase() == resolved(b).to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        resolved(a) == resolved(b)
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -67,9 +104,12 @@ pub enum Focus {
     #[default]
     None,
     Add,
+    Search,
     Row,
     DoneFold,
     DoneRow,
+    ArchiveFold,
+    ArchiveRow,
     Mode,
     Stepper,
     Primary,
@@ -82,6 +122,7 @@ pub enum Focus {
     SettingsMotion,
     SettingsSound,
     SettingsNotifications,
+    SettingsIdle,
     SettingsGoal,
     SettingsCopy,
     SettingsExport,
@@ -90,6 +131,7 @@ pub enum Focus {
     SettingsImportCancel,
     StatsBack,
     StatsRange,
+    StatsLog,
     FocusModeTask,
     FocusModeBreak,
     FocusModePrimary,
@@ -169,22 +211,44 @@ pub enum TransferStatus {
     Err(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UndoAction {
+    Task { task: Task, index: usize },
+    Session { session: FocusSession, index: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEdit {
+    pub session_id: u64,
+    pub text: String,
+    pub focus_pending: bool,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub state: StateFile,
     pub store: Store,
     pub selected: Option<u64>,
     pub done_selected: Option<u64>,
+    pub archive_selected: Option<u64>,
+    pub search_open: bool,
+    pub search_query: String,
+    pub archive_open: bool,
+    pub reminders: Vec<String>,
     pub add_text: String,
     pub focus: Focus,
     pub view: View,
     pub stats_range: StatsRange,
+    pub stats_log_selected: Option<u64>,
+    pub session_edit: Option<SessionEdit>,
     pub editing: Option<Edit>,
     pub done_open: bool,
     pub banner: Option<String>,
     pub save_error: Option<String>,
-    /// Last deleted task with its index, restorable for a few seconds.
-    pub undo_delete: Option<(crate::model::Task, usize, i64)>,
+    pub idle_banner: Option<String>,
+    /// Last deleted task or session with its index, restorable for ten seconds.
+    pub undo: Option<(UndoAction, i64)>,
+    last_reminder_check: Option<i64>,
     pub notice: Option<Notice>,
     pub edit_focus_pending: bool,
     pub reveal_pending: bool,
@@ -208,15 +272,24 @@ impl App {
             store,
             selected: None,
             done_selected: None,
+            archive_selected: None,
+            search_open: false,
+            search_query: String::new(),
+            archive_open: false,
+            reminders: Vec::new(),
             add_text: String::new(),
             focus: Focus::None,
             view: View::Main,
             stats_range: StatsRange::default(),
+            stats_log_selected: None,
+            session_edit: None,
             editing: None,
             done_open: false,
             banner,
             save_error: None,
-            undo_delete: None,
+            idle_banner: None,
+            undo: None,
+            last_reminder_check: None,
             notice: None,
             edit_focus_pending: false,
             reveal_pending: false,
@@ -235,6 +308,21 @@ impl App {
         if !notices.is_empty() {
             app.save();
         }
+        let mut archived = false;
+        for task in &mut app.state.tasks {
+            if task.done
+                && !task.archived
+                && task.done_at.is_some_and(|done_at| {
+                    now.saturating_sub(done_at) >= crate::schedule::ARCHIVE_AFTER_SECS
+                })
+            {
+                task.archived = true;
+                archived = true;
+            }
+        }
+        if archived {
+            app.save();
+        }
         app.selected = app.bound_visible().or_else(|| app.first_open());
         app
     }
@@ -251,11 +339,7 @@ impl App {
     }
 
     fn first_open(&self) -> Option<u64> {
-        self.state
-            .tasks
-            .iter()
-            .find(|task| !task.done)
-            .map(|task| task.id)
+        self.visible_open().first().copied()
     }
 
     fn bound_visible(&self) -> Option<u64> {
@@ -269,13 +353,19 @@ impl App {
     }
 
     pub fn add_task(&mut self, now: i64) {
-        let parsed = tags::parse(&self.add_text);
+        let parsed = tags::parse_at(&self.add_text, now);
         if parsed.title.is_empty() {
             return;
         }
         self.notice = None;
-        let id = self.state.next_id;
-        self.state.next_id = self.state.next_id.saturating_add(1);
+        let mut id = self.state.next_id;
+        while self.state.tasks.iter().any(|task| task.id == id) {
+            let Some(next) = id.checked_add(1) else {
+                return;
+            };
+            id = next;
+        }
+        self.state.next_id = id.saturating_add(1);
         self.state.tasks.insert(
             0,
             Task {
@@ -287,6 +377,12 @@ impl App {
                 pomodoros: 0,
                 tags: parsed.tags,
                 estimate_mins: parsed.estimate_mins,
+                due: parsed.due,
+                repeat: parsed.repeat,
+                remind_mins: parsed.remind_mins,
+                done_at: None,
+                archived: false,
+                reminded_for: None,
             },
         );
         self.add_text.clear();
@@ -296,16 +392,56 @@ impl App {
         self.save();
     }
 
-    pub fn toggle_done(&mut self, id: u64, _now: i64) {
+    pub fn toggle_done(&mut self, id: u64, now: i64) {
         if self.timer_active() {
             return;
         }
-        let Some(task) = self.state.tasks.iter_mut().find(|t| t.id == id) else {
+        let Some(index) = self.state.tasks.iter().position(|t| t.id == id) else {
             return;
         };
         self.notice = None;
+        if !self.state.tasks[index].done {
+            if let Some(repeat) = self.state.tasks[index].repeat {
+                let today = crate::schedule::local_date(now);
+                let next = crate::schedule::next_due(
+                    repeat,
+                    self.state.tasks[index].due.as_deref(),
+                    today,
+                );
+                let task = &mut self.state.tasks[index];
+                if let Some(next) = next {
+                    task.due = Some(next);
+                }
+                task.logged_secs = 0;
+                task.pomodoros = 0;
+                task.done_at = None;
+                task.reminded_for = None;
+                for session in &mut self.state.sessions {
+                    if session.task_id == Some(id) {
+                        session.repeat_closed = true;
+                    }
+                }
+                self.selected = Some(id);
+                if self.editing.as_ref().is_some_and(|e| e.task_id == id) {
+                    self.editing = None;
+                    self.edit_focus_pending = false;
+                }
+                if self.done_selected == Some(id) {
+                    self.done_selected = None;
+                }
+                self.save();
+                return;
+            }
+        }
+        let task = &mut self.state.tasks[index];
         task.done = !task.done;
         let now_done = task.done;
+        if now_done {
+            task.done_at = Some(now);
+        } else {
+            task.done_at = None;
+            task.archived = false;
+        }
         if self.editing.as_ref().is_some_and(|e| e.task_id == id) {
             self.editing = None;
             self.edit_focus_pending = false;
@@ -335,9 +471,18 @@ impl App {
         }
         let was_selected = self.selected == Some(id);
         let removed = self.state.tasks.remove(index);
-        self.undo_delete = Some((removed, index, now + 10));
+        self.undo = Some((
+            UndoAction::Task {
+                task: removed,
+                index,
+            },
+            now.saturating_add(10),
+        ));
         if self.done_selected == Some(id) {
             self.done_selected = None;
+        }
+        if self.archive_selected == Some(id) {
+            self.archive_selected = None;
         }
         if self.editing.as_ref().is_some_and(|e| e.task_id == id) {
             self.editing = None;
@@ -349,26 +494,393 @@ impl App {
         if self.focus == Focus::DoneRow {
             self.ensure_done_selection();
         }
+        if self.focus == Focus::ArchiveRow {
+            self.ensure_archive_selection();
+        }
         self.save();
     }
 
-    pub fn undo_delete(&mut self) {
-        let Some((task, index, _)) = self.undo_delete.take() else {
+    pub fn undo_last(&mut self) {
+        let Some((action, _)) = self.undo.take() else {
             return;
         };
-        if self.state.tasks.iter().any(|t| t.id == task.id) {
-            return;
+        match action {
+            UndoAction::Task { task, index } => {
+                if self.state.tasks.iter().any(|t| t.id == task.id) {
+                    return;
+                }
+                let at = index.min(self.state.tasks.len());
+                let id = task.id;
+                let done = task.done;
+                let archived = task.archived;
+                self.state.tasks.insert(at, task);
+                if archived {
+                    self.archive_selected = Some(id);
+                } else if done {
+                    self.done_selected = Some(id);
+                } else if !self.timer_active() {
+                    self.selected = Some(id);
+                }
+                self.save();
+            }
+            UndoAction::Session { session, index } => {
+                if self.state.sessions.iter().any(|s| s.id == session.id) {
+                    return;
+                }
+                let id = session.id;
+                crate::worklog::restore(&mut self.state, session, index);
+                if self.view == View::Stats {
+                    self.stats_log_selected = Some(id);
+                }
+                self.save();
+            }
         }
-        let at = index.min(self.state.tasks.len());
-        let id = task.id;
-        let done = task.done;
-        self.state.tasks.insert(at, task);
-        if done {
-            self.done_selected = Some(id);
-        } else if !self.timer_active() {
-            self.selected = Some(id);
+    }
+
+    pub fn undo_banner_text(&self) -> Option<String> {
+        self.undo.as_ref().map(|(action, _)| match action {
+            UndoAction::Task { task, .. } => {
+                format!("Deleted \u{201c}{}\u{201d}", task.title)
+            }
+            UndoAction::Session { session, .. } => format!(
+                "Deleted session: {} \u{b7} {}",
+                timer::fmt_total(session.secs),
+                self.session_task_label(session.task_id)
+            ),
+        })
+    }
+
+    /// Title shown for a recorded session: live, done, and archived tasks
+    /// resolve by id; missing and absent tasks get their own labels.
+    pub fn session_task_label(&self, task_id: Option<u64>) -> String {
+        match task_id {
+            None => "No task".to_owned(),
+            Some(id) => self
+                .state
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.title.clone())
+                .unwrap_or_else(|| "Deleted task".to_owned()),
+        }
+    }
+
+    pub fn delete_session(&mut self, session_id: u64, now: i64) -> bool {
+        let Some((session, index)) = crate::worklog::remove(&mut self.state, session_id) else {
+            return false;
+        };
+        self.notice = None;
+        self.undo = Some((
+            UndoAction::Session { session, index },
+            now.saturating_add(10),
+        ));
+        if self.stats_log_selected == Some(session_id) {
+            self.normalize_stats_log_selection(now);
         }
         self.save();
+        true
+    }
+
+    pub fn visible_session_log(&self, now: i64) -> Vec<FocusSession> {
+        let days = crate::stats::range_days(self.stats_range, now);
+        let mut rows: Vec<(usize, &FocusSession)> = self
+            .state
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| days.as_ref().is_none_or(|days| days.contains(&session.day)))
+            .collect();
+        rows.sort_by(|(ia, a), (ib, b)| b.day.cmp(&a.day).then_with(|| ib.cmp(ia)));
+        rows.into_iter()
+            .take(SESSION_LOG_CAP)
+            .map(|(_, session)| session.clone())
+            .collect()
+    }
+
+    pub fn session_log_total(&self, now: i64) -> usize {
+        let days = crate::stats::range_days(self.stats_range, now);
+        self.state
+            .sessions
+            .iter()
+            .filter(|session| days.as_ref().is_none_or(|days| days.contains(&session.day)))
+            .count()
+    }
+
+    pub fn selected_session(&self, now: i64) -> Option<u64> {
+        self.stats_log_selected
+            .filter(|id| self.visible_session_log(now).iter().any(|s| s.id == *id))
+    }
+
+    pub fn move_session_selection(&mut self, delta: i32, now: i64) {
+        let rows = self.visible_session_log(now);
+        if rows.is_empty() {
+            return;
+        }
+        self.notice = None;
+        let index = self
+            .stats_log_selected
+            .and_then(|id| rows.iter().position(|s| s.id == id));
+        let next = match index {
+            Some(index) => (index as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize,
+            None if delta >= 0 => 0,
+            None => rows.len() - 1,
+        };
+        self.stats_log_selected = Some(rows[next].id);
+    }
+
+    pub fn normalize_stats_log_selection(&mut self, now: i64) {
+        let rows = self.visible_session_log(now);
+        if self
+            .stats_log_selected
+            .is_some_and(|id| !rows.iter().any(|s| s.id == id))
+        {
+            self.stats_log_selected = rows.first().map(|s| s.id);
+        }
+    }
+
+    fn ensure_session_selection(&mut self, now: i64) {
+        let rows = self.visible_session_log(now);
+        if !self
+            .stats_log_selected
+            .is_some_and(|id| rows.iter().any(|s| s.id == id))
+        {
+            self.stats_log_selected = rows.first().map(|s| s.id);
+        }
+    }
+
+    pub fn start_session_edit(&mut self, session_id: u64) {
+        let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        self.notice = None;
+        self.stats_log_selected = Some(session_id);
+        self.session_edit = Some(SessionEdit {
+            session_id,
+            text: canonical_duration_text(session.secs),
+            focus_pending: true,
+        });
+    }
+
+    /// Commit the open session editor. Invalid or unchanged input simply
+    /// closes it; a valid change updates totals and saves once.
+    pub fn commit_session_edit(&mut self, _now: i64) -> bool {
+        let Some(edit) = self.session_edit.take() else {
+            return false;
+        };
+        let Some(mins) = tags::parse_duration_mins(&edit.text) else {
+            return false;
+        };
+        let secs = u64::from(mins) * 60;
+        if crate::worklog::update_secs(&mut self.state, edit.session_id, secs) {
+            self.notice = None;
+            self.save();
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel_session_edit(&mut self) {
+        self.session_edit = None;
+    }
+
+    pub fn task_matches(&self, task: &Task) -> bool {
+        let query = self.search_query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        if task.title.to_lowercase().contains(&query) {
+            return true;
+        }
+        task.tags
+            .iter()
+            .map(|tag| format!("#{}", tag.to_lowercase()))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&query)
+    }
+
+    pub fn visible_open(&self) -> Vec<u64> {
+        self.state
+            .tasks
+            .iter()
+            .filter(|t| !t.done && self.task_matches(t))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub fn visible_done(&self) -> Vec<u64> {
+        self.state
+            .tasks
+            .iter()
+            .filter(|t| t.done && !t.archived && self.task_matches(t))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub fn visible_archived(&self) -> Vec<u64> {
+        self.state
+            .tasks
+            .iter()
+            .filter(|t| t.done && t.archived && self.task_matches(t))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub fn search_filtering(&self) -> bool {
+        !self.search_query.trim().is_empty()
+    }
+
+    pub fn archive_forced_open(&self) -> bool {
+        self.search_filtering() && !self.visible_archived().is_empty()
+    }
+
+    pub fn archive_fold_open(&self) -> bool {
+        self.archive_open || self.archive_forced_open()
+    }
+
+    pub fn toggle_archive_fold(&mut self) {
+        if !self.archive_forced_open() {
+            self.archive_open = !self.archive_open;
+        }
+    }
+
+    pub fn open_search(&mut self) {
+        if !self.search_open {
+            self.search_open = true;
+            self.search_query.clear();
+        }
+        self.focus = Focus::Search;
+    }
+
+    pub fn close_search(&mut self) {
+        self.search_open = false;
+        self.search_query.clear();
+        if self.focus == Focus::Search {
+            self.focus = Focus::None;
+        }
+        self.normalize_filtered_selection();
+    }
+
+    pub fn normalize_filtered_selection(&mut self) {
+        let open = self.visible_open();
+        let done = self.visible_done();
+        let archived = self.visible_archived();
+        if !self.selected.is_some_and(|id| open.contains(&id)) {
+            self.selected = open.first().copied();
+        }
+        if !self.done_selected.is_some_and(|id| done.contains(&id)) {
+            self.done_selected = done.first().copied();
+        }
+        if !self
+            .archive_selected
+            .is_some_and(|id| archived.contains(&id))
+        {
+            self.archive_selected = archived.first().copied();
+        }
+    }
+
+    pub fn archive_task(&mut self, id: u64) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let found = match self
+            .state
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id && t.done && !t.archived)
+        {
+            Some(task) => {
+                task.archived = true;
+                true
+            }
+            None => false,
+        };
+        if !found {
+            return false;
+        }
+        if self.done_selected == Some(id) {
+            self.done_selected = None;
+        }
+        if self.focus == Focus::DoneRow {
+            self.ensure_done_selection();
+        }
+        self.save();
+        true
+    }
+
+    pub fn restore_task(&mut self, id: u64) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let found = match self
+            .state
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id && t.done && t.archived)
+        {
+            Some(task) => {
+                task.archived = false;
+                true
+            }
+            None => false,
+        };
+        if !found {
+            return false;
+        }
+        if self.archive_selected == Some(id) {
+            self.archive_selected = None;
+        }
+        self.save();
+        true
+    }
+
+    pub fn move_archive_selection(&mut self, delta: i32) {
+        let archived = self.visible_archived();
+        if archived.is_empty() {
+            return;
+        }
+        self.notice = None;
+        let index = self
+            .archive_selected
+            .and_then(|id| archived.iter().position(|&x| x == id));
+        let next = match index {
+            Some(index) => (index as i32 + delta).clamp(0, archived.len() as i32 - 1) as usize,
+            None if delta >= 0 => 0,
+            None => archived.len() - 1,
+        };
+        self.archive_selected = Some(archived[next]);
+    }
+
+    pub fn selected_archived(&self) -> Option<u64> {
+        self.archive_selected
+            .filter(|id| self.visible_archived().contains(id))
+    }
+
+    pub fn check_reminders(&mut self, now: i64) -> bool {
+        let mut fired = Vec::new();
+        for task in &mut self.state.tasks {
+            if crate::schedule::reminder_ready(task, now) {
+                if let Some(due) = task.due.clone() {
+                    task.reminded_for = Some(due);
+                    let mins = task.remind_mins.unwrap_or(0);
+                    fired.push((task.title.clone(), crate::schedule::fmt_remind(mins)));
+                }
+            }
+        }
+        if fired.is_empty() {
+            return false;
+        }
+        for (title, time) in fired {
+            self.reminders
+                .push(format!("Reminder: {title} \u{b7} {time}"));
+            crate::alerts::notify_reminder(
+                &title,
+                self.state.settings.sound,
+                self.state.settings.notifications,
+            );
+        }
+        self.save();
+        true
     }
 
     /// Swap the selected open task with its open neighbour, so the list
@@ -385,7 +897,7 @@ impl App {
             .tasks
             .iter()
             .enumerate()
-            .filter(|(_, t)| !t.done)
+            .filter(|(_, t)| !t.done && self.task_matches(t))
             .map(|(index, _)| index)
             .collect();
         let Some(position) = open
@@ -420,7 +932,14 @@ impl App {
             self.notice = None;
             self.editing = Some(Edit {
                 task_id: id,
-                text: tags::compose(&task.title, &task.tags, task.estimate_mins),
+                text: tags::compose(
+                    &task.title,
+                    &task.tags,
+                    task.estimate_mins,
+                    task.due.as_deref(),
+                    task.repeat,
+                    task.remind_mins,
+                ),
                 kind: EditKind::Title,
             });
             self.edit_focus_pending = true;
@@ -459,7 +978,7 @@ impl App {
             }
             return;
         }
-        let parsed = tags::parse(&edit.text);
+        let parsed = tags::parse_at(&edit.text, now);
         if parsed.title.is_empty() {
             return;
         }
@@ -468,10 +987,16 @@ impl App {
             if task.title != parsed.title
                 || task.tags != parsed.tags
                 || task.estimate_mins != parsed.estimate_mins
+                || task.due != parsed.due
+                || task.repeat != parsed.repeat
+                || task.remind_mins != parsed.remind_mins
             {
                 task.title = parsed.title;
                 task.tags = parsed.tags;
                 task.estimate_mins = parsed.estimate_mins;
+                task.due = parsed.due;
+                task.repeat = parsed.repeat;
+                task.remind_mins = parsed.remind_mins;
                 changed = true;
             }
         }
@@ -494,6 +1019,7 @@ impl App {
         };
         if changed {
             self.notice = None;
+            self.idle_banner = None;
             self.save();
         }
     }
@@ -501,6 +1027,7 @@ impl App {
     pub fn stop_timer(&mut self, now: i64) {
         if timer::stop(&mut self.state, now) {
             self.notice = None;
+            self.idle_banner = None;
             self.save();
         }
     }
@@ -508,6 +1035,7 @@ impl App {
     pub fn take_break(&mut self, now: i64) {
         if timer::take_break(&mut self.state, now) {
             self.notice = None;
+            self.idle_banner = None;
             self.save();
         }
     }
@@ -515,6 +1043,7 @@ impl App {
     pub fn set_mode(&mut self, mode: Mode) {
         if timer::set_mode(&mut self.state, mode) {
             self.notice = None;
+            self.idle_banner = None;
             self.save();
         }
     }
@@ -522,6 +1051,7 @@ impl App {
     pub fn step_countdown(&mut self, dir: i32) {
         if timer::step_countdown(&mut self.state, dir) {
             self.notice = None;
+            self.idle_banner = None;
             self.save();
         }
     }
@@ -614,13 +1144,18 @@ impl App {
         }
     }
 
-    pub fn step_daily_goal(&mut self, steps: i32) {
-        let next = (self.state.settings.daily_goal_mins as i32 + steps * 30).clamp(0, 720);
-        if next as u32 == self.state.settings.daily_goal_mins {
+    pub fn set_daily_goal(&mut self, minutes: u32) {
+        let minutes = minutes.min(720);
+        if minutes == self.state.settings.daily_goal_mins {
             return;
         }
-        self.state.settings.daily_goal_mins = next as u32;
+        self.state.settings.daily_goal_mins = minutes;
         self.save();
+    }
+
+    pub fn step_daily_goal(&mut self, steps: i32) {
+        let next = (self.state.settings.daily_goal_mins as i32 + steps * 30).clamp(0, 720);
+        self.set_daily_goal(next as u32);
     }
 
     pub fn set_notifications(&mut self, notifications: bool) {
@@ -629,6 +1164,41 @@ impl App {
         }
         self.state.settings.notifications = notifications;
         self.save();
+    }
+
+    pub fn set_idle_pause(&mut self, enabled: bool) {
+        if self.state.settings.idle_pause == enabled {
+            return;
+        }
+        self.state.settings.idle_pause = enabled;
+        self.save();
+    }
+
+    /// Pause a running focus timer once it has been idle long enough, at the
+    /// last input moment. Returns whether it paused.
+    pub fn maybe_pause_idle(&mut self, now: i64, idle_secs: u64) -> bool {
+        if !self.state.settings.idle_pause
+            || idle_secs < IDLE_PAUSE_SECS
+            || self.state.timer.status != Status::Running
+            || self.state.timer.phase != Phase::Focus
+        {
+            return false;
+        }
+        let Some(started) = self.state.timer.run_started_at else {
+            return false;
+        };
+        let last_input = now.saturating_sub(idle_secs.min(i64::MAX as u64) as i64);
+        let pause_at = last_input.max(started).min(now);
+        if !timer::pause_at(&mut self.state, pause_at) {
+            return false;
+        }
+        self.idle_banner = Some(format!(
+            "Paused at {} after 5 minutes without input.",
+            crate::schedule::local_hhmm(pause_at)
+        ));
+        crate::alerts::notify_idle(self.state.settings.notifications);
+        self.save();
+        true
     }
 
     pub fn save_path(&self) -> String {
@@ -750,9 +1320,17 @@ impl App {
         }
         let summary = pending.summary;
         self.state = pending.state;
+        self.undo = None;
         self.selected = self.first_open();
         self.done_selected = None;
+        self.archive_selected = None;
         self.done_open = false;
+        self.archive_open = false;
+        self.search_open = false;
+        self.search_query.clear();
+        self.idle_banner = None;
+        self.reminders.clear();
+        self.last_reminder_check = None;
         self.editing = None;
         self.edit_focus_pending = false;
         self.notice = None;
@@ -804,6 +1382,7 @@ impl App {
     pub fn close_stats(&mut self) {
         self.view = View::Main;
         self.focus = Focus::StatsNav;
+        self.session_edit = None;
         self.copied_until = None;
         self.reveal_pending = true;
     }
@@ -831,21 +1410,23 @@ impl App {
         self.reveal_pending = true;
     }
 
-    pub fn set_stats_range(&mut self, range: StatsRange) {
+    pub fn set_stats_range(&mut self, range: StatsRange, now: i64) {
         self.stats_range = range;
+        self.normalize_stats_log_selection(now);
     }
 
-    pub fn next_stats_range(&mut self, delta: i32) {
+    pub fn next_stats_range(&mut self, delta: i32, now: i64) {
         self.stats_range = self.stats_range.adjacent(delta);
+        self.normalize_stats_log_selection(now);
     }
 
     pub fn tick(&mut self, now: i64) {
         if self
-            .undo_delete
+            .undo
             .as_ref()
-            .is_some_and(|(_, _, expires)| now > *expires)
+            .is_some_and(|(_, expires)| now > *expires)
         {
-            self.undo_delete = None;
+            self.undo = None;
         }
         if self.state.timer.status == Status::Running {
             let notices = timer::advance(&mut self.state, now);
@@ -866,12 +1447,19 @@ impl App {
                 }
             }
         }
+        if let Some(idle_secs) = crate::idle::seconds_since_input() {
+            self.maybe_pause_idle(now, idle_secs);
+        }
+        if self.last_reminder_check != Some(now) {
+            self.last_reminder_check = Some(now);
+            self.check_reminders(now);
+        }
         if self.timer_active() {
             self.selected = self.bound_visible();
         } else {
             let valid = self
                 .selected
-                .is_some_and(|id| self.state.tasks.iter().any(|t| t.id == id && !t.done));
+                .is_some_and(|id| self.visible_open().contains(&id));
             if !valid {
                 self.selected = self.first_open();
             }
@@ -898,6 +1486,22 @@ impl App {
     }
 
     fn route_keys(&mut self, ctx: &Context, now: i64) {
+        if self.session_edit.is_some() {
+            let (shift_tab, tab) = consume_tabs(ctx);
+            if shift_tab || tab {
+                self.commit_session_edit(now);
+                self.move_focus(Focus::StatsLog, if shift_tab { -1 } else { 1 }, now);
+                return;
+            }
+            if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+                self.cancel_session_edit();
+                return;
+            }
+            if consume_exact(ctx, Modifiers::NONE, Key::Enter) {
+                self.commit_session_edit(now);
+            }
+            return;
+        }
         if self.editing.is_some() {
             let (shift_tab, tab) = consume_tabs(ctx);
             if shift_tab || tab {
@@ -923,6 +1527,21 @@ impl App {
             self.route_focus_keys(ctx, now);
             return;
         }
+        if self.view == View::Main
+            && self.search_open
+            && consume_exact(ctx, Modifiers::NONE, Key::Escape)
+        {
+            self.close_search();
+            self.normalize_focus(now);
+            return;
+        }
+        if self.focus == Focus::Search && self.search_open {
+            let (shift_tab, tab) = consume_tabs(ctx);
+            if shift_tab || tab {
+                self.move_focus(Focus::Search, if shift_tab { -1 } else { 1 }, now);
+            }
+            return;
+        }
         if self.focus == Focus::Add {
             let (shift_tab, tab) = consume_tabs(ctx);
             if shift_tab || tab {
@@ -933,6 +1552,11 @@ impl App {
         // No text field has focus here; drop text input so a shortcut opening one
         // (A, E) cannot type its own character into the field.
         self.drop_text_events(ctx);
+        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
+            self.undo_last();
+            self.normalize_focus(now);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
             self.focus = Focus::None;
             return;
@@ -954,6 +1578,12 @@ impl App {
                 }
             }
             Focus::DoneRow => self.handle_done_row_keys(ctx, now),
+            Focus::ArchiveFold => {
+                if consume_activate(ctx) {
+                    self.toggle_archive_fold();
+                }
+            }
+            Focus::ArchiveRow => self.handle_archive_row_keys(ctx, now),
             Focus::Mode => {
                 let left = consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft);
                 let right = consume_exact(ctx, Modifiers::NONE, Key::ArrowRight);
@@ -1004,11 +1634,13 @@ impl App {
                 }
             }
             Focus::Add
+            | Focus::Search
             | Focus::SettingsBack
             | Focus::SettingsTheme
             | Focus::SettingsMotion
             | Focus::SettingsSound
             | Focus::SettingsNotifications
+            | Focus::SettingsIdle
             | Focus::SettingsGoal
             | Focus::SettingsCopy
             | Focus::SettingsExport
@@ -1017,6 +1649,7 @@ impl App {
             | Focus::SettingsImportCancel
             | Focus::StatsBack
             | Focus::StatsRange
+            | Focus::StatsLog
             | Focus::FocusModeTask
             | Focus::FocusModeBreak
             | Focus::FocusModePrimary
@@ -1105,6 +1738,18 @@ impl App {
                     self.set_notifications(next);
                 }
             }
+            Focus::SettingsIdle => {
+                if left {
+                    self.set_idle_pause(true);
+                }
+                if right {
+                    self.set_idle_pause(false);
+                }
+                if activate {
+                    let next = !self.state.settings.idle_pause;
+                    self.set_idle_pause(next);
+                }
+            }
             Focus::SettingsGoal => {
                 if left {
                     self.step_daily_goal(-1);
@@ -1157,6 +1802,11 @@ impl App {
     }
 
     fn route_stats_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
+            self.undo_last();
+            self.normalize_focus(now);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
             self.close_stats();
             return;
@@ -1179,13 +1829,32 @@ impl App {
             }
             Focus::StatsRange => {
                 if left {
-                    self.next_stats_range(-1);
+                    self.next_stats_range(-1, now);
                 }
                 if right {
-                    self.next_stats_range(1);
+                    self.next_stats_range(1, now);
                 }
                 if activate {
-                    self.next_stats_range(1);
+                    self.next_stats_range(1, now);
+                }
+            }
+            Focus::StatsLog => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+                    self.move_session_selection(-1, now);
+                }
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+                    self.move_session_selection(1, now);
+                }
+                if activate {
+                    if let Some(id) = self.selected_session(now) {
+                        self.start_session_edit(id);
+                    }
+                    return;
+                }
+                if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
+                    if let Some(id) = self.selected_session(now) {
+                        self.delete_session(id, now);
+                    }
                 }
             }
             _ => {}
@@ -1238,9 +1907,6 @@ impl App {
     }
 
     fn handle_row_keys(&mut self, ctx: &Context, now: i64) {
-        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
-            self.undo_delete();
-        }
         if consume_exact(ctx, Modifiers::ALT, Key::ArrowUp) {
             self.move_task(-1);
         }
@@ -1292,6 +1958,11 @@ impl App {
             }
             return;
         }
+        if consume_exact(ctx, Modifiers::NONE, Key::A) {
+            if let Some(id) = self.selected_done() {
+                self.archive_task(id);
+            }
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
             self.move_done_selection(-1);
         }
@@ -1305,10 +1976,37 @@ impl App {
         }
     }
 
-    fn handle_global_keys(&mut self, ctx: &Context, now: i64) {
-        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
-            self.undo_delete();
+    fn handle_archive_row_keys(&mut self, ctx: &Context, now: i64) {
+        if self.timer_active() {
+            return;
         }
+        if consume_activate(ctx) {
+            if let Some(id) = self.selected_archived() {
+                if self.restore_task(id) {
+                    self.done_selected = Some(id);
+                    self.focus = if self.done_open {
+                        Focus::DoneRow
+                    } else {
+                        Focus::DoneFold
+                    };
+                }
+            }
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+            self.move_archive_selection(-1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+            self.move_archive_selection(1);
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
+            if let Some(id) = self.selected_archived() {
+                self.delete_task(id, now);
+            }
+        }
+    }
+
+    fn handle_global_keys(&mut self, ctx: &Context, now: i64) {
         if consume_exact(ctx, Modifiers::ALT, Key::ArrowUp) {
             self.move_task(-1);
         }
@@ -1321,6 +2019,10 @@ impl App {
         }
         if consume_exact(ctx, Modifiers::NONE, Key::A) {
             self.focus = Focus::Add;
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Slash) {
+            self.open_search();
             return;
         }
         if consume_exact(ctx, Modifiers::NONE, Key::Num1) {
@@ -1381,11 +2083,16 @@ impl App {
     }
 
     pub fn apply_focus(&mut self, ctx: &Context) {
-        if self.editing.is_some() {
+        if self.editing.is_some() || self.session_edit.is_some() {
             return;
         }
         if self.focus == Focus::Add && self.view == View::Main {
             let id = quick_add_id();
+            if ctx.memory(|m| m.focused()) != Some(id) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        } else if self.focus == Focus::Search && self.view == View::Main && self.search_open {
+            let id = search_id();
             if ctx.memory(|m| m.focused()) != Some(id) {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
@@ -1399,18 +2106,13 @@ impl App {
         self.state.tasks.iter().any(|t| !t.done)
     }
 
-    fn has_done_task(&self) -> bool {
-        self.state.tasks.iter().any(|t| t.done)
-    }
-
     pub fn selected_open(&self) -> Option<u64> {
-        self.selected
-            .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && !t.done))
+        self.selected.filter(|id| self.visible_open().contains(id))
     }
 
     fn selected_done(&self) -> Option<u64> {
         self.done_selected
-            .filter(|id| self.state.tasks.iter().any(|t| t.id == *id && t.done))
+            .filter(|id| self.visible_done().contains(id))
     }
 
     fn focus_cycle(&self, now: i64) -> Vec<Focus> {
@@ -1422,6 +2124,7 @@ impl App {
                     Focus::SettingsMotion,
                     Focus::SettingsSound,
                     Focus::SettingsNotifications,
+                    Focus::SettingsIdle,
                     Focus::SettingsGoal,
                     Focus::SettingsCopy,
                     Focus::SettingsExport,
@@ -1437,7 +2140,13 @@ impl App {
                 }
                 return cycle;
             }
-            View::Stats => return vec![Focus::StatsBack, Focus::StatsRange],
+            View::Stats => {
+                let mut cycle = vec![Focus::StatsBack, Focus::StatsRange];
+                if self.session_log_total(now) > 0 {
+                    cycle.push(Focus::StatsLog);
+                }
+                return cycle;
+            }
             View::FocusMode => {
                 let mut cycle = Vec::new();
                 if self.timer_active() {
@@ -1457,13 +2166,22 @@ impl App {
             View::Main => {}
         }
         let mut cycle = vec![Focus::Add];
-        if self.has_open_task() {
+        if self.search_open {
+            cycle.push(Focus::Search);
+        }
+        if !self.visible_open().is_empty() {
             cycle.push(Focus::Row);
         }
-        if self.has_done_task() {
+        if !self.visible_done().is_empty() {
             cycle.push(Focus::DoneFold);
             if self.done_open && !self.timer_active() {
                 cycle.push(Focus::DoneRow);
+            }
+        }
+        if !self.visible_archived().is_empty() {
+            cycle.push(Focus::ArchiveFold);
+            if self.archive_fold_open() && !self.timer_active() {
+                cycle.push(Focus::ArchiveRow);
             }
         }
         if self.state.timer.status == Status::Idle {
@@ -1499,6 +2217,12 @@ impl App {
         if next == Focus::DoneRow {
             self.ensure_done_selection();
         }
+        if next == Focus::ArchiveRow {
+            self.ensure_archive_selection();
+        }
+        if next == Focus::StatsLog {
+            self.ensure_session_selection(now);
+        }
     }
 
     fn normalize_focus(&mut self, now: i64) {
@@ -1507,11 +2231,14 @@ impl App {
         }
         let cycle = self.focus_cycle(now);
         if !cycle.contains(&self.focus) {
-            const MAIN_ORDER: [Focus; 14] = [
+            const MAIN_ORDER: [Focus; 17] = [
                 Focus::Add,
+                Focus::Search,
                 Focus::Row,
                 Focus::DoneFold,
                 Focus::DoneRow,
+                Focus::ArchiveFold,
+                Focus::ArchiveRow,
                 Focus::Mode,
                 Focus::Stepper,
                 Focus::Primary,
@@ -1523,17 +2250,21 @@ impl App {
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
             ];
-            const SETTINGS_ORDER: [Focus; 8] = [
+            const SETTINGS_ORDER: [Focus; 12] = [
                 Focus::SettingsBack,
                 Focus::SettingsTheme,
                 Focus::SettingsMotion,
+                Focus::SettingsSound,
+                Focus::SettingsNotifications,
+                Focus::SettingsIdle,
+                Focus::SettingsGoal,
                 Focus::SettingsCopy,
                 Focus::SettingsExport,
                 Focus::SettingsImport,
                 Focus::SettingsImportConfirm,
                 Focus::SettingsImportCancel,
             ];
-            const STATS_ORDER: [Focus; 2] = [Focus::StatsBack, Focus::StatsRange];
+            const STATS_ORDER: [Focus; 3] = [Focus::StatsBack, Focus::StatsRange, Focus::StatsLog];
             const FOCUS_ORDER: [Focus; 4] = [
                 Focus::FocusModeTask,
                 Focus::FocusModeBreak,
@@ -1560,34 +2291,40 @@ impl App {
         if self.focus == Focus::DoneRow {
             self.ensure_done_selection();
         }
+        if self.focus == Focus::ArchiveRow {
+            self.ensure_archive_selection();
+        }
+        if self.focus == Focus::StatsLog {
+            self.ensure_session_selection(now);
+        }
     }
 
     fn ensure_open_selection(&mut self) {
-        let valid = self
-            .selected
-            .is_some_and(|id| self.state.tasks.iter().any(|t| t.id == id && !t.done));
-        if !valid {
-            self.selected = self.state.tasks.iter().find(|t| !t.done).map(|t| t.id);
+        let open = self.visible_open();
+        if !self.selected.is_some_and(|id| open.contains(&id)) {
+            self.selected = open.first().copied();
         }
     }
 
     fn ensure_done_selection(&mut self) {
-        let valid = self
-            .done_selected
-            .is_some_and(|id| self.state.tasks.iter().any(|t| t.id == id && t.done));
-        if !valid {
-            self.done_selected = self.state.tasks.iter().find(|t| t.done).map(|t| t.id);
+        let done = self.visible_done();
+        if !self.done_selected.is_some_and(|id| done.contains(&id)) {
+            self.done_selected = done.first().copied();
+        }
+    }
+
+    fn ensure_archive_selection(&mut self) {
+        let archived = self.visible_archived();
+        if !self
+            .archive_selected
+            .is_some_and(|id| archived.contains(&id))
+        {
+            self.archive_selected = archived.first().copied();
         }
     }
 
     fn move_done_selection(&mut self, delta: i32) {
-        let done: Vec<u64> = self
-            .state
-            .tasks
-            .iter()
-            .filter(|t| t.done)
-            .map(|t| t.id)
-            .collect();
+        let done = self.visible_done();
         if done.is_empty() {
             return;
         }
@@ -1607,13 +2344,7 @@ impl App {
         if self.timer_active() {
             return;
         }
-        let open: Vec<u64> = self
-            .state
-            .tasks
-            .iter()
-            .filter(|t| !t.done)
-            .map(|t| t.id)
-            .collect();
+        let open = self.visible_open();
         if open.is_empty() {
             return;
         }
@@ -1654,7 +2385,7 @@ fn consume_exact(ctx: &Context, modifiers: Modifiers, key: Key) -> bool {
                     pressed: true,
                     modifiers: m,
                     ..
-                } if *k == key && *m == modifiers
+                } if *k == key && m.matches_exact(modifiers)
             )
         });
         input.events.len() < before
@@ -1821,6 +2552,1260 @@ mod tests {
             !press(app, Key::Tab, modifiers, T0),
             "Tab should be consumed"
         );
+    }
+
+    fn press_tab_at(app: &mut App, shift: bool, now: i64) {
+        let modifiers = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        assert!(
+            !press(app, Key::Tab, modifiers, now),
+            "Tab should be consumed"
+        );
+    }
+
+    #[test]
+    fn maybe_pause_idle_pauses_running_focus_at_last_input_and_saves() {
+        let (mut app, root) = app_with_task("idle-pause");
+        app.toggle_primary(T0);
+        assert!(!app.maybe_pause_idle(T0 + 299, 299));
+        assert!(app.maybe_pause_idle(T0 + 400, 300));
+        assert_eq!(app.state.timer.status, Status::Paused);
+        assert_eq!(app.state.timer.elapsed_secs, 100);
+        assert_eq!(app.state.timer.run_started_at, None);
+        let paused_at = crate::schedule::local_hhmm(T0 + 100);
+        assert_eq!(
+            app.idle_banner.as_deref(),
+            Some(format!("Paused at {paused_at} after 5 minutes without input.").as_str())
+        );
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+        // A second call never pauses twice.
+        assert!(!app.maybe_pause_idle(T0 + 500, 400));
+        assert_eq!(app.state.timer.elapsed_secs, 100);
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.timer.status, Status::Paused);
+        assert_eq!(loaded.timer.elapsed_secs, 100);
+
+        // The next timer action clears the idle banner; stopping credits only
+        // the time before idle began.
+        app.toggle_primary(T0 + 600);
+        assert_eq!(app.idle_banner, None);
+        app.stop_timer(T0 + 600);
+        assert_eq!(app.state.tasks[0].logged_secs, 100);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn maybe_pause_idle_clamps_to_segment_start_and_skips_breaks_paused_and_off() {
+        let (mut app, root) = app_with_task("idle-clamp");
+        app.set_idle_pause(false);
+        app.toggle_primary(T0);
+        assert!(!app.maybe_pause_idle(T0 + 1000, 600));
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.idle_banner, None);
+
+        app.set_idle_pause(true);
+        // Idle began before the timer did: pause at the segment start, no
+        // idle time credited and no negative elapsed.
+        assert!(app.maybe_pause_idle(T0 + 50, 300));
+        assert_eq!(app.state.timer.elapsed_secs, 0);
+        assert_eq!(
+            app.idle_banner.as_deref(),
+            Some(
+                format!(
+                    "Paused at {} after 5 minutes without input.",
+                    crate::schedule::local_hhmm(T0)
+                )
+                .as_str()
+            )
+        );
+        assert!(!app.maybe_pause_idle(T0 + 1000, 900));
+        app.stop_timer(T0 + 1000);
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+
+        // Breaks are never auto-paused.
+        let (mut app, root2) = app_with_task("idle-break");
+        app.toggle_primary(T0);
+        let work_end = T0 + POMODORO_WORK as i64;
+        app.tick(work_end);
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert!(!app.maybe_pause_idle(work_end + 30, 600));
+        assert_eq!(app.state.timer.status, Status::Running);
+
+        cleanup(&root);
+        cleanup(&root2);
+    }
+
+    #[test]
+    fn settings_idle_toggle_defaults_on_saves_and_cycles() {
+        let (mut app, root) = app_with_task("idle-setting");
+        assert!(app.state.settings.idle_pause);
+        app.open_settings(T0);
+        app.focus = Focus::SettingsNotifications;
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::SettingsIdle);
+
+        key(&mut app, Key::ArrowRight, T0 + 1);
+        assert!(!app.state.settings.idle_pause);
+        key(&mut app, Key::ArrowLeft, T0 + 2);
+        assert!(app.state.settings.idle_pause);
+        key(&mut app, Key::Enter, T0 + 3);
+        assert!(!app.state.settings.idle_pause);
+        key(&mut app, Key::Space, T0 + 4);
+        assert!(app.state.settings.idle_pause);
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert!(loaded.settings.idle_pause);
+        assert_eq!(loaded, app.state);
+        cleanup(&root);
+    }
+
+    fn local_ts(y: i32, m: u32, d: u32, h: u32, min: u32) -> i64 {
+        use chrono::{Local, TimeZone};
+        Local
+            .with_ymd_and_hms(y, m, d, h, min, 0)
+            .earliest()
+            .expect("valid local time")
+            .timestamp()
+    }
+
+    #[test]
+    fn completing_repeating_task_advances_same_task_without_done_row() {
+        let (mut app, root) = app_with_task("repeat-complete");
+        let today = local_ts(2026, 12, 20, 12, 0);
+        app.state.tasks[0].title = "Weekly review".to_owned();
+        app.state.tasks[0].due = Some("2026-12-19".to_owned());
+        app.state.tasks[0].repeat = Some(crate::model::Repeat::Weekly);
+        app.state.tasks[0].remind_mins = Some(540);
+        app.state.tasks[0].reminded_for = Some("2026-12-19".to_owned());
+        app.state.tasks[0].logged_secs = 1500;
+        app.state.tasks[0].pomodoros = 2;
+        app.state.day_log.insert("2026-12-19".to_owned(), 1500);
+        app.state.sessions.push(crate::model::FocusSession {
+            id: 1,
+            day: "2026-12-19".to_owned(),
+            secs: 1500,
+            task_id: Some(1),
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            counted_pomodoro: true,
+            repeat_closed: false,
+        });
+        app.selected = Some(1);
+        app.toggle_done(1, today);
+
+        let task = &app.state.tasks[0];
+        assert!(!task.done);
+        assert_eq!(task.due.as_deref(), Some("2026-12-26"));
+        assert_eq!(task.logged_secs, 0);
+        assert_eq!(task.pomodoros, 0);
+        assert_eq!(task.done_at, None);
+        assert_eq!(task.reminded_for, None);
+        assert!(!task.archived);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.state.tasks.len(), 1);
+        assert!(app.undo.is_none());
+        assert_eq!(app.state.sessions.len(), 1);
+        assert!(app.state.sessions[0].repeat_closed);
+        app.start_session_edit(1);
+        app.session_edit.as_mut().unwrap().text = "20m".to_owned();
+        assert!(app.commit_session_edit(today));
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+        assert_eq!(app.state.tasks[0].pomodoros, 0);
+        assert_eq!(app.state.day_log.get("2026-12-19").copied(), Some(1200));
+        assert!(app.delete_session(1, today));
+        app.undo_last();
+        assert_eq!(app.state.day_log.get("2026-12-19").copied(), Some(1200));
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+        assert_eq!(app.state.tasks[0].pomodoros, 0);
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].due.as_deref(), Some("2026-12-26"));
+
+        // Daily catches up past overdue days to strictly after today, and a
+        // repeat with no due date starts from today.
+        app.state.tasks[0].due = Some("2026-12-10".to_owned());
+        app.state.tasks[0].repeat = Some(crate::model::Repeat::Daily);
+        app.toggle_done(1, today);
+        assert_eq!(app.state.tasks[0].due.as_deref(), Some("2026-12-21"));
+        app.state.tasks[0].due = None;
+        app.toggle_done(1, today);
+        assert_eq!(app.state.tasks[0].due.as_deref(), Some("2026-12-21"));
+
+        // A running timer still locks completion and the repeat advance.
+        app.toggle_primary(today + 1);
+        assert!(app.timer_active());
+        app.state.tasks[0].due = Some("2026-12-19".to_owned());
+        app.toggle_done(1, today + 2);
+        assert_eq!(app.state.tasks[0].due.as_deref(), Some("2026-12-19"));
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn toggle_done_sets_and_clears_done_at_for_non_repeating_tasks() {
+        let (mut app, root) = app_with_task("done-at");
+        app.toggle_done(1, T0 + 5);
+        assert!(app.state.tasks[0].done);
+        assert_eq!(app.state.tasks[0].done_at, Some(T0 + 5));
+        app.toggle_done(1, T0 + 8);
+        assert!(!app.state.tasks[0].done);
+        assert_eq!(app.state.tasks[0].done_at, None);
+        app.toggle_done(1, T0 + 11);
+        assert_eq!(app.state.tasks[0].done_at, Some(T0 + 11));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn check_reminders_fires_once_per_due_date_and_skips_done_or_archived() {
+        let (mut app, root) = app_with_task("reminders");
+        let due_day = local_ts(2026, 12, 20, 9, 0);
+        app.state.tasks[0].title = "Ship it".to_owned();
+        app.state.tasks[0].due = Some("2026-12-20".to_owned());
+        app.state.tasks[0].remind_mins = Some(9 * 60);
+
+        assert!(!app.check_reminders(local_ts(2026, 12, 20, 8, 59)));
+        assert!(app.reminders.is_empty());
+        assert!(app.check_reminders(due_day));
+        assert_eq!(app.reminders, vec!["Reminder: Ship it · 09:00".to_owned()]);
+        assert_eq!(
+            app.state.tasks[0].reminded_for.as_deref(),
+            Some("2026-12-20")
+        );
+        assert!(!app.check_reminders(due_day + 60));
+        assert_eq!(app.reminders.len(), 1);
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(loaded.tasks[0].reminded_for.as_deref(), Some("2026-12-20"));
+
+        // Advancing the due date re-arms it for the new date.
+        app.state.tasks[0].due = Some("2026-12-21".to_owned());
+        app.state.tasks[0].reminded_for = None;
+        assert!(app.check_reminders(local_ts(2026, 12, 21, 9, 1)));
+        assert_eq!(
+            app.state.tasks[0].reminded_for.as_deref(),
+            Some("2026-12-21")
+        );
+        assert_eq!(app.reminders.len(), 2);
+
+        // Overdue reminders fire on the next check, even early in the day.
+        app.state.tasks[0].due = Some("2026-12-22".to_owned());
+        app.state.tasks[0].reminded_for = None;
+        assert!(!app.check_reminders(local_ts(2026, 12, 22, 8, 0)));
+        assert!(app.check_reminders(local_ts(2026, 12, 23, 7, 0)));
+        assert_eq!(
+            app.state.tasks[0].reminded_for.as_deref(),
+            Some("2026-12-22")
+        );
+
+        // Done and archived tasks never fire, and the fired one saves.
+        let mut state = app.state.clone();
+        state.tasks[0].done = true;
+        state.tasks[0].reminded_for = None;
+        state.tasks[0].due = Some("2026-12-19".to_owned());
+        let (store, root2) = temp_store("reminder-skip");
+        let mut skip = App::new(store, T0);
+        skip.state = state;
+        skip.add_text = "Second".to_owned();
+        skip.add_task(T0);
+        let second = skip.state.tasks[0].id;
+        let task = skip
+            .state
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == second)
+            .unwrap();
+        task.done = true;
+        task.archived = true;
+        task.due = Some("2026-12-19".to_owned());
+        task.remind_mins = Some(8 * 60);
+        skip.add_text = "Third".to_owned();
+        skip.add_task(T0);
+        let third = skip.state.tasks[0].id;
+        let task = skip.state.tasks.iter_mut().find(|t| t.id == third).unwrap();
+        task.due = Some("2026-12-19".to_owned());
+        task.remind_mins = Some(7 * 60);
+        assert!(skip.check_reminders(local_ts(2026, 12, 20, 6, 0)));
+        assert_eq!(skip.reminders, vec!["Reminder: Third · 07:00".to_owned()]);
+        assert_eq!(
+            skip.state
+                .tasks
+                .iter()
+                .find(|t| t.id == third)
+                .unwrap()
+                .reminded_for
+                .as_deref(),
+            Some("2026-12-19")
+        );
+        assert_eq!(
+            skip.state
+                .tasks
+                .iter()
+                .find(|t| t.id == second)
+                .unwrap()
+                .reminded_for,
+            None
+        );
+        cleanup(&root);
+        cleanup(&root2);
+    }
+
+    #[test]
+    fn tick_catches_up_overdue_reminders_on_startup_once() {
+        let (store, root) = temp_store("reminder-tick");
+        let mut app = App::new(store, local_ts(2026, 12, 18, 12, 0));
+        app.add_text = "Ship it".to_owned();
+        app.add_task(local_ts(2026, 12, 18, 12, 0));
+        app.state.tasks[0].due = Some("2026-12-19".to_owned());
+        app.state.tasks[0].remind_mins = Some(9 * 60);
+        app.save();
+
+        let now = local_ts(2026, 12, 20, 6, 0);
+        let mut reopened = App::new(app.store.clone(), now);
+        assert!(reopened.reminders.is_empty());
+        reopened.tick(now);
+        assert_eq!(
+            reopened.reminders,
+            vec!["Reminder: Ship it · 09:00".to_owned()]
+        );
+        reopened.tick(now);
+        assert_eq!(reopened.reminders.len(), 1);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn auto_archive_runs_at_start_for_aged_done_tasks_only() {
+        let (mut app, root) = app_with_task("auto-archive");
+        for title in ["Aged", "Young", "Legacy"] {
+            app.add_text = title.to_owned();
+            app.add_task(T0);
+        }
+        let now = T0 + 100 * 86_400;
+        let aged = now - crate::schedule::ARCHIVE_AFTER_SECS;
+        for task in &mut app.state.tasks {
+            task.done = true;
+            task.done_at = match task.title.as_str() {
+                "Aged" => Some(aged),
+                "Young" | "Write the core" => Some(aged + 1),
+                "Legacy" => None,
+                _ => Some(now),
+            };
+        }
+        app.save();
+        let reopened = App::new(app.store.clone(), now);
+        let by_title = |title: &str| {
+            reopened
+                .state
+                .tasks
+                .iter()
+                .find(|t| t.title == title)
+                .unwrap()
+        };
+        assert!(by_title("Aged").archived);
+        assert!(by_title("Aged").done);
+        assert!(!by_title("Young").archived);
+        assert!(!by_title("Legacy").archived);
+        assert!(!by_title("Write the core").archived);
+        let loaded = match reopened.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert!(
+            loaded
+                .tasks
+                .iter()
+                .find(|t| t.title == "Aged")
+                .unwrap()
+                .archived
+        );
+        assert!(reopened
+            .visible_done()
+            .iter()
+            .all(|id| *id != by_title("Aged").id));
+        assert_eq!(reopened.visible_archived(), vec![by_title("Aged").id]);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn archive_restore_and_archive_navigation_respect_lock_and_visibility() {
+        let (mut app, root) = app_with_open_and_done("archive-backend");
+        app.done_selected = Some(3);
+        assert!(app.archive_task(3));
+        let three = app.state.tasks.iter().find(|t| t.id == 3).unwrap();
+        assert!(three.archived);
+        assert!(three.done);
+        assert_eq!(app.done_selected, None);
+        assert!(app.visible_done().is_empty());
+        assert_eq!(app.visible_archived(), vec![3]);
+        assert!(!app.archive_task(3));
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert!(loaded.tasks.iter().find(|t| t.id == 3).unwrap().archived);
+
+        // Archive another done task so navigation has two rows.
+        app.add_text = "Four".to_owned();
+        app.add_task(T0);
+        let four = app.state.tasks[0].id;
+        app.toggle_done(four, T0);
+        assert!(app.archive_task(four));
+        assert_eq!(app.visible_archived(), vec![four, 3]);
+        app.archive_selected = Some(four);
+        app.move_archive_selection(1);
+        assert_eq!(app.archive_selected, Some(3));
+        app.move_archive_selection(1);
+        assert_eq!(app.archive_selected, Some(3));
+        app.move_archive_selection(-1);
+        assert_eq!(app.archive_selected, Some(four));
+        assert_eq!(app.selected_archived(), Some(four));
+
+        // A running timer locks archive and restore.
+        app.toggle_done(2, T0 + 1);
+        assert!(app.state.tasks.iter().find(|t| t.id == 2).unwrap().done);
+        app.selected = Some(1);
+        app.toggle_primary(T0 + 2);
+        assert!(app.timer_active());
+        assert!(!app.archive_task(2));
+        assert!(!app.restore_task(3));
+        assert!(app.state.tasks.iter().find(|t| t.id == 3).unwrap().archived);
+        app.stop_timer(T0 + 3);
+
+        app.archive_selected = Some(3);
+        assert!(app.restore_task(3));
+        assert!(!app.state.tasks.iter().find(|t| t.id == 3).unwrap().archived);
+        assert_eq!(app.archive_selected, None);
+        assert_eq!(app.visible_done(), vec![3, 2]);
+        assert_eq!(app.visible_archived(), vec![four]);
+        assert!(!app.restore_task(3));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn search_filters_lists_case_insensitively_and_normalizes_selections() {
+        let (store, root) = temp_store("search");
+        let mut app = App::new(store, T0);
+        for text in ["Write #Spec", "Ship #Work", "Old report #Archive", "Other"] {
+            app.add_text = text.to_owned();
+            app.add_task(T0);
+        }
+        app.toggle_done(2, T0);
+        app.toggle_done(3, T0);
+        app.archive_task(3);
+        app.open_search();
+        assert!(app.search_open);
+        assert_eq!(app.focus, Focus::Search);
+        assert_eq!(app.visible_open(), vec![4, 1]);
+        assert_eq!(app.visible_done(), vec![2]);
+        assert_eq!(app.visible_archived(), vec![3]);
+        app.search_query = "   ".to_owned();
+        assert_eq!(app.visible_open(), vec![4, 1]);
+
+        app.search_query = "sPeC".to_owned();
+        assert_eq!(app.visible_open(), vec![1]);
+        assert!(app.visible_done().is_empty());
+        assert!(app.visible_archived().is_empty());
+        app.search_query = "ARCHIVE".to_owned();
+        assert_eq!(app.visible_archived(), vec![3]);
+        assert!(app.visible_done().is_empty());
+        app.search_query = "work".to_owned();
+        assert_eq!(app.visible_done(), vec![2]);
+        app.search_query = "#work".to_owned();
+        assert_eq!(app.visible_done(), vec![2]);
+        app.search_query = "zzz".to_owned();
+        assert!(app.visible_open().is_empty());
+        assert!(app.visible_done().is_empty());
+        assert!(app.visible_archived().is_empty());
+
+        app.selected = Some(4);
+        app.done_selected = Some(2);
+        app.archive_selected = Some(3);
+        app.search_query = "spec".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.done_selected, None);
+        assert_eq!(app.archive_selected, None);
+
+        app.search_query = "work".to_owned();
+        app.selected = Some(1);
+        app.done_selected = Some(99);
+        app.archive_selected = Some(3);
+        app.normalize_filtered_selection();
+        assert_eq!(app.selected, None);
+        assert_eq!(app.done_selected, Some(2));
+        assert_eq!(app.archive_selected, None);
+        assert_eq!(app.selected_open(), None);
+        assert_eq!(app.selected_archived(), None);
+        app.move_selection(1);
+        assert_eq!(app.selected, None);
+
+        app.search_query = "archive".to_owned();
+        app.selected = Some(1);
+        app.done_selected = Some(2);
+        app.archive_selected = Some(99);
+        app.normalize_filtered_selection();
+        assert_eq!(app.selected, None);
+        assert_eq!(app.done_selected, None);
+        assert_eq!(app.archive_selected, Some(3));
+        assert_eq!(app.selected_archived(), Some(3));
+        app.archive_selected = Some(3);
+        app.search_query = "work".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.archive_selected, None);
+        assert_eq!(app.selected_archived(), None);
+
+        app.search_query = "spec".to_owned();
+        app.focus = Focus::Search;
+        app.close_search();
+        assert!(!app.search_open);
+        assert!(app.search_query.is_empty());
+        assert_eq!(app.focus, Focus::None);
+        assert_eq!(app.visible_open(), vec![4, 1]);
+        assert_eq!(app.visible_done(), vec![2]);
+        assert_eq!(app.visible_archived(), vec![3]);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn slash_search_focus_isolates_typing_and_escape_precedence() {
+        let (mut app, root) = app_with_tasks("search-focus-keys");
+        app.focus = Focus::Row;
+        assert!(press(&mut app, Key::Slash, Modifiers::NONE, T0));
+        assert!(!app.search_open);
+        app.focus = Focus::Add;
+        assert!(press(&mut app, Key::Slash, Modifiers::NONE, T0));
+        assert!(!app.search_open);
+        app.focus = Focus::None;
+        key(&mut app, Key::Slash, T0);
+        assert!(app.search_open);
+        assert_eq!(app.focus, Focus::Search);
+
+        app.search_query = "sec".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.selected, Some(2));
+        for key_code in [
+            Key::A,
+            Key::D,
+            Key::E,
+            Key::L,
+            Key::T,
+            Key::S,
+            Key::F,
+            Key::Num1,
+            Key::Delete,
+            Key::Enter,
+            Key::Space,
+            Key::Slash,
+        ] {
+            assert!(
+                press(&mut app, key_code, Modifiers::NONE, T0),
+                "{key_code:?} should be edited in the search field"
+            );
+            assert_eq!(app.focus, Focus::Search);
+        }
+        assert_eq!(app.search_query, "sec");
+        assert_eq!(app.state.settings.theme, Theme::Light);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert!(app.state.tasks.iter().all(|t| !t.done));
+        assert_eq!(app.state.tasks.len(), 3);
+
+        // Tab closes the text-focus mode but keeps the open box and query.
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::Row);
+        assert!(app.search_open);
+        assert_eq!(app.search_query, "sec");
+        assert_eq!(app.selected, Some(2));
+        assert!(press(&mut app, Key::Slash, Modifiers::NONE, T0));
+        assert_eq!(app.focus, Focus::Row);
+        key(&mut app, Key::Escape, T0);
+        assert!(!app.search_open);
+        assert!(app.search_query.is_empty());
+        assert_eq!(app.focus, Focus::Row);
+
+        // Esc closes search from composer focus as well.
+        app.focus = Focus::None;
+        key(&mut app, Key::Slash, T0);
+        app.search_query = "first".to_owned();
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::Add);
+        key(&mut app, Key::Escape, T0);
+        assert!(!app.search_open);
+        assert!(app.search_query.is_empty());
+        assert_eq!(app.focus, Focus::Add);
+
+        // An inline editor owns Esc before the open search.
+        app.focus = Focus::None;
+        key(&mut app, Key::Slash, T0);
+        app.search_query = "sec".to_owned();
+        app.selected = Some(2);
+        app.focus = Focus::Row;
+        app.start_edit(2);
+        assert!(app.editing.is_some());
+        assert!(press(&mut app, Key::Escape, Modifiers::NONE, T0));
+        assert!(app.search_open);
+        assert_eq!(app.search_query, "sec");
+        assert!(app.editing.is_some());
+        app.cancel_edit();
+        key(&mut app, Key::Escape, T0);
+        assert!(!app.search_open);
+        assert!(app.search_query.is_empty());
+
+        // A pointer click leaves text focus but keeps search open.
+        app.focus = Focus::None;
+        key(&mut app, Key::Slash, T0);
+        app.search_query = "sec".to_owned();
+        let ctx = Context::default();
+        let pos = egui::pos2(10.0, 10.0);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![button(true), button(false)],
+            ..Default::default()
+        };
+        let output = ctx.run_pass(input, |ctx| {
+            app.handle_keys(ctx, T0);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(app.focus, Focus::None);
+        assert!(app.search_open);
+        assert_eq!(app.search_query, "sec");
+        cleanup(&root);
+    }
+
+    #[test]
+    fn search_forces_archive_open_and_orders_main_cycle() {
+        let (mut app, root) = app_with_tasks("search-archive-cycle");
+        app.toggle_done(2, T0);
+        assert!(app.archive_task(2));
+        app.search_open = true;
+        app.search_query = "sec".to_owned();
+        app.normalize_filtered_selection();
+        assert!(app.visible_open().is_empty());
+        assert!(app.visible_done().is_empty());
+        assert_eq!(app.visible_archived(), vec![2]);
+        assert!(!app.archive_open);
+        assert!(app.archive_fold_open());
+        assert_eq!(
+            app.focus_cycle(T0),
+            vec![
+                Focus::Add,
+                Focus::Search,
+                Focus::ArchiveFold,
+                Focus::ArchiveRow,
+                Focus::Mode,
+                Focus::Primary,
+                Focus::StatsNav,
+                Focus::FocusNav,
+                Focus::Settings,
+            ]
+        );
+        app.toggle_archive_fold();
+        assert!(!app.archive_open);
+
+        app.search_query.clear();
+        assert_eq!(app.visible_open(), vec![3, 1]);
+        assert!(app.visible_done().is_empty());
+        assert!(!app.archive_fold_open());
+        let cycle = app.focus_cycle(T0);
+        assert!(cycle.contains(&Focus::ArchiveFold));
+        assert!(!cycle.contains(&Focus::ArchiveRow));
+        app.toggle_archive_fold();
+        assert!(app.archive_open);
+        assert!(app.focus_cycle(T0).contains(&Focus::ArchiveRow));
+
+        app.selected = Some(3);
+        app.toggle_primary(T0 + 1);
+        assert!(app.timer_active());
+        let cycle = app.focus_cycle(T0 + 1);
+        assert!(cycle.contains(&Focus::ArchiveFold));
+        assert!(!cycle.contains(&Focus::ArchiveRow));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn done_row_a_archives_and_archive_rows_restore_delete_undo() {
+        let (mut app, root) = app_with_open_and_done("archive-rows-keys");
+        app.focus = Focus::None;
+        key(&mut app, Key::A, T0);
+        assert_eq!(app.focus, Focus::Add);
+
+        app.done_selected = Some(3);
+        app.done_open = true;
+        app.focus = Focus::DoneRow;
+        key(&mut app, Key::A, T0 + 1);
+        let three = app.state.tasks.iter().find(|t| t.id == 3).unwrap();
+        assert!(three.archived && three.done);
+        assert!(app.visible_done().is_empty());
+        assert_eq!(app.visible_archived(), vec![3]);
+        assert_eq!(app.focus, Focus::ArchiveFold);
+
+        key(&mut app, Key::Enter, T0 + 2);
+        app.done_open = true;
+        assert!(app.archive_open);
+        app.done_open = true;
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::ArchiveRow);
+        assert_eq!(app.archive_selected, Some(3));
+
+        key(&mut app, Key::Enter, T0 + 3);
+        let three = app.state.tasks.iter().find(|t| t.id == 3).unwrap();
+        assert!(!three.archived && three.done);
+        assert_eq!(app.done_selected, Some(3));
+        assert_eq!(app.focus, Focus::DoneRow);
+        assert_eq!(app.visible_done(), vec![3]);
+
+        assert!(app.archive_task(3));
+        app.archive_selected = Some(3);
+        app.focus = Focus::ArchiveRow;
+        key(&mut app, Key::Delete, T0 + 4);
+        assert!(app.state.tasks.iter().all(|t| t.id != 3));
+        assert!(app.undo.is_some());
+        assert!(!press(&mut app, Key::Z, Modifiers::COMMAND, T0 + 5));
+        let three = app.state.tasks.iter().find(|t| t.id == 3).unwrap();
+        assert!(three.archived && three.done);
+        assert_eq!(app.visible_archived(), vec![3]);
+        assert_eq!(app.archive_selected, Some(3));
+
+        // A running timer keeps the archive rows out of reach and unmodified.
+        app.selected = Some(2);
+        app.toggle_primary(T0 + 6);
+        assert!(app.timer_active());
+        app.focus = Focus::ArchiveRow;
+        app.archive_selected = Some(3);
+        assert!(!app.focus_cycle(T0 + 6).contains(&Focus::ArchiveRow));
+        assert!(press(&mut app, Key::Delete, Modifiers::NONE, T0 + 7));
+        assert!(app.state.tasks.iter().any(|t| t.id == 3));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn search_close_restores_selection_and_archive_delete_keeps_next_row() {
+        let (mut app, root) = app_with_tasks("search-selection-close");
+        app.open_search();
+        app.search_query = "Third".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.selected, Some(3));
+        app.search_query = "zzz".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.selected, None);
+        app.close_search();
+        assert_eq!(app.selected, Some(3));
+        assert_eq!(app.visible_open(), vec![3, 2, 1]);
+
+        app.toggle_done(2, T0);
+        app.archive_task(2);
+        app.open_search();
+        app.search_query = "Second".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.done_selected, None);
+        assert_eq!(app.archive_selected, Some(2));
+
+        app.close_search();
+        let (mut fresh, fresh_root) = app_with_open_and_done("archive-delete-selection");
+        fresh.add_text = "Four".to_owned();
+        fresh.add_task(T0);
+        let four = fresh.state.tasks[0].id;
+        fresh.toggle_done(four, T0);
+        fresh.done_open = true;
+        fresh.done_selected = Some(four);
+        fresh.focus = Focus::DoneRow;
+        key(&mut fresh, Key::A, T0 + 1);
+        assert!(fresh.visible_done().contains(&3));
+        assert_eq!(fresh.focus, Focus::DoneRow);
+        assert_eq!(fresh.done_selected, Some(3));
+        key(&mut fresh, Key::A, T0 + 2);
+        assert!(fresh.visible_done().is_empty());
+        assert_eq!(fresh.focus, Focus::ArchiveFold);
+
+        fresh.archive_open = true;
+        fresh.archive_selected = Some(four);
+        fresh.focus = Focus::ArchiveRow;
+        key(&mut fresh, Key::Delete, T0 + 3);
+        assert!(fresh.state.tasks.iter().all(|t| t.id != four));
+        assert_eq!(fresh.focus, Focus::ArchiveRow);
+        assert_eq!(fresh.archive_selected, Some(3));
+        assert!(!press(&mut fresh, Key::Z, Modifiers::COMMAND, T0 + 4));
+        let four_task = fresh.state.tasks.iter().find(|t| t.id == four).unwrap();
+        assert!(four_task.done && four_task.archived);
+        assert_eq!(fresh.archive_selected, Some(four));
+        cleanup(&fresh_root);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn filtered_search_keys_use_only_visible_rows() {
+        let (mut app, root) = app_with_tasks("search-visible-keys");
+        app.open_search();
+        app.search_query = "sec".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.visible_open(), vec![2]);
+        assert_eq!(app.selected, Some(2));
+
+        app.selected = Some(1);
+        app.focus = Focus::None;
+        for key_code in [Key::E, Key::D, Key::L, Key::Delete] {
+            let _ = press(&mut app, key_code, Modifiers::NONE, T0);
+        }
+        let _ = press(&mut app, Key::ArrowUp, Modifiers::ALT, T0);
+        let _ = press(&mut app, Key::ArrowDown, Modifiers::ALT, T0);
+        assert!(app.state.tasks.iter().all(|t| !t.done));
+        assert_eq!(app.state.tasks.len(), 3);
+        assert!(app.editing.is_none());
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+
+        app.search_query = "i".to_owned();
+        app.normalize_filtered_selection();
+        assert_eq!(app.visible_open(), vec![3, 1]);
+        app.selected = Some(3);
+        app.focus = Focus::Row;
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.selected, Some(1));
+        key(&mut app, Key::ArrowDown, T0);
+        assert_eq!(app.selected, Some(1));
+        key(&mut app, Key::ArrowUp, T0);
+        assert_eq!(app.selected, Some(3));
+
+        // Alt+Down swaps visible neighbours and leaves the hidden row between.
+        assert!(!press(&mut app, Key::ArrowDown, Modifiers::ALT, T0));
+        assert_eq!(
+            app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(app.selected, Some(3));
+
+        key(&mut app, Key::E, T0);
+        assert_eq!(app.editing.as_ref().map(|e| e.task_id), Some(3));
+        app.cancel_edit();
+        app.focus = Focus::Row;
+        key(&mut app, Key::Delete, T0);
+        assert!(app.state.tasks.iter().all(|t| t.id != 3));
+        assert_eq!(app.selected, Some(1));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn shared_undo_restores_sessions_and_tasks_and_expires() {
+        let (mut app, root) = app_with_task("session-undo");
+        crate::timer::log_manual(&mut app.state, 1, 25, T0);
+        let original_sessions = app.state.sessions.clone();
+        let original_day = app.state.day_log.clone();
+        let session_id = app.state.sessions[0].id;
+        assert!(app.delete_session(session_id, T0 + 5));
+        assert!(app.state.sessions.is_empty());
+        assert!(app.state.day_log.is_empty());
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Deleted session: 25m · Write the core")
+        );
+        assert!(matches!(
+            app.undo.as_ref(),
+            Some((UndoAction::Session { .. }, _))
+        ));
+        app.undo_last();
+        assert_eq!(app.state.sessions, original_sessions);
+        assert_eq!(app.state.day_log, original_day);
+        assert_eq!(app.state.tasks[0].logged_secs, 1500);
+        assert_eq!(app.state.sessions[0].id, session_id);
+        app.undo_last();
+        assert_eq!(app.state.sessions, original_sessions);
+
+        // A missing task and no task each get their own label.
+        let sid = app.state.sessions[0].id;
+        app.state.sessions[0].task_id = Some(999);
+        assert!(app.delete_session(sid, T0 + 6));
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Deleted session: 25m · Deleted task")
+        );
+        app.undo_last();
+        app.state.sessions[0].task_id = None;
+        assert!(app.delete_session(sid, T0 + 7));
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Deleted session: 25m · No task")
+        );
+        app.undo_last();
+        assert_eq!(app.state.sessions.len(), 1);
+
+        // The newest deletion replaces the older undo slot, and task undo
+        // still restores the exact task.
+        app.delete_task(1, T0 + 8);
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Deleted \u{201c}Write the core\u{201d}")
+        );
+        assert!(matches!(
+            app.undo.as_ref(),
+            Some((UndoAction::Task { .. }, _))
+        ));
+        app.undo_last();
+        assert_eq!(app.state.tasks.len(), 1);
+        assert_eq!(app.state.tasks[0].id, 1);
+
+        assert!(app.delete_session(sid, T0 + 10));
+        app.tick(T0 + 21);
+        assert!(app.undo.is_none());
+        app.undo_last();
+        assert!(app.state.sessions.is_empty());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn visible_session_log_orders_newest_caps_at_twenty_and_filters_range() {
+        let (store, root) = temp_store("session-log-order");
+        let now = local_ts(2026, 12, 20, 12, 0);
+        let mut app = App::new(store, now);
+        for id in 100..122u64 {
+            app.state.sessions.push(crate::model::FocusSession {
+                id,
+                day: "2026-12-20".to_owned(),
+                secs: 60,
+                task_id: None,
+                tags: Vec::new(),
+                mode: Mode::Pomodoro,
+                counted_pomodoro: false,
+                repeat_closed: false,
+            });
+        }
+        for id in 200..203u64 {
+            app.state.sessions.push(crate::model::FocusSession {
+                id,
+                day: "2026-12-19".to_owned(),
+                secs: 60,
+                task_id: None,
+                tags: Vec::new(),
+                mode: Mode::Flowtime,
+                counted_pomodoro: false,
+                repeat_closed: false,
+            });
+        }
+        app.set_stats_range(StatsRange::AllTime, now);
+        let all: Vec<u64> = app
+            .visible_session_log(now)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(all.len(), 20);
+        assert_eq!(all[0], 121);
+        assert_eq!(all[19], 102);
+        assert_eq!(app.session_log_total(now), 25);
+
+        app.set_stats_range(StatsRange::Today, now);
+        let today: Vec<u64> = app
+            .visible_session_log(now)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(today.len(), 20);
+        assert_eq!(today[0], 121);
+        assert_eq!(app.session_log_total(now), 22);
+
+        app.set_stats_range(StatsRange::SevenDays, now);
+        assert_eq!(app.session_log_total(now), 25);
+        assert_eq!(app.visible_session_log(now)[0].id, 121);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn session_task_label_resolves_live_done_archived_and_deleted_tasks() {
+        let (mut app, root) = app_with_task("session-labels");
+        for title in ["Done", "Archived"] {
+            app.add_text = title.to_owned();
+            app.add_task(T0);
+        }
+        app.state.tasks.iter_mut().find(|t| t.id == 2).unwrap().done = true;
+        {
+            let task = app.state.tasks.iter_mut().find(|t| t.id == 3).unwrap();
+            task.done = true;
+            task.archived = true;
+        }
+        assert_eq!(app.session_task_label(Some(1)), "Write the core");
+        assert_eq!(app.session_task_label(Some(2)), "Done");
+        assert_eq!(app.session_task_label(Some(3)), "Archived");
+        assert_eq!(app.session_task_label(Some(999)), "Deleted task");
+        assert_eq!(app.session_task_label(None), "No task");
+        cleanup(&root);
+    }
+
+    #[test]
+    fn stats_focus_cycle_adds_log_with_sessions_and_moves_selection() {
+        let (mut app, root) = app_with_task("stats-log-cycle");
+        let now = local_ts(2026, 12, 20, 12, 0);
+        app.open_stats(now);
+        assert_eq!(app.focus, Focus::StatsBack);
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.focus, Focus::StatsRange);
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.focus, Focus::StatsBack);
+
+        crate::timer::log_manual(&mut app.state, 1, 25, now);
+        crate::timer::log_manual(&mut app.state, 1, 60, now + 1);
+        let first_id = app.state.sessions[0].id;
+        let second_id = app.state.sessions[1].id;
+        app.open_stats(now);
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.focus, Focus::StatsRange);
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.focus, Focus::StatsLog);
+        assert_eq!(app.stats_log_selected, Some(second_id));
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.focus, Focus::StatsBack);
+        press_tab_at(&mut app, true, now);
+        assert_eq!(app.focus, Focus::StatsLog);
+
+        key(&mut app, Key::ArrowRight, now + 2);
+        key(&mut app, Key::ArrowLeft, now + 3);
+        assert_eq!(app.stats_range, StatsRange::Today);
+        assert_eq!(app.stats_log_selected, Some(second_id));
+        key(&mut app, Key::ArrowUp, now + 4);
+        assert_eq!(app.stats_log_selected, Some(second_id));
+        key(&mut app, Key::ArrowDown, now + 5);
+        assert_eq!(app.stats_log_selected, Some(first_id));
+        key(&mut app, Key::ArrowDown, now + 6);
+        assert_eq!(app.stats_log_selected, Some(first_id));
+        assert_eq!(app.selected_session(now), Some(first_id));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn session_editor_commits_valid_values_and_consumes_shortcuts() {
+        let (mut app, root) = app_with_task("session-edit");
+        let now = local_ts(2026, 12, 20, 12, 0);
+        crate::timer::log_manual(&mut app.state, 1, 25, now);
+        crate::timer::log_manual(&mut app.state, 1, 60, now + 1);
+        let first_id = app.state.sessions[0].id;
+        let second_id = app.state.sessions[1].id;
+        assert_eq!(app.state.tasks[0].logged_secs, 5100);
+        app.open_stats(now);
+        press_tab_at(&mut app, false, now);
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.stats_log_selected, Some(second_id));
+
+        app.start_session_edit(second_id);
+        assert_eq!(app.session_edit.as_ref().unwrap().text, "1h");
+        assert!(app.session_edit.as_ref().unwrap().focus_pending);
+        assert!(press(&mut app, Key::ArrowDown, Modifiers::NONE, now + 2));
+        assert!(app.session_edit.is_some());
+        assert!(press(&mut app, Key::A, Modifiers::NONE, now + 3));
+        assert!(app.session_edit.is_some());
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsLog);
+        assert_eq!(app.stats_log_selected, Some(second_id));
+
+        app.session_edit.as_mut().unwrap().text = "1h30m".to_owned();
+        key(&mut app, Key::Enter, now + 4);
+        assert!(app.session_edit.is_none());
+        let edited = app
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == second_id)
+            .unwrap();
+        assert_eq!(edited.secs, 5400);
+        assert_eq!(app.state.tasks[0].logged_secs, 6900);
+        let day = crate::model::today_key(now);
+        assert_eq!(app.state.day_log.get(&day).copied(), Some(6900));
+        let loaded = match app.store.load() {
+            LoadOutcome::Loaded(state) => state,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(
+            loaded
+                .sessions
+                .iter()
+                .find(|s| s.id == second_id)
+                .unwrap()
+                .secs,
+            5400
+        );
+
+        app.start_session_edit(second_id);
+        app.session_edit.as_mut().unwrap().text = "soon".to_owned();
+        key(&mut app, Key::Enter, now + 5);
+        assert!(app.session_edit.is_none());
+        assert_eq!(
+            app.state
+                .sessions
+                .iter()
+                .find(|s| s.id == second_id)
+                .unwrap()
+                .secs,
+            5400
+        );
+        app.start_session_edit(first_id);
+        assert_eq!(app.session_edit.as_ref().unwrap().text, "25m");
+        key(&mut app, Key::Enter, now + 6);
+        assert!(app.session_edit.is_none());
+        assert_eq!(
+            app.state
+                .sessions
+                .iter()
+                .find(|s| s.id == first_id)
+                .unwrap()
+                .secs,
+            1500
+        );
+        app.start_session_edit(first_id);
+        app.session_edit.as_mut().unwrap().text = "12m".to_owned();
+        key(&mut app, Key::Escape, now + 7);
+        assert!(app.session_edit.is_none());
+        assert_eq!(app.view, View::Stats);
+        assert_eq!(app.focus, Focus::StatsLog);
+        assert_eq!(
+            app.state
+                .sessions
+                .iter()
+                .find(|s| s.id == first_id)
+                .unwrap()
+                .secs,
+            1500
+        );
+
+        // Session edits stay available while the timer runs.
+        app.close_stats();
+        app.selected = Some(1);
+        app.toggle_primary(now + 8);
+        assert!(app.timer_active());
+        app.open_stats(now + 9);
+        app.start_session_edit(first_id);
+        app.session_edit.as_mut().unwrap().text = "30m".to_owned();
+        key(&mut app, Key::Enter, now + 10);
+        assert_eq!(
+            app.state
+                .sessions
+                .iter()
+                .find(|s| s.id == first_id)
+                .unwrap()
+                .secs,
+            1800
+        );
+        assert_eq!(app.state.day_log.get(&day).copied(), Some(7200));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn session_delete_uses_shared_undo_and_ctrl_z_restores_credit() {
+        let (mut app, root) = app_with_task("session-delete");
+        let now = local_ts(2026, 12, 20, 12, 0);
+        crate::timer::log_manual(&mut app.state, 1, 25, now);
+        let id = app.state.sessions[0].id;
+        {
+            let session = &mut app.state.sessions[0];
+            session.counted_pomodoro = true;
+        }
+        app.state.tasks[0].pomodoros = 1;
+        app.save();
+        app.open_stats(now);
+        press_tab_at(&mut app, false, now);
+        press_tab_at(&mut app, false, now);
+        assert_eq!(app.stats_log_selected, Some(id));
+
+        key(&mut app, Key::Delete, now + 1);
+        assert!(app.state.sessions.is_empty());
+        assert!(app.state.day_log.is_empty());
+        assert_eq!(app.state.tasks[0].logged_secs, 0);
+        assert_eq!(app.state.tasks[0].pomodoros, 0);
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Deleted session: 25m · Write the core")
+        );
+        assert_eq!(app.focus, Focus::StatsBack);
+
+        assert!(!press(&mut app, Key::Z, Modifiers::COMMAND, now + 2));
+        assert_eq!(app.state.sessions.len(), 1);
+        assert_eq!(app.state.sessions[0].id, id);
+        assert!(app.state.sessions[0].counted_pomodoro);
+        assert_eq!(app.state.tasks[0].logged_secs, 1500);
+        assert_eq!(app.state.tasks[0].pomodoros, 1);
+        assert_eq!(
+            app.state
+                .day_log
+                .get(&crate::model::today_key(now))
+                .copied(),
+            Some(1500)
+        );
+        assert!(app.visible_session_log(now).iter().any(|s| s.id == id));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn stats_range_changes_clamp_log_selection_to_first_visible_or_none() {
+        let (store, root) = temp_store("stats-range-clamp");
+        let now = local_ts(2026, 12, 20, 12, 0);
+        let mut app = App::new(store, now);
+        app.state.sessions = vec![
+            crate::model::FocusSession {
+                id: 1,
+                day: "2026-12-01".to_owned(),
+                secs: 60,
+                task_id: None,
+                tags: Vec::new(),
+                mode: Mode::Pomodoro,
+                counted_pomodoro: false,
+                repeat_closed: false,
+            },
+            crate::model::FocusSession {
+                id: 2,
+                day: "2026-12-20".to_owned(),
+                secs: 60,
+                task_id: None,
+                tags: Vec::new(),
+                mode: Mode::Pomodoro,
+                counted_pomodoro: false,
+                repeat_closed: false,
+            },
+        ];
+        app.state.next_session_id = 3;
+        app.set_stats_range(StatsRange::AllTime, now);
+        app.stats_log_selected = Some(1);
+        app.set_stats_range(StatsRange::Today, now);
+        assert_eq!(app.stats_log_selected, Some(2));
+
+        app.set_stats_range(StatsRange::AllTime, now);
+        app.stats_log_selected = Some(1);
+        app.next_stats_range(1, now);
+        assert_eq!(app.stats_range, StatsRange::Today);
+        assert_eq!(app.stats_log_selected, Some(2));
+
+        let (store, root2) = temp_store("stats-range-empty");
+        let mut empty = App::new(store, now);
+        empty.state.sessions = vec![crate::model::FocusSession {
+            id: 9,
+            day: "2026-12-01".to_owned(),
+            secs: 60,
+            task_id: None,
+            tags: Vec::new(),
+            mode: Mode::Pomodoro,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        }];
+        empty.set_stats_range(StatsRange::AllTime, now);
+        empty.stats_log_selected = Some(9);
+        empty.set_stats_range(StatsRange::Today, now);
+        assert_eq!(empty.stats_log_selected, None);
+        cleanup(&root);
+        cleanup(&root2);
     }
 
     #[test]
@@ -2393,7 +4378,7 @@ mod tests {
             app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
             vec![3, 1]
         );
-        app.undo_delete();
+        app.undo_last();
         assert_eq!(
             app.state.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
             vec![3, 2, 1]
@@ -2402,8 +4387,8 @@ mod tests {
         // After the window passes, the snapshot is gone.
         app.delete_task(2, T0 + 2);
         app.tick(T0 + 13);
-        assert!(app.undo_delete.is_none());
-        app.undo_delete();
+        assert!(app.undo.is_none());
+        app.undo_last();
         assert_eq!(app.state.tasks.len(), 2);
         cleanup(&root);
     }
@@ -2451,6 +4436,12 @@ mod tests {
             pomodoros: 2,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         app.state.tasks.push(Task {
             id: 2,
@@ -2461,6 +4452,12 @@ mod tests {
             pomodoros: 0,
             tags: Vec::new(),
             estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
         });
         app.state.next_id = 3;
         app.selected = Some(2);
@@ -2819,6 +4816,23 @@ mod tests {
     }
 
     #[test]
+    fn undo_accepts_winit_linux_ctrl_and_command_modifiers() {
+        let (mut app, root) = app_with_tasks("winit-modifiers");
+        let id = app.state.tasks[0].id;
+        app.delete_task(id, T0);
+        assert_eq!(app.state.tasks.len(), 2);
+        let winit_ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        assert!(!press(&mut app, Key::Z, winit_ctrl, T0 + 1));
+        assert_eq!(app.state.tasks.len(), 3);
+        assert!(app.state.tasks.iter().any(|t| t.id == id));
+        cleanup(&root);
+    }
+
+    #[test]
     fn global_b_takes_due_flowtime_break_and_s_skips_break() {
         let (store, root) = temp_store("flow-break");
         let mut app = App::new(store, T0);
@@ -2960,6 +4974,19 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         app.focus = Focus::Row;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.apply_focus(ctx);
+            assert_eq!(ctx.memory(|m| m.focused()), None);
+        });
+        output.drop_without_applying_deltas();
+        app.search_open = true;
+        app.focus = Focus::Search;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.apply_focus(ctx);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(search_id()));
+        });
+        output.drop_without_applying_deltas();
+        app.search_open = false;
         let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
             app.apply_focus(ctx);
             assert_eq!(ctx.memory(|m| m.focused()), None);
@@ -3120,7 +5147,7 @@ mod tests {
         assert_eq!(app.focus, Focus::SettingsBack);
 
         let mut seen = Vec::new();
-        for _ in 0..9 {
+        for _ in 0..10 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -3131,6 +5158,7 @@ mod tests {
                 Focus::SettingsMotion,
                 Focus::SettingsSound,
                 Focus::SettingsNotifications,
+                Focus::SettingsIdle,
                 Focus::SettingsGoal,
                 Focus::SettingsCopy,
                 Focus::SettingsExport,
@@ -3206,6 +5234,28 @@ mod tests {
         key(&mut app, Key::Enter, T0 + 21);
         assert_eq!(app.view, View::Settings);
         assert_eq!(app.focus, Focus::SettingsBack);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn daily_goal_presets_steps_and_clamps_in_persisted_state() {
+        let (mut app, root) = app_with_task("daily-goal");
+        app.open_settings(T0);
+        app.set_daily_goal(120);
+        assert_eq!(app.state.settings.daily_goal_mins, 120);
+        app.focus = Focus::SettingsGoal;
+        key(&mut app, Key::ArrowRight, T0 + 1);
+        assert_eq!(app.state.settings.daily_goal_mins, 150);
+        key(&mut app, Key::ArrowLeft, T0 + 2);
+        key(&mut app, Key::ArrowLeft, T0 + 3);
+        assert_eq!(app.state.settings.daily_goal_mins, 90);
+        key(&mut app, Key::Enter, T0 + 4);
+        assert_eq!(app.state.settings.daily_goal_mins, 120);
+        app.set_daily_goal(9999);
+        assert_eq!(app.state.settings.daily_goal_mins, 720);
+        app.set_daily_goal(0);
+        assert_eq!(app.state.settings.daily_goal_mins, 0);
+        assert!(matches!(app.store.load(), LoadOutcome::Loaded(ref s) if s == &app.state));
         cleanup(&root);
     }
 
@@ -3641,7 +5691,7 @@ mod tests {
         assert_eq!(app.stats_range, StatsRange::Today);
 
         app.open_stats(T0 + 11);
-        app.set_stats_range(StatsRange::AllTime);
+        app.set_stats_range(StatsRange::AllTime, T0 + 11);
         assert_eq!(app.stats_range, StatsRange::AllTime);
         key(&mut app, Key::Enter, T0 + 12);
         assert_eq!(app.view, View::Main);
@@ -3879,6 +5929,83 @@ mod tests {
             assert_eq!(app.selected, Some(1));
             assert!(app.editing.is_none());
         }
+        cleanup(&root);
+    }
+
+    #[test]
+    fn import_clears_previous_undo_and_export_refuses_live_save_lookalikes() {
+        let (mut app, root) = app_with_task("import-undo");
+        let export_path = root.join("snapshot.json");
+        app.export_to(&export_path, T0);
+
+        app.add_text = "Delete me".to_owned();
+        app.add_task(T0 + 1);
+        let deleted_id = app.state.tasks[0].id;
+        app.delete_task(deleted_id, T0 + 2);
+        assert!(app.undo.is_some());
+
+        app.prepare_import(export_path);
+        app.confirm_import(T0 + 3);
+        assert!(app.undo.is_none());
+        app.undo_last();
+        assert_eq!(app.state.tasks.len(), 1);
+        assert_eq!(app.state.tasks[0].title, "Write the core");
+
+        let before = std::fs::read(&app.store.path).unwrap();
+        let traversal = root.join("missing").join("..").join("state.json");
+        app.export_to(&traversal, T0 + 4);
+        assert!(matches!(
+            app.transfer_status,
+            Some(TransferStatus::Err(ref text)) if text.contains("state.json")
+        ));
+        assert_eq!(std::fs::read(&app.store.path).unwrap(), before);
+        assert!(!root.join("missing").exists());
+
+        #[cfg(unix)]
+        {
+            let link = root.join("link.json");
+            std::os::unix::fs::symlink(&app.store.path, &link).unwrap();
+            app.export_to(&link, T0 + 5);
+            assert!(matches!(
+                app.transfer_status,
+                Some(TransferStatus::Err(ref text)) if text.contains("state.json")
+            ));
+            assert_eq!(std::fs::read(&app.store.path).unwrap(), before);
+        }
+        cleanup(&root);
+    }
+
+    #[test]
+    fn add_task_never_reuses_a_saturated_imported_id() {
+        let (store, root) = temp_store("saturated-ids");
+        let mut app = App::new(store, T0);
+        app.state.tasks.push(Task {
+            id: u64::MAX - 1,
+            title: "Existing".to_owned(),
+            done: false,
+            created_at: T0,
+            logged_secs: 0,
+            pomodoros: 0,
+            tags: Vec::new(),
+            estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
+        });
+        app.state.next_id = u64::MAX;
+        app.add_text = "Last id".to_owned();
+        app.add_task(T0 + 1);
+        assert_eq!(app.state.tasks[0].id, u64::MAX);
+        app.add_text = "No ids left".to_owned();
+        app.add_task(T0 + 2);
+        let mut ids: Vec<u64> = app.state.tasks.iter().map(|task| task.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), app.state.tasks.len());
+        assert_eq!(app.state.tasks.len(), 2);
         cleanup(&root);
     }
 }

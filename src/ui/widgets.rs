@@ -8,6 +8,9 @@ use egui::{
 use crate::motion;
 use crate::theme::{clock, font, mono, Palette, Weight};
 
+pub(crate) const CORNER: u8 = 2;
+const HATCH_SPACING: f32 = 5.0;
+
 pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> (Rect, Response) {
     if enabled {
         ui.allocate_exact_size(size, sense)
@@ -148,7 +151,7 @@ pub fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, p: &Palette) 
     let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
 
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(CORNER);
     let (fill, stroke, text_color) = match kind {
         Kind::Primary => {
             if enabled {
@@ -179,7 +182,7 @@ pub fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, p: &Palette) 
     if stroke.width > 0.0 {
         painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
     }
-    let shift = if pressed { 1.0 } else { 0.0 };
+    let shift = press_t;
     painter.text(
         rect.center() + Vec2::new(0.0, shift),
         Align2::CENTER_CENTER,
@@ -207,7 +210,7 @@ pub fn checkbox(ui: &mut Ui, checked: bool, enabled: bool, p: &Palette, label: &
     let pressed = enabled && response.is_pointer_button_down_on();
     let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
     let painter = ui.painter();
-    let radius = CornerRadius::same(2);
+    let radius = CornerRadius::same(CORNER);
     let (fill, mark) = checkbox_colors(checked, enabled, hover_t, press_t, p);
 
     if checked {
@@ -264,11 +267,11 @@ pub fn segment_sized(
     let (fill, text_color) = segment_colors(active, hover_t, press_t, enabled, p);
 
     if active {
-        painter.rect_filled(inner, CornerRadius::same(4), fill);
+        painter.rect_filled(inner, CornerRadius::same(CORNER), fill);
     } else if enabled {
         let t = hover_t.max(press_t);
         if t > 0.0 {
-            painter.rect_filled(inner, CornerRadius::same(4), overlay(p.surface, t));
+            painter.rect_filled(inner, CornerRadius::same(CORNER), overlay(p.surface, t));
         }
     }
     let weight = if active {
@@ -299,7 +302,7 @@ pub(crate) fn segmented_track(
 ) -> (Rect, Option<usize>) {
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let painter = ui.painter();
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(CORNER);
     painter.rect_stroke(
         track_rect,
         radius,
@@ -476,6 +479,46 @@ pub fn text_button(
     }
 }
 
+fn hatch_lines(rect: Rect) -> Vec<[Pos2; 2]> {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Vec::new();
+    }
+    let height = rect.height();
+    let mut lines = Vec::new();
+    let mut offset = -height;
+    while offset < rect.width() {
+        lines.push([
+            Pos2::new(rect.left() + offset, rect.bottom()),
+            Pos2::new(rect.left() + offset + height, rect.top()),
+        ]);
+        offset += HATCH_SPACING;
+    }
+    lines
+}
+
+pub(crate) fn paint_hatch(painter: &Painter, rect: Rect, p: &Palette) {
+    let lines = hatch_lines(rect);
+    if lines.is_empty() {
+        return;
+    }
+    let clip = painter.with_clip_rect(rect);
+    let stroke = Stroke::new(1.0, p.ink_muted);
+    for [start, end] in lines {
+        clip.line_segment([start, end], stroke);
+    }
+}
+
+pub(crate) fn hatch_swatch(painter: &Painter, rect: Rect, p: &Palette) {
+    painter.rect_filled(rect, CornerRadius::same(CORNER), p.line);
+    paint_hatch(painter, rect, p);
+}
+
+pub(crate) fn hatch_tile(ui: &mut Ui, size: f32, p: &Palette) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    hatch_swatch(ui.painter(), rect, p);
+    rect
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,6 +553,19 @@ mod tests {
             });
         });
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn hatch_lines_follow_5px_diagonal_grid() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(10.0, 10.0));
+        let lines = hatch_lines(rect);
+        assert_eq!(lines.len(), 4);
+        for (index, [a, b]) in lines.iter().enumerate() {
+            let offset = -10.0 + 5.0 * index as f32;
+            assert_eq!(*a, Pos2::new(10.0 + offset, 30.0));
+            assert_eq!(*b, Pos2::new(20.0 + offset, 20.0));
+        }
+        assert!(hatch_lines(Rect::from_min_size(Pos2::ZERO, Vec2::ZERO)).is_empty());
     }
 
     #[test]
