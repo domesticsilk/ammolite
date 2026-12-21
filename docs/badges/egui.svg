@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="181" height="40" viewBox="0 0 181 40" role="img" aria-labelledby="title">
+  <title id="title">UI: egui / eframe</title>
+  <g shape-rendering="crispEdges">
+    <rect width="181" height="40" rx="2" fill="#1E1C18"/>
+    <path d="M47 0h134v40h-134z" fill="#586B54"/>
+    <path d="M47 0v40" stroke="#F2EDE4" stroke-opacity=".28"/>
+  </g>
+  <g font-family="Instrument Sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="600" text-anchor="middle">
+    <text x="23.5" y="25" fill="#F2EDE4">UI</text>
+    <text x="114.0" y="25" fill="#F7F5EE">egui / eframe</text>
+  </g>
+</svg>

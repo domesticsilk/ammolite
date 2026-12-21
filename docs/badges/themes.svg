@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="203" height="40" viewBox="0 0 203 40" role="img" aria-labelledby="title">
+  <title id="title">Themes: 124 built-in</title>
+  <g shape-rendering="crispEdges">
+    <rect width="203" height="40" rx="2" fill="#1E1C18"/>
+    <path d="M76 0h127v40h-127z" fill="#C94518"/>
+    <path d="M76 0v40" stroke="#F2EDE4" stroke-opacity=".28"/>
+  </g>
+  <g font-family="Instrument Sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="600" text-anchor="middle">
+    <text x="38.0" y="25" fill="#F2EDE4">Themes</text>
+    <text x="139.5" y="25" fill="#FFF9F0">124 built-in</text>
+  </g>
+</svg>
