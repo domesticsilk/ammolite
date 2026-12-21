@@ -178,6 +178,14 @@ pub enum Repeat {
     Monthly,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChecklistItem {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: u64,
@@ -203,6 +211,40 @@ pub struct Task {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminded_for: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checklist: Vec<ChecklistItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<i64>,
+}
+
+impl Task {
+    pub fn sanitize_details(&mut self) {
+        self.notes = self
+            .notes
+            .chars()
+            .take(crate::tags::MAX_NOTES_CHARS)
+            .collect();
+        let mut items = Vec::new();
+        for mut item in self.checklist.drain(..) {
+            let text: String = item
+                .text
+                .trim()
+                .chars()
+                .take(crate::tags::MAX_CHECKLIST_ITEM_CHARS)
+                .collect();
+            if text.is_empty() {
+                continue;
+            }
+            item.text = text;
+            items.push(item);
+            if items.len() >= crate::tags::MAX_CHECKLIST_ITEMS {
+                break;
+            }
+        }
+        self.checklist = items;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +276,42 @@ pub struct Settings {
     /// Daily focus goal in minutes; 0 means no goal.
     pub daily_goal_mins: u32,
     pub idle_pause: bool,
+    #[serde(default = "default_pomodoro_work")]
+    pub pomodoro_work_mins: u32,
+    #[serde(default = "default_pomodoro_short_break")]
+    pub pomodoro_short_break_mins: u32,
+    #[serde(default = "default_pomodoro_long_break")]
+    pub pomodoro_long_break_mins: u32,
+    #[serde(default = "default_pomodoro_cycle")]
+    pub pomodoro_cycle: u32,
+    #[serde(default = "default_true")]
+    pub auto_start_breaks: bool,
+    #[serde(default)]
+    pub auto_start_focus: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub launch_at_login: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_pomodoro_work() -> u32 {
+    25
+}
+
+fn default_pomodoro_short_break() -> u32 {
+    5
+}
+
+fn default_pomodoro_long_break() -> u32 {
+    15
+}
+
+fn default_pomodoro_cycle() -> u32 {
+    4
 }
 
 impl Default for Settings {
@@ -247,6 +325,14 @@ impl Default for Settings {
             notifications: true,
             daily_goal_mins: 0,
             idle_pause: true,
+            pomodoro_work_mins: default_pomodoro_work(),
+            pomodoro_short_break_mins: default_pomodoro_short_break(),
+            pomodoro_long_break_mins: default_pomodoro_long_break(),
+            pomodoro_cycle: default_pomodoro_cycle(),
+            auto_start_breaks: true,
+            auto_start_focus: false,
+            close_to_tray: true,
+            launch_at_login: false,
         }
     }
 }
@@ -286,6 +372,36 @@ impl Default for StateFile {
 }
 
 impl StateFile {
+    pub fn normalize_loaded(&mut self) {
+        use crate::timer::{self, COUNTDOWN_MAX, COUNTDOWN_MIN};
+        self.settings.countdown_secs = self
+            .settings
+            .countdown_secs
+            .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX);
+        self.settings.daily_goal_mins = self.settings.daily_goal_mins.min(720);
+        self.settings.pomodoro_work_mins = self
+            .settings
+            .pomodoro_work_mins
+            .clamp(timer::POMODORO_WORK_MIN_MINS, timer::POMODORO_WORK_MAX_MINS);
+        self.settings.pomodoro_short_break_mins = self.settings.pomodoro_short_break_mins.clamp(
+            timer::POMODORO_SHORT_MIN_MINS,
+            timer::POMODORO_SHORT_MAX_MINS,
+        );
+        self.settings.pomodoro_long_break_mins = self
+            .settings
+            .pomodoro_long_break_mins
+            .clamp(timer::POMODORO_LONG_MIN_MINS, timer::POMODORO_LONG_MAX_MINS);
+        self.settings.pomodoro_cycle = self
+            .settings
+            .pomodoro_cycle
+            .clamp(timer::POMODORO_CYCLE_MIN, timer::POMODORO_CYCLE_MAX);
+        for task in &mut self.tasks {
+            task.sanitize_details();
+        }
+        self.timer.cycle_done = self.timer.cycle_done.min(self.settings.pomodoro_cycle);
+        timer::refresh_idle_pomodoro(self);
+    }
+
     /// Give every legacy or duplicate session id a fresh unique id and raise
     /// `next_session_id` past every id. Returns whether anything changed.
     pub fn normalize_session_ids(&mut self) -> Result<bool, String> {
@@ -394,7 +510,10 @@ impl Store {
             Ok(bytes) => match serde_json::from_slice::<StateFile>(&bytes) {
                 Ok(mut state) if state.version == STATE_VERSION => {
                     match state.normalize_session_ids() {
-                        Ok(_) => LoadOutcome::Loaded(state),
+                        Ok(_) => {
+                            state.normalize_loaded();
+                            LoadOutcome::Loaded(state)
+                        }
                         Err(_) => self.recover(),
                     }
                 }
@@ -556,6 +675,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         state.next_id = 2;
         state.day_log.insert("2026-02-10".to_owned(), 90);
@@ -598,6 +720,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         let mut value = serde_json::to_value(&state).unwrap();
         value["settings"]
@@ -651,6 +776,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         state.tasks.push(Task {
             id: 2,
@@ -667,6 +795,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         state.sessions.push(FocusSession {
             day: "2026-02-10".to_owned(),
@@ -843,6 +974,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         state.sessions.push(FocusSession {
             id: 7,
@@ -1034,6 +1168,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         fresh.next_id = 2;
         store.save(&fresh).unwrap();
@@ -1073,6 +1210,65 @@ mod tests {
         assert_eq!(std::fs::read(&store.backup_path).unwrap(), cut);
 
         cleanup(&root);
+    }
+
+    #[test]
+    fn normalize_loaded_clamps_new_settings_and_task_details() {
+        let mut state = StateFile::default();
+        state.settings.pomodoro_work_mins = 999;
+        state.settings.pomodoro_short_break_mins = 0;
+        state.settings.pomodoro_long_break_mins = 999;
+        state.settings.pomodoro_cycle = 0;
+        state.timer.cycle_done = 9;
+        let mut task = Task {
+            id: 1,
+            title: "Details".to_owned(),
+            done: false,
+            created_at: 0,
+            logged_secs: 0,
+            pomodoros: 0,
+            tags: Vec::new(),
+            estimate_mins: None,
+            due: None,
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived: false,
+            reminded_for: None,
+            notes: "n".repeat(crate::tags::MAX_NOTES_CHARS + 50),
+            checklist: vec![ChecklistItem {
+                text: "   ".to_owned(),
+                done: false,
+            }],
+            snoozed_until: Some(1_700_000_600),
+        };
+        for index in 0..30 {
+            task.checklist.push(ChecklistItem {
+                text: format!("  {index} {}", "x".repeat(200)),
+                done: index % 2 == 0,
+            });
+        }
+        state.tasks.push(task);
+        state.normalize_loaded();
+
+        assert_eq!(state.settings.pomodoro_work_mins, 120);
+        assert_eq!(state.settings.pomodoro_short_break_mins, 1);
+        assert_eq!(state.settings.pomodoro_long_break_mins, 120);
+        assert_eq!(state.settings.pomodoro_cycle, 1);
+        assert_eq!(state.timer.cycle_done, 1);
+        assert_eq!(state.timer.target_secs, 120 * 60);
+        let task = &state.tasks[0];
+        assert_eq!(task.notes.chars().count(), crate::tags::MAX_NOTES_CHARS);
+        assert_eq!(task.checklist.len(), crate::tags::MAX_CHECKLIST_ITEMS);
+        assert_eq!(
+            task.checklist[0].text.chars().count(),
+            crate::tags::MAX_CHECKLIST_ITEM_CHARS
+        );
+        assert!(task
+            .checklist
+            .iter()
+            .all(|item| !item.text.trim().is_empty()));
+        assert_eq!(task.snoozed_until, Some(1_700_000_600));
     }
 
     #[test]

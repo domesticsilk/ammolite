@@ -40,6 +40,43 @@ pub fn progress(start: f64, now: f64, secs: f32, reduced: bool) -> f32 {
     cubic_out(t)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tween {
+    pub from: f32,
+    pub to: f32,
+    pub start: f64,
+}
+
+pub fn update_tween(prev: Option<Tween>, target: f32, now: f64, secs: f32, reduced: bool) -> Tween {
+    if reduced {
+        return Tween {
+            from: target,
+            to: target,
+            start: now,
+        };
+    }
+    match prev {
+        None => Tween {
+            from: target,
+            to: target,
+            start: now,
+        },
+        Some(prev) if prev.to == target => prev,
+        Some(prev) => Tween {
+            from: tween_sample(prev, now, secs, reduced),
+            to: target,
+            start: now,
+        },
+    }
+}
+
+pub fn tween_sample(tween: Tween, now: f64, secs: f32, reduced: bool) -> f32 {
+    if reduced || tween.from == tween.to {
+        return tween.to;
+    }
+    tween.from + (tween.to - tween.from) * progress(tween.start, now, secs, false)
+}
+
 pub fn mix_state(
     rest: Color32,
     hover: Color32,
@@ -142,7 +179,11 @@ pub fn update_tick(
 }
 
 pub fn tick_sample(transition: TickTransition, now: f64, reduced: bool) -> (f32, f32, f32) {
-    let p = progress(transition.start, now, STANDARD, reduced);
+    let p = if reduced || !transition.start.is_finite() {
+        1.0
+    } else {
+        cubic_in_out(((now - transition.start) / STANDARD as f64).clamp(0.0, 1.0) as f32)
+    };
     let ring = transition.from_ring + (transition.to_ring - transition.from_ring) * p;
     let seconds = transition.from_seconds + (transition.to_seconds - transition.from_seconds) * p;
     (ring, seconds, p)
@@ -267,5 +308,79 @@ mod tests {
         let changed = update_tick(Some(first), 8, 101, 0.5, 0.6, 14.0);
         assert_eq!(changed.start, f64::NEG_INFINITY);
         assert_eq!(tick_sample(changed, 14.0, false), (0.5, 0.6, 1.0));
+    }
+
+    #[test]
+    fn tween_snaps_first_target_and_interpolates_changes() {
+        let first = update_tween(None, 4.0, 1.0, STANDARD, false);
+        assert_eq!(
+            first,
+            Tween {
+                from: 4.0,
+                to: 4.0,
+                start: 1.0
+            }
+        );
+        assert_eq!(tween_sample(first, 1.0, STANDARD, false), 4.0);
+
+        let moved = update_tween(Some(first), 10.0, 2.0, STANDARD, false);
+        assert_eq!(moved.from, 4.0);
+        assert_eq!(moved.to, 10.0);
+        assert_eq!(moved.start, 2.0);
+        assert_eq!(tween_sample(moved, 2.0, STANDARD, false), 4.0);
+        assert_eq!(
+            tween_sample(moved, 2.0 + STANDARD as f64, STANDARD, false),
+            10.0
+        );
+        let mid = tween_sample(moved, 2.0 + STANDARD as f64 / 2.0, STANDARD, false);
+        assert!(mid > 7.0 && mid < 10.0, "mid {mid}");
+    }
+
+    #[test]
+    fn tween_retargets_from_current_value_without_jump() {
+        let first = update_tween(None, 0.0, 5.0, STANDARD, false);
+        let moving = update_tween(Some(first), 10.0, 5.0, STANDARD, false);
+        let mid_t = 5.0 + STANDARD as f64 / 2.0;
+        let current = tween_sample(moving, mid_t, STANDARD, false);
+        let retarget = update_tween(Some(moving), 0.0, mid_t, STANDARD, false);
+        assert_eq!(retarget.to, 0.0);
+        assert_eq!(retarget.start, mid_t);
+        assert!((retarget.from - current).abs() < 1e-5);
+        assert!((tween_sample(retarget, mid_t, STANDARD, false) - current).abs() < 1e-5);
+        assert_eq!(
+            tween_sample(retarget, mid_t + STANDARD as f64, STANDARD, false),
+            0.0
+        );
+    }
+
+    #[test]
+    fn tween_reduced_and_repeated_targets_are_exact() {
+        let first = update_tween(None, 4.0, 1.0, STANDARD, false);
+        assert_eq!(update_tween(Some(first), 4.0, 9.0, STANDARD, false), first);
+        let reduced = update_tween(Some(first), 10.0, 2.0, STANDARD, true);
+        assert_eq!(
+            reduced,
+            Tween {
+                from: 10.0,
+                to: 10.0,
+                start: 2.0
+            }
+        );
+        let moved = update_tween(Some(first), 10.0, 2.0, STANDARD, false);
+        assert_eq!(tween_sample(moved, 2.0, STANDARD, true), 10.0);
+        assert_eq!(
+            tween_sample(moved, 2.0 + STANDARD as f64, STANDARD, false),
+            10.0
+        );
+    }
+
+    #[test]
+    fn tick_glide_eases_in_and_out() {
+        let first = update_tick(None, 7, 100, 0.1, 0.2, 10.0);
+        let next = update_tick(Some(first), 7, 101, 0.2, 0.3, 11.0);
+        let mid = tick_sample(next, 11.0 + STANDARD as f64 / 2.0, false);
+        assert!((mid.0 - 0.15).abs() < 1e-5, "ring {}", mid.0);
+        assert!((mid.1 - 0.25).abs() < 1e-5, "seconds {}", mid.1);
+        assert!((mid.2 - 0.5).abs() < 1e-5, "progress {}", mid.2);
     }
 }

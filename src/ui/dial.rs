@@ -346,14 +346,18 @@ pub(crate) fn dial_with_line(
     let max_text_width = (2.0 * (radius_inner - 19.0)).max(24.0);
     let size = widgets::fit_clock_size(ui, &clock, 72.0, 20.0, max_text_width);
     let clock_layout = widgets::TabularClock::layout(painter, &clock, size, p.ink);
-    let digit_center = Pos2::new(center.x, center.y - 10.0);
-    let digit_rect = Align2::CENTER_CENTER.anchor_size(digit_center, clock_layout.size);
-    clock_layout.paint(painter, digit_rect.min, p.ink);
 
     let (line, line_color) = match line_override {
         Some((text, color)) => (text.to_owned(), color),
         None => default_line(timer, now, p),
     };
+    let digit_center = Pos2::new(
+        center.x,
+        center.y - if line.is_empty() { 0.0 } else { 10.0 },
+    );
+    let digit_rect = Align2::CENTER_CENTER.anchor_size(digit_center, clock_layout.size);
+    clock_layout.paint(painter, digit_rect.min, p.ink);
+
     if !line.is_empty() {
         painter.text(
             Pos2::new(center.x, center.y + 28.0),
@@ -490,6 +494,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         s.next_id = 2;
         s

@@ -9,13 +9,15 @@ pub enum StatsRange {
     #[default]
     Today,
     SevenDays,
+    ThirtyDays,
     AllTime,
 }
 
 impl StatsRange {
-    pub const ALL: [StatsRange; 3] = [
+    pub const ALL: [StatsRange; 4] = [
         StatsRange::Today,
         StatsRange::SevenDays,
+        StatsRange::ThirtyDays,
         StatsRange::AllTime,
     ];
 
@@ -23,13 +25,14 @@ impl StatsRange {
         match self {
             StatsRange::Today => "Today",
             StatsRange::SevenDays => "7 days",
+            StatsRange::ThirtyDays => "30 days",
             StatsRange::AllTime => "All time",
         }
     }
 
     pub fn adjacent(self, delta: i32) -> StatsRange {
         let index = self as i32;
-        StatsRange::ALL[(index + delta).rem_euclid(3) as usize]
+        StatsRange::ALL[(index + delta).rem_euclid(StatsRange::ALL.len() as i32) as usize]
     }
 }
 
@@ -77,6 +80,7 @@ pub fn range_days(range: StatsRange, now: i64) -> Option<BTreeSet<String>> {
     let days = match range {
         StatsRange::Today => 1,
         StatsRange::SevenDays => 7,
+        StatsRange::ThirtyDays => 30,
         StatsRange::AllTime => return None,
     };
     Some(
@@ -140,6 +144,166 @@ pub fn summarize(state: &StateFile, range: StatsRange, now: i64) -> StatsSummary
         overlap,
         legacy: legacy_secs > 0,
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Highlights {
+    pub previous_secs: Option<u64>,
+    pub best_day: Option<DayBar>,
+    pub active_days: usize,
+    pub average_secs: u64,
+    pub current_streak: usize,
+    pub longest_streak: usize,
+    pub pomodoros: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopTaskRow {
+    pub label: String,
+    pub secs: u64,
+}
+
+fn previous_day_keys(range: StatsRange, now: i64) -> Option<BTreeSet<String>> {
+    let today = local_date(now);
+    let (recent_back, older_back) = match range {
+        StatsRange::Today => (1, 1),
+        StatsRange::SevenDays => (7, 13),
+        StatsRange::ThirtyDays => (30, 59),
+        StatsRange::AllTime => return None,
+    };
+    Some(
+        (recent_back..=older_back)
+            .map(|back| day_key(today - Duration::days(back)))
+            .collect(),
+    )
+}
+
+fn parse_day(day: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()
+}
+
+pub fn highlights(state: &StateFile, range: StatsRange, now: i64) -> Highlights {
+    let days = range_days(range, now);
+    let in_range = |day: &str| match &days {
+        Some(set) => set.contains(day),
+        None => true,
+    };
+    let previous_secs = previous_day_keys(range, now).map(|previous| {
+        state
+            .day_log
+            .iter()
+            .filter(|(day, _)| previous.contains(day.as_str()))
+            .fold(0u64, |total, (_, &secs)| total.saturating_add(secs))
+    });
+
+    let mut general_secs = 0u64;
+    let mut active_days = 0usize;
+    let mut best: Option<(NaiveDate, &str, u64)> = None;
+    let mut active_dates: BTreeSet<NaiveDate> = BTreeSet::new();
+    for (day, &secs) in &state.day_log {
+        if secs == 0 {
+            continue;
+        }
+        let Some(date) = parse_day(day) else {
+            continue;
+        };
+        active_dates.insert(date);
+        if !in_range(day) {
+            continue;
+        }
+        general_secs = general_secs.saturating_add(secs);
+        active_days = active_days.saturating_add(1);
+        let better = match best {
+            None => true,
+            Some((best_date, _, best_secs)) => {
+                secs > best_secs || (secs == best_secs && date > best_date)
+            }
+        };
+        if better {
+            best = Some((date, day.as_str(), secs));
+        }
+    }
+
+    let today = local_date(now);
+    let yesterday = today - Duration::days(1);
+    let mut cursor = if active_dates.contains(&today) {
+        Some(today)
+    } else {
+        active_dates.contains(&yesterday).then_some(yesterday)
+    };
+    let mut current_streak = 0usize;
+    while let Some(date) = cursor {
+        if !active_dates.contains(&date) {
+            break;
+        }
+        current_streak = current_streak.saturating_add(1);
+        cursor = date.pred_opt();
+    }
+
+    let mut longest_streak = 0usize;
+    let mut run = 0usize;
+    let mut previous_date: Option<NaiveDate> = None;
+    for &date in &active_dates {
+        run = match previous_date {
+            Some(previous) if previous.succ_opt() == Some(date) => run.saturating_add(1),
+            _ => 1,
+        };
+        longest_streak = longest_streak.max(run);
+        previous_date = Some(date);
+    }
+
+    let pomodoros = state
+        .sessions
+        .iter()
+        .filter(|session| session.counted_pomodoro && in_range(&session.day))
+        .count();
+    let average_secs = if active_days > 0 {
+        general_secs / active_days as u64
+    } else {
+        0
+    };
+
+    Highlights {
+        previous_secs,
+        best_day: best.map(|(_, day, secs)| DayBar {
+            day: day.to_owned(),
+            secs,
+        }),
+        active_days,
+        average_secs,
+        current_streak,
+        longest_streak,
+        pomodoros,
+    }
+}
+
+pub fn top_tasks(state: &StateFile, range: StatsRange, now: i64, limit: usize) -> Vec<TopTaskRow> {
+    let days = range_days(range, now);
+    let in_range = |day: &str| days.as_ref().is_none_or(|set| set.contains(day));
+    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    for session in &state.sessions {
+        if session.secs == 0 || !in_range(&session.day) {
+            continue;
+        }
+        let label = match session.task_id {
+            None => NO_TASK_LABEL,
+            Some(id) => state
+                .tasks
+                .iter()
+                .find(|task| task.id == id)
+                .map(|task| task.title.as_str())
+                .unwrap_or(DELETED_TASK_LABEL),
+        };
+        let entry = totals.entry(label.to_owned()).or_insert(0);
+        *entry = entry.saturating_add(session.secs);
+    }
+    let mut rows: Vec<TopTaskRow> = totals
+        .into_iter()
+        .map(|(label, secs)| TopTaskRow { label, secs })
+        .collect();
+    rows.sort_by(|a, b| b.secs.cmp(&a.secs).then_with(|| a.label.cmp(&b.label)));
+    rows.truncate(limit);
+    rows
 }
 
 pub const HEATMAP_WEEKS: usize = 53;
@@ -487,6 +651,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         }
     }
 
@@ -531,14 +698,16 @@ mod tests {
     fn range_labels_and_adjacent_wrap() {
         assert_eq!(
             StatsRange::ALL.map(StatsRange::label),
-            ["Today", "7 days", "All time"]
+            ["Today", "7 days", "30 days", "All time"]
         );
         assert_eq!(StatsRange::default(), StatsRange::Today);
         assert_eq!(StatsRange::Today.adjacent(-1), StatsRange::AllTime);
         assert_eq!(StatsRange::Today.adjacent(1), StatsRange::SevenDays);
-        assert_eq!(StatsRange::SevenDays.adjacent(1), StatsRange::AllTime);
+        assert_eq!(StatsRange::SevenDays.adjacent(1), StatsRange::ThirtyDays);
+        assert_eq!(StatsRange::ThirtyDays.adjacent(1), StatsRange::AllTime);
         assert_eq!(StatsRange::AllTime.adjacent(1), StatsRange::Today);
-        assert_eq!(StatsRange::AllTime.adjacent(-1), StatsRange::SevenDays);
+        assert_eq!(StatsRange::AllTime.adjacent(-1), StatsRange::ThirtyDays);
+        assert_eq!(StatsRange::ThirtyDays.adjacent(-1), StatsRange::SevenDays);
     }
 
     #[test]
@@ -570,6 +739,14 @@ mod tests {
                 "2026-01-03"
             ]
         );
+        let thirty: Vec<String> = range_days(StatsRange::ThirtyDays, now)
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(thirty.len(), 30);
+        assert_eq!(thirty.first().map(String::as_str), Some("2025-12-05"));
+        assert_eq!(thirty.last().map(String::as_str), Some("2026-01-03"));
+        assert!(!thirty.iter().any(|day| day == "2025-12-04"));
         assert_eq!(range_days(StatsRange::AllTime, now), None);
     }
 
@@ -1023,6 +1200,255 @@ mod tests {
         assert_eq!(stack_heights(&[10, 0], 10.0), vec![10.0, 0.0]);
         assert_eq!(stack_heights(&[5, 5], 0.0), vec![0.0, 0.0]);
     }
+
+    #[test]
+    fn highlights_compares_previous_equal_window_per_range() {
+        let now = local_ts(2026, 1, 31);
+        let mut state = StateFile::default();
+        for (day, secs) in [
+            ("2026-01-31", 300),
+            ("2026-01-30", 200),
+            ("2026-01-29", 900),
+            ("2026-01-24", 150),
+            ("2026-01-18", 50),
+            ("2026-01-17", 999),
+            ("2026-01-01", 40),
+            ("2025-12-03", 60),
+            ("2025-12-02", 500),
+        ] {
+            state.day_log.insert(day.to_owned(), secs);
+        }
+        assert_eq!(
+            highlights(&state, StatsRange::Today, now).previous_secs,
+            Some(200)
+        );
+        assert_eq!(
+            highlights(&state, StatsRange::SevenDays, now).previous_secs,
+            Some(200)
+        );
+        assert_eq!(
+            highlights(&state, StatsRange::ThirtyDays, now).previous_secs,
+            Some(100)
+        );
+        assert_eq!(
+            highlights(&state, StatsRange::AllTime, now).previous_secs,
+            None
+        );
+    }
+
+    #[test]
+    fn highlights_best_day_ties_average_and_active_days() {
+        let now = local_ts(2026, 1, 3);
+        let empty = highlights(&StateFile::default(), StatsRange::Today, now);
+        assert_eq!(empty.previous_secs, Some(0));
+        assert_eq!(empty.best_day, None);
+        assert_eq!(empty.active_days, 0);
+        assert_eq!(empty.average_secs, 0);
+        assert_eq!((empty.current_streak, empty.longest_streak), (0, 0));
+        assert_eq!(empty.pomodoros, 0);
+
+        let mut state = StateFile::default();
+        for (day, secs) in [
+            ("2026-01-03", 100),
+            ("2026-01-02", 400),
+            ("2026-01-01", 400),
+            ("2025-12-31", 0),
+            ("2025-12-26", 70),
+            ("bad-key", 999),
+        ] {
+            state.day_log.insert(day.to_owned(), secs);
+        }
+        let today = highlights(&state, StatsRange::Today, now);
+        assert_eq!(today.active_days, 1);
+        assert_eq!(today.average_secs, 100);
+        assert_eq!(
+            today.best_day,
+            Some(DayBar {
+                day: "2026-01-03".into(),
+                secs: 100
+            })
+        );
+
+        let week = highlights(&state, StatsRange::SevenDays, now);
+        assert_eq!(week.active_days, 3);
+        assert_eq!(week.average_secs, 300);
+        assert_eq!(
+            week.best_day,
+            Some(DayBar {
+                day: "2026-01-02".into(),
+                secs: 400
+            })
+        );
+
+        let all = highlights(&state, StatsRange::AllTime, now);
+        assert_eq!(all.active_days, 4);
+        assert_eq!(all.average_secs, 242);
+        assert_eq!(
+            all.best_day,
+            Some(DayBar {
+                day: "2026-01-02".into(),
+                secs: 400
+            })
+        );
+    }
+
+    #[test]
+    fn highlights_streaks_cross_month_boundaries() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile::default();
+        for (day, secs) in [("2025-12-30", 10), ("2025-12-31", 10), ("2026-01-01", 10)] {
+            state.day_log.insert(day.to_owned(), secs);
+        }
+        let stale = highlights(&state, StatsRange::AllTime, now);
+        assert_eq!((stale.current_streak, stale.longest_streak), (0, 3));
+
+        state.day_log.insert("2026-01-02".into(), 10);
+        let through_yesterday = highlights(&state, StatsRange::AllTime, now);
+        assert_eq!(
+            (
+                through_yesterday.current_streak,
+                through_yesterday.longest_streak
+            ),
+            (4, 4)
+        );
+
+        state.day_log.insert("2026-01-03".into(), 10);
+        let through_today = highlights(&state, StatsRange::AllTime, now);
+        assert_eq!(
+            (through_today.current_streak, through_today.longest_streak),
+            (5, 5)
+        );
+
+        let mut gapped = StateFile::default();
+        for day in [
+            "2025-12-01",
+            "2025-12-02",
+            "2025-12-03",
+            "2025-12-04",
+            "2025-12-30",
+            "2025-12-31",
+            "2026-01-01",
+            "2026-01-08",
+            "2026-01-09",
+            "2026-01-10",
+        ] {
+            gapped.day_log.insert(day.to_owned(), 10);
+        }
+        let later = local_ts(2026, 1, 10);
+        let run = highlights(&gapped, StatsRange::AllTime, later);
+        assert_eq!((run.current_streak, run.longest_streak), (3, 4));
+
+        let mut invalid = StateFile::default();
+        invalid.day_log.insert("2025-13-40".into(), 10);
+        invalid.day_log.insert("junk".into(), 10);
+        let ignored = highlights(&invalid, StatsRange::AllTime, now);
+        assert_eq!((ignored.current_streak, ignored.longest_streak), (0, 0));
+    }
+
+    #[test]
+    fn highlights_counts_pomodoros_in_range() {
+        let now = local_ts(2026, 1, 10);
+        let mut state = StateFile::default();
+        let mut push = |day: &str, counted: bool| {
+            let mut s = session(day, 60, &[]);
+            s.counted_pomodoro = counted;
+            state.sessions.push(s);
+        };
+        push("2026-01-10", true);
+        push("2026-01-10", false);
+        push("2026-01-09", true);
+        push("2026-01-05", true);
+        push("2025-12-20", true);
+        assert_eq!(highlights(&state, StatsRange::Today, now).pomodoros, 1);
+        assert_eq!(highlights(&state, StatsRange::SevenDays, now).pomodoros, 3);
+        assert_eq!(highlights(&state, StatsRange::ThirtyDays, now).pomodoros, 4);
+        assert_eq!(highlights(&state, StatsRange::AllTime, now).pomodoros, 4);
+
+        let mut legacy = StateFile::default();
+        legacy.day_log.insert("2026-01-10".into(), 600);
+        assert_eq!(highlights(&legacy, StatsRange::Today, now).pomodoros, 0);
+    }
+
+    #[test]
+    fn top_tasks_groups_orders_limits_and_labels() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile::default();
+        let mut alpha = task(1, "Alpha");
+        alpha.done = true;
+        let mut beta = task(2, "Beta");
+        beta.archived = true;
+        let gamma = task(3, "Gamma");
+        state.tasks = vec![alpha, beta, gamma];
+        let mut s = |day: &str, secs: u64, task_id: Option<u64>| {
+            let mut session = tower_session(day, secs, task_id);
+            session.id = secs;
+            state.sessions.push(session);
+        };
+        s("2026-01-03", 100, Some(1));
+        s("2026-01-02", 50, Some(1));
+        s("2026-01-03", 200, Some(2));
+        s("2026-01-02", 200, Some(99));
+        s("2026-01-03", 60, None);
+        s("2026-01-03", 0, Some(3));
+        s("2025-12-01", 500, Some(1));
+        state.day_log.insert("2026-01-03".into(), 5000);
+
+        assert_eq!(
+            top_tasks(&state, StatsRange::SevenDays, now, 5),
+            vec![
+                TopTaskRow {
+                    label: "Beta".into(),
+                    secs: 200
+                },
+                TopTaskRow {
+                    label: "Deleted task".into(),
+                    secs: 200
+                },
+                TopTaskRow {
+                    label: "Alpha".into(),
+                    secs: 150
+                },
+                TopTaskRow {
+                    label: "No task".into(),
+                    secs: 60
+                },
+            ]
+        );
+        assert_eq!(
+            top_tasks(&state, StatsRange::SevenDays, now, 2),
+            vec![
+                TopTaskRow {
+                    label: "Beta".into(),
+                    secs: 200
+                },
+                TopTaskRow {
+                    label: "Deleted task".into(),
+                    secs: 200
+                },
+            ]
+        );
+        assert_eq!(
+            top_tasks(&state, StatsRange::Today, now, 5),
+            vec![
+                TopTaskRow {
+                    label: "Beta".into(),
+                    secs: 200
+                },
+                TopTaskRow {
+                    label: "Alpha".into(),
+                    secs: 100
+                },
+                TopTaskRow {
+                    label: "No task".into(),
+                    secs: 60
+                },
+            ]
+        );
+        let all = top_tasks(&state, StatsRange::AllTime, now, 5);
+        assert_eq!(all[0].label, "Alpha");
+        assert_eq!(all[0].secs, 650);
+        assert_eq!(all.len(), 4);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1130,6 +1556,9 @@ mod accuracy_tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         }
     }
 

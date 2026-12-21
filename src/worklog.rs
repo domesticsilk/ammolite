@@ -119,6 +119,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         }
     }
 

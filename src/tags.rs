@@ -3,6 +3,9 @@ pub const MAX_TAG_CHARS: usize = 24;
 pub const MAX_TITLE_CHARS: usize = 120;
 /// Longest task time estimate, in minutes (24 hours).
 pub const MAX_ESTIMATE_MINS: u32 = 24 * 60;
+pub const MAX_NOTES_CHARS: usize = 2000;
+pub const MAX_CHECKLIST_ITEMS: usize = 20;
+pub const MAX_CHECKLIST_ITEM_CHARS: usize = 120;
 
 use crate::model::Repeat;
 use crate::schedule;

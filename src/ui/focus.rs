@@ -1,4 +1,3 @@
-use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
@@ -42,13 +41,45 @@ pub(crate) fn state_line(app: &App, now: i64) -> StateLine {
         Status::Running if t.break_due(now) => ("Break is due".to_owned(), true),
         Status::Running if t.phase == Phase::Break => ("Break".to_owned(), true),
         Status::Running => (format!("{mode} · Focus"), false),
+        Status::Idle if app.idle_pomodoro_break() => ("Break ready".to_owned(), true),
         Status::Idle => (format!("{mode} · Ready"), false),
     };
     StateLine { text, rest }
 }
 
-pub(crate) fn picker_visible(status: Status) -> bool {
-    status == Status::Idle
+pub(crate) fn picker_visible(status: Status, phase: Phase) -> bool {
+    status == Status::Idle && phase != Phase::Break
+}
+
+const TOP_GAP: f32 = 28.0;
+const BOTTOM_GAP: f32 = 20.0;
+const PICKER_EMPTY: &str = "No open tasks. Add one in the timer view.";
+const FOOTER_HINT: &str = "Esc returns to the timer.";
+const CLOCK_BASE: f32 = 112.0;
+const CLOCK_MAX: f32 = 184.0;
+const CLOCK_BASE_WIDTH: f32 = 390.0;
+const CLOCK_MAX_WIDTH: f32 = 560.0;
+const CLOCK_MAX_VIEWPORT_SHARE: f32 = 0.28;
+
+/// The clock grows with the column from 112 px at the default 390 px width to
+/// 184 px on wider windows, capped at 28% of the view viewport height so it
+/// never takes over the page on short windows.
+fn focus_clock_cap(width: f32, viewport_height: f32) -> f32 {
+    let grow = ((width - CLOCK_BASE_WIDTH) / (CLOCK_MAX_WIDTH - CLOCK_BASE_WIDTH)).clamp(0.0, 1.0);
+    let target = CLOCK_BASE + (CLOCK_MAX - CLOCK_BASE) * grow;
+    target.min((viewport_height * CLOCK_MAX_VIEWPORT_SHARE).max(36.0))
+}
+
+/// Returns the `(top, bottom)` spacing around the Focus body. When the body
+/// fits with at least two minimum gaps it is centered vertically; otherwise it
+/// keeps the top gap and trailing scroll space.
+fn focus_vertical_gaps(viewport_height: f32, content_height: f32) -> (f32, f32) {
+    let spare = viewport_height - content_height;
+    if spare >= TOP_GAP * 2.0 {
+        (spare / 2.0, 0.0)
+    } else {
+        (TOP_GAP, BOTTOM_GAP)
+    }
 }
 
 pub fn focus_view(
@@ -62,16 +93,11 @@ pub fn focus_view(
     if available_width <= 0.0 {
         return;
     }
+    let viewport_height = ui.available_height();
     let progress = view_entry(ui.ctx(), "focus");
-    if progress < 1.0 {
-        let offset = (1.0 - progress) * 10.0;
-        ui.with_visual_transform(
-            TSTransform::from_translation(Vec2::new(offset, 0.0)),
-            |ui| focus_scroll(ui, app, now, window_width, p, progress),
-        );
-    } else {
-        focus_scroll(ui, app, now, window_width, p, progress);
-    }
+    crate::ui::view_entry_transform(ui, progress, |ui| {
+        focus_scroll(ui, app, now, window_width, viewport_height, p, progress)
+    });
 }
 
 fn focus_scroll(
@@ -79,6 +105,7 @@ fn focus_scroll(
     app: &mut App,
     now: i64,
     window_width: f32,
+    viewport_height: f32,
     p: &Palette,
     progress: f32,
 ) {
@@ -97,17 +124,17 @@ fn focus_scroll(
                     ui.add_space(left_pad);
                     ui.vertical(|ui| {
                         ui.set_width(column_width);
-                        focus_content(ui, app, now, column_width, p);
+                        focus_content(ui, app, now, column_width, viewport_height, p);
                     });
                 });
             } else {
                 ui.set_width(column_width);
-                focus_content(ui, app, now, column_width, p);
+                focus_content(ui, app, now, column_width, viewport_height, p);
             }
         });
 }
 
-fn truncated_galley(
+pub(crate) fn truncated_galley(
     ui: &Ui,
     text: &str,
     font_id: FontId,
@@ -120,14 +147,129 @@ fn truncated_galley(
     ui.painter().layout_job(job)
 }
 
-fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+fn focus_content(
+    ui: &mut Ui,
+    app: &mut App,
+    now: i64,
+    width: f32,
+    viewport_height: f32,
+    p: &Palette,
+) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let clock = clock_text(app, now);
     let state = state_line(app, now);
+    let status = app.state.timer.status;
+    let busy = status != Status::Idle;
+    let bound_title = if busy {
+        app.state
+            .timer
+            .task_id
+            .and_then(|id| app.state.tasks.iter().find(|t| t.id == id))
+            .map(|t| t.title.clone())
+    } else {
+        None
+    };
+    let break_prompt = app.state.timer.break_prompt_due(now);
+    let picker = picker_visible(status, app.state.timer.phase);
+    let open: Vec<(u64, String)> = if picker {
+        app.state
+            .tasks
+            .iter()
+            .filter(|task| !task.done)
+            .map(|task| (task.id, task.title.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let idle_break = app.idle_pomodoro_break();
+    let primary_enabled = busy || app.selected_open().is_some() || idle_break;
+    let primary_label = match status {
+        Status::Idle if idle_break => "Start break",
+        Status::Idle => "Start",
+        Status::Running => "Pause",
+        Status::Paused => "Resume",
+    };
+    let secondary_label = if busy || idle_break {
+        Some(if app.state.timer.phase == Phase::Break {
+            "Skip break"
+        } else {
+            "Stop"
+        })
+    } else {
+        None
+    };
 
-    ui.add_space(28.0);
-    let clock_size = widgets::fit_clock_size(ui, &clock, 112.0, 36.0, width);
+    let clock_cap = focus_clock_cap(width, viewport_height);
+    let clock_size = widgets::fit_clock_size(ui, &clock, clock_cap, 36.0, width);
     let clock_layout = widgets::TabularClock::layout(ui.painter(), &clock, clock_size, p.ink);
+    let state_color = if state.rest { p.rest } else { p.ink_muted };
+    let state_height = ui
+        .painter()
+        .layout(
+            state.text.clone(),
+            font(Weight::Medium, 13.0),
+            state_color,
+            width,
+        )
+        .size()
+        .y;
+    let task_galley = bound_title
+        .as_deref()
+        .map(|title| truncated_galley(ui, title, font(Weight::Medium, 12.5), p.ink_muted, width));
+    let picker_label_height = if picker {
+        ui.painter()
+            .layout_no_wrap(
+                "Choose a task".to_owned(),
+                font(Weight::Medium, 12.5),
+                p.ink_muted,
+            )
+            .size()
+            .y
+    } else {
+        0.0
+    };
+    let picker_empty_height = if picker && open.is_empty() {
+        ui.painter()
+            .layout(
+                PICKER_EMPTY.to_owned(),
+                font(Weight::Medium, 12.5),
+                p.ink_muted,
+                width,
+            )
+            .size()
+            .y
+    } else {
+        0.0
+    };
+    let footer_height = ui
+        .painter()
+        .layout_no_wrap(
+            FOOTER_HINT.to_owned(),
+            font(Weight::Medium, 12.0),
+            p.ink_muted,
+        )
+        .size()
+        .y;
+
+    let mut body_height = clock_layout.size.y + 4.0 + state_height;
+    if let Some(galley) = &task_galley {
+        body_height += 8.0 + galley.size().y;
+    }
+    if break_prompt {
+        body_height += 12.0 + 44.0;
+    }
+    body_height += 20.0 + 44.0;
+    if picker {
+        body_height += 24.0 + picker_label_height + 6.0;
+        body_height += if open.is_empty() {
+            picker_empty_height
+        } else {
+            open.len() as f32 * 44.0
+        };
+    }
+    body_height += 24.0 + footer_height;
+    let (top_gap, bottom_gap) = focus_vertical_gaps(viewport_height, body_height);
+    ui.add_space(top_gap);
     let (clock_rect, clock_resp) =
         ui.allocate_exact_size(Vec2::new(width, clock_layout.size.y), Sense::hover());
     clock_layout.paint(
@@ -142,7 +284,6 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     clock_resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &a11y));
 
     ui.add_space(4.0);
-    let state_color = if state.rest { p.rest } else { p.ink_muted };
     let state_text = state.text.clone();
     ui.vertical_centered(|ui| {
         ui.add(
@@ -156,28 +297,17 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
         );
     });
 
-    if app.state.timer.status != Status::Idle {
-        if let Some(title) = app
-            .state
-            .timer
-            .task_id
-            .and_then(|id| app.state.tasks.iter().find(|t| t.id == id))
-            .map(|t| t.title.as_str())
-        {
-            ui.add_space(8.0);
-            let galley =
-                truncated_galley(ui, title, font(Weight::Medium, 12.5), p.ink_muted, width);
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(width, galley.size().y), Sense::hover());
-            ui.painter().galley(
-                Pos2::new(rect.center().x - galley.size().x / 2.0, rect.top()),
-                galley,
-                p.ink_muted,
-            );
-        }
+    if let Some(galley) = task_galley {
+        ui.add_space(8.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, galley.size().y), Sense::hover());
+        ui.painter().galley(
+            Pos2::new(rect.center().x - galley.size().x / 2.0, rect.top()),
+            galley,
+            p.ink_muted,
+        );
     }
 
-    if app.state.timer.break_prompt_due(now) {
+    if break_prompt {
         ui.add_space(12.0);
         let due_text = console::flow_due_text();
         let text_galley =
@@ -215,23 +345,6 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     }
 
     ui.add_space(20.0);
-    let status = app.state.timer.status;
-    let busy = status != Status::Idle;
-    let primary_enabled = busy || app.selected_open().is_some();
-    let primary_label = match status {
-        Status::Idle => "Start",
-        Status::Running => "Pause",
-        Status::Paused => "Resume",
-    };
-    let secondary_label = if busy {
-        Some(if app.state.timer.phase == Phase::Break {
-            "Skip break"
-        } else {
-            "Stop"
-        })
-    } else {
-        None
-    };
     let mut row_width = widgets::button_width(ui, primary_label, widgets::Kind::Primary);
     if let Some(label) = secondary_label {
         row_width += 12.0 + widgets::button_width(ui, label, widgets::Kind::Secondary);
@@ -285,7 +398,7 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
         app.reveal_focus(ui, secondary_rect);
     }
 
-    if picker_visible(status) {
+    if picker {
         ui.add_space(24.0);
         ui.add(Label::new(
             RichText::new("Choose a task")
@@ -293,17 +406,10 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
                 .color(p.ink_muted),
         ));
         ui.add_space(6.0);
-        let open: Vec<(u64, String)> = app
-            .state
-            .tasks
-            .iter()
-            .filter(|task| !task.done)
-            .map(|task| (task.id, task.title.clone()))
-            .collect();
         if open.is_empty() {
             ui.add(
                 Label::new(
-                    RichText::new("No open tasks. Add one in the timer view.")
+                    RichText::new(PICKER_EMPTY)
                         .font(font(Weight::Medium, 12.5))
                         .color(p.ink_muted),
                 )
@@ -319,12 +425,12 @@ fn focus_content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) 
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
         ui.add(Label::new(
-            RichText::new("Esc returns to the timer.")
+            RichText::new(FOOTER_HINT)
                 .font(font(Weight::Medium, 12.0))
                 .color(p.ink_muted),
         ));
     });
-    ui.add_space(20.0);
+    ui.add_space(bottom_gap);
 }
 
 fn picker_row(ui: &mut Ui, app: &mut App, id: u64, title: &str, width: f32, p: &Palette) {
@@ -385,7 +491,10 @@ fn picker_row(ui: &mut Ui, app: &mut App, id: u64, title: &str, width: f32, p: &
 mod tests {
     use std::path::PathBuf;
 
-    use super::{clock_text, picker_visible, state_line, StateLine};
+    use super::{
+        clock_text, focus_clock_cap, focus_vertical_gaps, picker_visible, state_line, StateLine,
+        BOTTOM_GAP, TOP_GAP,
+    };
     use crate::app::App;
     use crate::model::Store;
     use crate::timer::{Mode, Notice, Phase, Status, FLOW_BREAK_CUE, POMODORO_WORK};
@@ -506,8 +615,27 @@ mod tests {
 
     #[test]
     fn picker_is_visible_only_while_idle() {
-        assert!(picker_visible(Status::Idle));
-        assert!(!picker_visible(Status::Running));
-        assert!(!picker_visible(Status::Paused));
+        assert!(picker_visible(Status::Idle, Phase::Focus));
+        assert!(!picker_visible(Status::Idle, Phase::Break));
+        assert!(!picker_visible(Status::Running, Phase::Focus));
+        assert!(!picker_visible(Status::Paused, Phase::Focus));
+    }
+
+    #[test]
+    fn focus_body_centers_when_there_is_room_and_keeps_top_gap_when_tight() {
+        assert_eq!(focus_vertical_gaps(760.0, 500.0), (130.0, 0.0));
+        assert_eq!(focus_vertical_gaps(500.0, 444.0), (TOP_GAP, 0.0));
+        assert_eq!(focus_vertical_gaps(400.0, 500.0), (TOP_GAP, BOTTOM_GAP));
+    }
+
+    #[test]
+    fn focus_clock_grows_with_width_and_caps_on_viewport_height() {
+        assert_eq!(focus_clock_cap(390.0, 648.0), 112.0);
+        assert_eq!(focus_clock_cap(320.0, 408.0), 112.0);
+        assert_eq!(focus_clock_cap(475.0, 648.0), 148.0);
+        assert_eq!(focus_clock_cap(560.0, 692.0), 184.0);
+        assert_eq!(focus_clock_cap(740.0, 900.0), 184.0);
+        assert!((focus_clock_cap(560.0, 300.0) - 84.0).abs() < 0.01);
+        assert_eq!(focus_clock_cap(560.0, 100.0), 36.0);
     }
 }

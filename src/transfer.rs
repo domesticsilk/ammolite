@@ -242,10 +242,32 @@ fn sanitized(mut state: StateFile) -> Result<StateFile, String> {
         .countdown_secs
         .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX);
     state.settings.daily_goal_mins = state.settings.daily_goal_mins.min(720);
+    state.settings.pomodoro_work_mins = state.settings.pomodoro_work_mins.clamp(
+        crate::timer::POMODORO_WORK_MIN_MINS,
+        crate::timer::POMODORO_WORK_MAX_MINS,
+    );
+    state.settings.pomodoro_short_break_mins = state.settings.pomodoro_short_break_mins.clamp(
+        crate::timer::POMODORO_SHORT_MIN_MINS,
+        crate::timer::POMODORO_SHORT_MAX_MINS,
+    );
+    state.settings.pomodoro_long_break_mins = state.settings.pomodoro_long_break_mins.clamp(
+        crate::timer::POMODORO_LONG_MIN_MINS,
+        crate::timer::POMODORO_LONG_MAX_MINS,
+    );
+    state.settings.pomodoro_cycle = state.settings.pomodoro_cycle.clamp(
+        crate::timer::POMODORO_CYCLE_MIN,
+        crate::timer::POMODORO_CYCLE_MAX,
+    );
+    for task in &mut state.tasks {
+        task.sanitize_details();
+    }
+    if state.timer.cycle_done > state.settings.pomodoro_cycle {
+        state.timer.cycle_done = state.settings.pomodoro_cycle;
+    }
     state
         .normalize_session_ids()
         .map_err(|_| "This file has run out of session ids, so it was not imported.".to_owned())?;
-    state.timer = Timer::for_mode(state.settings.mode, state.settings.countdown_secs);
+    state.timer = Timer::for_state(&state, state.settings.mode);
     Ok(state)
 }
 
@@ -300,6 +322,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         state.tasks.push(Task {
             id: 1,
@@ -316,6 +341,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         state.next_id = 3;
         state.day_log.insert("2026-12-18".to_owned(), 1800);

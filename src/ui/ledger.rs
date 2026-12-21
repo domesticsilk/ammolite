@@ -84,6 +84,16 @@ fn meta_parts(task: &Task, today: NaiveDate, p: &Palette) -> Vec<(String, Color3
             parts.push((schedule::fmt_remind(mins), p.ink_muted));
         }
     }
+    if !task.notes.trim().is_empty() {
+        parts.push(("notes".to_owned(), p.ink_muted));
+    }
+    if !task.checklist.is_empty() {
+        let done = task.checklist.iter().filter(|item| item.done).count();
+        parts.push((
+            format!("checklist {done}/{}", task.checklist.len()),
+            p.ink_muted,
+        ));
+    }
     parts
 }
 
@@ -287,7 +297,7 @@ pub fn ledger(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     ui.add_space(16.0);
     ui.add(
         Label::new(
-            RichText::new("A add · Enter start · E edit · Del delete · / search")
+            RichText::new("A add · Enter start · E edit · N details · Del delete · / search")
                 .font(font(Weight::Medium, 12.0))
                 .color(p.ink_muted),
         )
@@ -367,11 +377,17 @@ fn tasks_header(ui: &mut Ui, app: &mut App, now: i64, open_count: usize, width: 
         ],
         Stroke::new(1.5, icon_color),
     );
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Search tasks"));
+    let search_label = if app.search_open {
+        "Close search"
+    } else {
+        "Search tasks"
+    };
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, search_label));
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         app.commit_edit(now);
-        app.open_search();
-        app.reveal_pending = true;
+        let opening = !app.search_open;
+        app.toggle_search();
+        app.reveal_pending = opening;
     }
 }
 
@@ -419,8 +435,7 @@ fn search_field(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
             )
             .font(font(Weight::Medium, 15.0))
             .text_color(p.ink)
-            .frame(Frame::NONE)
-            .margin(Margin::symmetric(10, 11))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 11)))
             .desired_width(field_rect.width())
             .min_size(Vec2::new(field_rect.width(), 44.0))
             .show(&mut field_ui)
@@ -548,8 +563,7 @@ fn quick_add(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             .font(font(Weight::Medium, 15.0))
             .text_color(p.ink)
             .align(Align2::LEFT_CENTER)
-            .frame(Frame::NONE)
-            .margin(Margin::symmetric(6, 11))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 11)))
             .desired_width(field_rect.width())
             .min_size(Vec2::new(field_rect.width(), 44.0))
             .show(&mut field_ui)
@@ -744,8 +758,9 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
         Pos2::new(row_rect.left(), row_rect.center().y - 22.0),
         Vec2::new(44.0, 44.0),
     );
+    let details_rect = glyph_rect_before_delete(row_rect);
     let del_rect = delete_rect(row_rect);
-    let time_right = del_rect.left() - 6.0;
+    let time_right = details_rect.left() - 6.0;
     let time_galley = time_meta(task)
         .map(|meta| painter.layout_no_wrap(meta, mono(Weight::Medium, 12.5), p.ink_muted));
     let time_left = time_galley
@@ -917,6 +932,51 @@ fn open_row(ui: &mut Ui, app: &mut App, task: &Task, now: i64, width: f32, p: &P
             }
         }
     }
+
+    let details_resp = ui.interact(
+        details_rect,
+        ui.scope_id().with(("row_details", task.id)),
+        Sense::click(),
+    );
+    let details_hover = motion::ease(
+        ui.ctx(),
+        details_resp.id.with("hover"),
+        details_resp.hovered(),
+        motion::FAST,
+        reduced,
+    );
+    let details_color = widgets::mix(p.ink_muted, p.ink, details_hover);
+    let center = details_rect.center();
+    let stroke = Stroke::new(1.5, details_color);
+    for offset in [-6.0, 0.0, 6.0] {
+        ui.painter().circle_filled(
+            Pos2::new(center.x - 7.0, center.y + offset),
+            1.2,
+            details_color,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x - 3.5, center.y + offset),
+                Pos2::new(center.x + 8.0, center.y + offset),
+            ],
+            stroke,
+        );
+    }
+    details_resp.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            true,
+            format!("Open notes and checklist for {}", task.title),
+        )
+    });
+    if details_resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
+        app.selected = Some(task.id);
+        app.open_task_details(now);
+        app.focus = Focus::DetailsBack;
+    }
 }
 
 fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
@@ -942,13 +1002,14 @@ fn inline_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Palette) {
             .hint_text(hint)
             .font(font(Weight::Medium, 15.0))
             .text_color(p.ink)
+            .align(Align2::LEFT_CENTER)
             .frame(
                 Frame::NONE
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0, p.line))
-                    .corner_radius(2),
+                    .corner_radius(2)
+                    .inner_margin(Margin::symmetric(8, 11)),
             )
-            .margin(Margin::symmetric(8, 11))
             .desired_width(rect.width())
             .min_size(Vec2::new(rect.width(), 44.0))
             .show(&mut child);
@@ -1790,7 +1851,7 @@ mod tests {
         assert_eq!(schedule.3, 1);
         assert_eq!(meta.3, 1);
         assert!(schedule.1.x + schedule.2.x <= meta.1.x - 4.0);
-        assert!(meta.1.x + meta.2.x <= 20.0 + 296.0 - 44.0);
+        assert!(meta.1.x + meta.2.x <= 20.0 + 296.0 - 88.0);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1812,6 +1873,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         };
         let p = crate::theme::palette(crate::model::Theme::Light);
         let job = meta_job(&task, today, 120.0, &p).unwrap();

@@ -1,7 +1,9 @@
 pub mod console;
+pub mod details;
 pub mod dial;
 pub mod focus;
 pub mod ledger;
+pub mod mini;
 pub mod settings;
 pub mod stats;
 pub mod top_strip;
@@ -75,16 +77,24 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let ctx = ui.ctx().clone();
     sync_style(&ctx, app);
     let p = theme::palette(app.state.settings.theme);
+    if app.mini {
+        crate::ui::mini::mini(ui, app, now, &p);
+        return;
+    }
     let window_width = ui.available_width();
 
     for (view, key) in [
         (View::Settings, "settings"),
         (View::Stats, "stats"),
         (View::FocusMode, "focus"),
+        (View::TaskDetails, "details"),
         (View::Main, "main"),
     ] {
         if app.view != view {
             clear_view_entry(&ctx, key);
+            if view == View::Stats {
+                stats::reset_motion(&ctx);
+            }
         }
     }
 
@@ -99,12 +109,13 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     egui::CentralPanel::default()
         .frame(Frame::NONE.fill(p.bg).inner_margin(margin))
         .show(ui, |ui| {
-            banners(ui, app, &p);
+            banners(ui, app, now, &p);
             let w = ui.available_width();
             match app.view {
                 View::Settings => settings::settings(ui, app, now, w, window_width, &p),
                 View::Stats => stats::stats_view(ui, app, now, w, window_width, &p),
                 View::FocusMode => focus::focus_view(ui, app, now, w, window_width, &p),
+                View::TaskDetails => details::details_view(ui, app, now, w, window_width, &p),
                 View::Main => main_view(ui, app, now, w, window_width, &p),
             }
         });
@@ -123,7 +134,7 @@ fn sync_style(ctx: &Context, app: &mut App) {
     }
 }
 
-fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
+fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let recovery = app.banner.clone();
     let save_error = app.save_error.clone();
     let deleted = app.undo_banner_text();
@@ -133,6 +144,7 @@ fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     let mut dismiss_error = false;
     let mut dismiss_idle = false;
     let mut dismiss_reminders = Vec::new();
+    let mut snooze_reminders = Vec::new();
     let mut undo = false;
     if let Some(text) = recovery {
         banner_row(ui, &text, "Dismiss", p, &mut dismiss_banner);
@@ -146,11 +158,15 @@ fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     if let Some(text) = idle_pause {
         banner_row(ui, &text, "Dismiss", p, &mut dismiss_idle);
     }
-    for (index, text) in reminder_banners.iter().enumerate() {
+    for reminder in &reminder_banners {
+        let mut snoozed = false;
         let mut dismissed = false;
-        banner_row(ui, text, "Dismiss", p, &mut dismissed);
+        reminder_banner(ui, &reminder.text, p, &mut snoozed, &mut dismissed);
+        if snoozed {
+            snooze_reminders.push(reminder.task_id);
+        }
         if dismissed {
-            dismiss_reminders.push(index);
+            dismiss_reminders.push(reminder.task_id);
         }
     }
     if dismiss_banner {
@@ -162,8 +178,11 @@ fn banners(ui: &mut Ui, app: &mut App, p: &Palette) {
     if dismiss_idle {
         app.idle_banner = None;
     }
-    for index in dismiss_reminders.into_iter().rev() {
-        app.reminders.remove(index);
+    for task_id in dismiss_reminders {
+        app.dismiss_reminder(task_id);
+    }
+    for task_id in snooze_reminders {
+        app.snooze_reminder(task_id, now);
     }
     if undo {
         app.undo_last();
@@ -206,6 +225,53 @@ fn banner_row(ui: &mut Ui, text: &str, action: &str, p: &Palette, dismissed: &mu
     ui.add_space(8.0);
 }
 
+fn reminder_banner(ui: &mut Ui, text: &str, p: &Palette, snoozed: &mut bool, dismissed: &mut bool) {
+    Frame::NONE
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0, p.line))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let snooze_width = widgets::text_button_width(ui, "Snooze 10m");
+                let dismiss_width = widgets::text_button_width(ui, "Dismiss");
+                let text_width =
+                    (ui.available_width() - snooze_width - dismiss_width - 24.0).max(60.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_width, 44.0),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text)
+                                    .font(theme::font(theme::Weight::Medium, 12.5))
+                                    .color(p.ink),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+                if widgets::text_button(ui, "Snooze 10m", p.accent, true, p).clicked() {
+                    *snoozed = true;
+                }
+                if widgets::text_button(ui, "Dismiss", p.accent, true, p).clicked() {
+                    *dismissed = true;
+                }
+            });
+        });
+    ui.add_space(8.0);
+}
+
+pub(crate) fn view_entry_transform(ui: &mut Ui, progress: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let offset = (1.0 - progress) * 10.0;
+    ui.with_visual_transform(
+        TSTransform::from_translation(Vec2::new(offset, 0.0)),
+        add_contents,
+    );
+}
+
 fn main_view(
     ui: &mut Ui,
     app: &mut App,
@@ -215,15 +281,9 @@ fn main_view(
     p: &Palette,
 ) {
     let progress = main_view_entry(ui.ctx());
-    if progress < 1.0 {
-        let offset = (1.0 - progress) * 10.0;
-        ui.with_visual_transform(
-            TSTransform::from_translation(Vec2::new(offset, 0.0)),
-            |ui| main_content(ui, app, now, content_width, window_width, p, progress),
-        );
-    } else {
-        main_content(ui, app, now, content_width, window_width, p, progress);
-    }
+    view_entry_transform(ui, progress, |ui| {
+        main_content(ui, app, now, content_width, window_width, p, progress)
+    });
 }
 
 fn main_content(
@@ -318,6 +378,24 @@ fn today_secs(app: &App, now: i64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_entry_transform_keeps_child_ids_stable_across_progress() {
+        let ctx = Context::default();
+        let mut ids = Vec::new();
+        for progress in [0.0, 0.5, 1.0] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    view_entry_transform(ui, progress, |ui| {
+                        ids.push(ui.make_persistent_id("scroll"));
+                    });
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[1], ids[2]);
+    }
 
     #[test]
     fn main_entry_skips_first_launch_then_animates_after_clear() {

@@ -6,10 +6,7 @@ use egui::{
 use crate::app::{App, Focus};
 use crate::motion;
 use crate::theme::{font, mono, Palette, Weight};
-use crate::timer::{
-    Mode, Notice, Phase, Status, COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK_CUE, POMODORO_CYCLE,
-    POMODORO_LONG_BREAK,
-};
+use crate::timer::{Mode, Notice, Phase, Status, COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK_CUE};
 use crate::ui::{dial, widgets};
 
 const ROW_HEIGHT: f32 = 44.0;
@@ -195,9 +192,10 @@ fn mode_row(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
 }
 
 fn pomodoro_row(ui: &mut Ui, app: &App, p: &Palette) {
-    let done = app.state.timer.cycle_done.min(POMODORO_CYCLE);
+    let cycle = app.state.settings.pomodoro_cycle;
+    let done = app.state.timer.cycle_done.min(cycle);
     ui.spacing_mut().item_spacing.x = 6.0;
-    for index in 0..POMODORO_CYCLE {
+    for index in 0..cycle {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
         let radius = CornerRadius::same(1);
         if index < done {
@@ -221,9 +219,13 @@ fn pomodoro_row(ui: &mut Ui, app: &App, p: &Palette) {
     ui.spacing_mut().item_spacing.x = 10.0;
     ui.add(
         Label::new(
-            RichText::new(cycle_text(done))
-                .font(font(Weight::Medium, 12.5))
-                .color(p.ink_muted),
+            RichText::new(cycle_text(
+                done,
+                cycle,
+                app.state.settings.pomodoro_long_break_mins,
+            ))
+            .font(font(Weight::Medium, 12.5))
+            .color(p.ink_muted),
         )
         .wrap(),
     );
@@ -339,6 +341,8 @@ fn flowtime_row(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
 fn dial_line(app: &App, p: &Palette) -> Option<(&'static str, Color32)> {
     if let Some(notice) = app.notice {
         Some((notice_dial(notice), p.ink_muted))
+    } else if app.idle_pomodoro_break() {
+        Some(("Break ready", p.rest))
     } else if app.state.timer.status == Status::Idle && !has_selected_open_task(app) {
         Some(("Select a task to begin", p.ink_muted))
     } else {
@@ -354,9 +358,11 @@ fn has_selected_open_task(app: &App) -> bool {
 fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     let status = app.state.timer.status;
     let busy = status != Status::Idle;
+    let idle_break = app.idle_pomodoro_break();
     let has_task = has_selected_open_task(app);
-    let primary_enabled = busy || has_task;
+    let primary_enabled = busy || has_task || idle_break;
     let primary_label = match status {
+        Status::Idle if idle_break => "Start break",
         Status::Idle => "Start",
         Status::Running => "Pause",
         Status::Paused => "Resume",
@@ -386,7 +392,7 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         app.toggle_primary(now);
         app.focus = Focus::Primary;
     }
-    if busy {
+    if busy || idle_break {
         let label = if app.state.timer.phase == Phase::Break {
             "Skip break"
         } else {
@@ -422,13 +428,12 @@ fn phase_label(phase: Phase) -> &'static str {
     }
 }
 
-fn cycle_text(done: u32) -> String {
-    let done = done.min(POMODORO_CYCLE);
-    let long = POMODORO_LONG_BREAK / 60;
-    if done >= POMODORO_CYCLE {
-        format!("{done} of {POMODORO_CYCLE} work sessions · long break {long}m")
+fn cycle_text(done: u32, cycle: u32, long_break_mins: u32) -> String {
+    let done = done.min(cycle);
+    if done >= cycle {
+        format!("{done} of {cycle} work sessions · long break {long_break_mins}m")
     } else {
-        format!("{done} of {POMODORO_CYCLE} work sessions · next long break {long}m")
+        format!("{done} of {cycle} work sessions · next long break {long_break_mins}m")
     }
 }
 
@@ -462,11 +467,30 @@ mod tests {
 
     #[test]
     fn cycle_copy_switches_during_long_break() {
-        assert_eq!(cycle_text(0), "0 of 4 work sessions · next long break 15m");
-        assert_eq!(cycle_text(2), "2 of 4 work sessions · next long break 15m");
-        assert_eq!(cycle_text(3), "3 of 4 work sessions · next long break 15m");
-        assert_eq!(cycle_text(4), "4 of 4 work sessions · long break 15m");
-        assert_eq!(cycle_text(9), "4 of 4 work sessions · long break 15m");
+        assert_eq!(
+            cycle_text(0, 4, 15),
+            "0 of 4 work sessions · next long break 15m"
+        );
+        assert_eq!(
+            cycle_text(2, 4, 15),
+            "2 of 4 work sessions · next long break 15m"
+        );
+        assert_eq!(
+            cycle_text(3, 4, 15),
+            "3 of 4 work sessions · next long break 15m"
+        );
+        assert_eq!(
+            cycle_text(4, 4, 15),
+            "4 of 4 work sessions · long break 15m"
+        );
+        assert_eq!(
+            cycle_text(9, 4, 15),
+            "4 of 4 work sessions · long break 15m"
+        );
+        assert_eq!(
+            cycle_text(1, 2, 30),
+            "1 of 2 work sessions · next long break 30m"
+        );
     }
 
     #[test]

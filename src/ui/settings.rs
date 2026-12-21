@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
@@ -9,7 +8,7 @@ use egui::{
     Vec2, WidgetInfo,
 };
 
-use crate::app::{count_label, App, Focus, TransferStatus};
+use crate::app::{count_label, App, Focus, PomodoroSetting, TransferStatus};
 use crate::model::{today_key, Theme, ThemeFilter};
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::fmt_total;
@@ -29,15 +28,9 @@ pub fn settings(
     let ctx = ui.ctx().clone();
     let progress = view_entry(&ctx, "settings");
 
-    if progress < 1.0 {
-        let offset = (1.0 - progress) * 10.0;
-        ui.with_visual_transform(
-            TSTransform::from_translation(Vec2::new(offset, 0.0)),
-            |ui| settings_scroll(ui, app, now, window_width, p, progress),
-        );
-    } else {
-        settings_scroll(ui, app, now, window_width, p, progress);
-    }
+    crate::ui::view_entry_transform(ui, progress, |ui| {
+        settings_scroll(ui, app, now, window_width, p, progress)
+    });
 }
 
 fn settings_scroll(
@@ -126,6 +119,93 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
             p,
         );
         goal_stepper(ui, app, now, p);
+    });
+    rule(ui, width, p);
+    section(ui, "Pomodoro", p, |ui| {
+        field(
+            ui,
+            "Intervals",
+            "Work and break lengths, and how many work sessions come before a long break. Changes apply to idle timers and the next phase.",
+            p,
+        );
+        pomodoro_rows(ui, app, p);
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Auto-start breaks",
+            "Start the break automatically when a work session finishes.",
+            p,
+        );
+        toggle_track(
+            ui,
+            app,
+            app.state.settings.auto_start_breaks,
+            Focus::SettingsAutoBreaks,
+            width,
+            p,
+            App::set_auto_start_breaks,
+        );
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Auto-start focus",
+            "Start the next work session automatically when a break finishes, if its task is still open.",
+            p,
+        );
+        toggle_track(
+            ui,
+            app,
+            app.state.settings.auto_start_focus,
+            Focus::SettingsAutoFocus,
+            width,
+            p,
+            App::set_auto_start_focus,
+        );
+    });
+    rule(ui, width, p);
+    section(ui, "System", p, |ui| {
+        field(
+            ui,
+            "Close to tray",
+            "Closing the window hides it to the tray instead of quitting. Reminders and the timer keep running.",
+            p,
+        );
+        toggle_track(
+            ui,
+            app,
+            app.state.settings.close_to_tray,
+            Focus::SettingsCloseToTray,
+            width,
+            p,
+            App::set_close_to_tray,
+        );
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Launch at login",
+            "Start Ammolite in the background when you sign in to your computer.",
+            p,
+        );
+        toggle_track(
+            ui,
+            app,
+            app.state.settings.launch_at_login,
+            Focus::SettingsAutostart,
+            width,
+            p,
+            App::set_launch_at_login,
+        );
+        if let Some(err) = app.autostart_error.clone() {
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(err)
+                        .font(font(Weight::Medium, 12.5))
+                        .color(p.danger),
+                )
+                .wrap(),
+            );
+        }
     });
     rule(ui, width, p);
     section(ui, "Data", p, |ui| {
@@ -547,9 +627,9 @@ fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
                                         Frame::NONE
                                             .fill(p.bg)
                                             .stroke(Stroke::new(1.0, p.line))
-                                            .corner_radius(widgets::CORNER),
+                                            .corner_radius(widgets::CORNER)
+                                            .inner_margin(Margin::symmetric(10, 11)),
                                     )
-                                    .margin(Margin::symmetric(10, 11))
                                     .desired_width(inner_width)
                                     .min_size(Vec2::new(inner_width, THEME_ROW_HEIGHT))
                                     .show(ui)
@@ -751,6 +831,120 @@ fn idle_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     if let Some(index) = chosen {
         app.set_idle_pause(index == 0);
         app.focus = Focus::SettingsIdle;
+    }
+}
+
+fn toggle_track(
+    ui: &mut Ui,
+    app: &mut App,
+    value: bool,
+    focus: Focus,
+    width: f32,
+    p: &Palette,
+    apply: fn(&mut App, bool),
+) {
+    let (rect, chosen) = widgets::segmented_track(ui, width, &[("On", value), ("Off", !value)], p);
+    if app.focus == focus {
+        app.reveal_focus(ui, rect);
+    }
+    if let Some(index) = chosen {
+        apply(app, index == 0);
+        app.focus = focus;
+    }
+}
+
+fn pomodoro_rows(ui: &mut Ui, app: &mut App, p: &Palette) {
+    use crate::timer::{
+        POMODORO_CYCLE_MAX, POMODORO_CYCLE_MIN, POMODORO_LONG_MAX_MINS, POMODORO_LONG_MIN_MINS,
+        POMODORO_SHORT_MAX_MINS, POMODORO_SHORT_MIN_MINS, POMODORO_WORK_MAX_MINS,
+        POMODORO_WORK_MIN_MINS,
+    };
+    let rows = [
+        (
+            "Work",
+            PomodoroSetting::Work,
+            Focus::SettingsWork,
+            app.state.settings.pomodoro_work_mins,
+            POMODORO_WORK_MIN_MINS,
+            POMODORO_WORK_MAX_MINS,
+            "min",
+        ),
+        (
+            "Short break",
+            PomodoroSetting::ShortBreak,
+            Focus::SettingsShortBreak,
+            app.state.settings.pomodoro_short_break_mins,
+            POMODORO_SHORT_MIN_MINS,
+            POMODORO_SHORT_MAX_MINS,
+            "min",
+        ),
+        (
+            "Long break",
+            PomodoroSetting::LongBreak,
+            Focus::SettingsLongBreak,
+            app.state.settings.pomodoro_long_break_mins,
+            POMODORO_LONG_MIN_MINS,
+            POMODORO_LONG_MAX_MINS,
+            "min",
+        ),
+        (
+            "Cycle",
+            PomodoroSetting::Cycle,
+            Focus::SettingsCycle,
+            app.state.settings.pomodoro_cycle,
+            POMODORO_CYCLE_MIN,
+            POMODORO_CYCLE_MAX,
+            "sessions",
+        ),
+    ];
+    for (index, (label, field, focus, value, min, max, unit)) in rows.into_iter().enumerate() {
+        if index > 0 {
+            ui.add_space(8.0);
+        }
+        let top = ui.cursor().top();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let label_width = (ui.available_width() - 44.0 - 96.0 - 44.0 - 24.0).max(60.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_width, 44.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(label)
+                                .font(font(Weight::Medium, 14.0))
+                                .color(p.ink),
+                        )
+                        .wrap(),
+                    );
+                },
+            );
+            let minus = widgets::button(ui, "−", widgets::Kind::Secondary, value > min, p);
+            let (value_rect, _) = ui.allocate_exact_size(Vec2::new(96.0, 44.0), Sense::hover());
+            ui.painter().text(
+                value_rect.center(),
+                Align2::CENTER_CENTER,
+                format!("{value} {unit}"),
+                mono(Weight::Semibold, if unit == "min" { 14.0 } else { 11.5 }),
+                p.ink,
+            );
+            let plus = widgets::button(ui, "+", widgets::Kind::Secondary, value < max, p);
+            if minus.clicked() && value > min {
+                app.step_pomodoro(field, -1);
+                app.focus = focus;
+            }
+            if plus.clicked() && value < max {
+                app.step_pomodoro(field, 1);
+                app.focus = focus;
+            }
+        });
+        if app.focus == focus {
+            let group = Rect::from_min_max(
+                Pos2::new(ui.max_rect().left(), top),
+                Pos2::new(ui.max_rect().right(), ui.cursor().bottom() - 8.0),
+            );
+            app.reveal_focus(ui, group);
+        }
     }
 }
 

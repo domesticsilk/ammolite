@@ -364,14 +364,20 @@ fn digit_cell(painter: &Painter, font_id: &FontId) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The colon rides in a narrower cell than a digit so the two halves of the
+/// clock read as one number instead of three spaced groups.
+const COLON_CELL: f32 = 0.62;
+
 fn clock_width(painter: &Painter, text: &str, font_id: &FontId) -> f32 {
     let digit = digit_cell(painter, font_id);
-    let colon = painter
-        .layout_no_wrap(":".to_owned(), font_id.clone(), Color32::PLACEHOLDER)
-        .size()
-        .x;
     text.chars()
-        .map(|c| if c.is_ascii_digit() { digit } else { colon })
+        .map(|c| {
+            if c.is_ascii_digit() {
+                digit
+            } else {
+                digit * COLON_CELL
+            }
+        })
         .sum()
 }
 
@@ -404,7 +410,7 @@ impl TabularClock {
             let cell = if c.is_ascii_digit() {
                 digit
             } else {
-                galley.size().x
+                digit * COLON_CELL
             };
             height = height.max(galley.size().y);
             cells.push((x + (cell - galley.size().x) / 2.0, galley));
@@ -543,6 +549,13 @@ mod tests {
                 );
                 assert_eq!(a.cells.len(), 5);
                 assert!(a.size.y > 0.0);
+                let digit = digit_cell(ui.painter(), &crate::theme::clock(112.0));
+                assert!(
+                    (a.size.x - (digit * 4.0 + digit * COLON_CELL)).abs() < 0.01,
+                    "{} vs {}",
+                    a.size.x,
+                    digit * 4.0 + digit * COLON_CELL
+                );
                 let wide = fit_clock_size(ui, "04:47", 112.0, 36.0, 10_000.0);
                 assert_eq!(wide, 112.0);
                 let narrow = fit_clock_size(ui, "04:47", 112.0, 36.0, 100.0);

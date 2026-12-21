@@ -1,5 +1,6 @@
 pub mod alerts;
 pub mod app;
+pub mod autostart;
 pub mod idle;
 pub mod model;
 pub mod motion;
@@ -10,5 +11,6 @@ pub mod theme;
 mod theme_catalog;
 pub mod timer;
 pub mod transfer;
+pub mod tray;
 pub mod ui;
 pub mod worklog;

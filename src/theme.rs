@@ -14,7 +14,6 @@ const BOLD: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf");
 const MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Medium.ttf");
 const MONO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-SemiBold.ttf");
 const MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Bold.ttf");
-const CLOCK: &[u8] = include_bytes!("../assets/fonts/Sora-SemiBold.ttf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -62,7 +61,7 @@ pub fn mono(weight: Weight, size: f32) -> FontId {
 }
 
 pub fn clock(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("clock".into()))
+    mono(Weight::Medium, size)
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -75,7 +74,6 @@ pub fn install_fonts(ctx: &egui::Context) {
         ("spline-mono-medium", MONO_MEDIUM),
         ("spline-mono-semibold", MONO_SEMIBOLD),
         ("spline-mono-bold", MONO_BOLD),
-        ("clock-semibold", CLOCK),
     ] {
         fonts
             .font_data
@@ -124,10 +122,6 @@ pub fn install_fonts(ctx: &egui::Context) {
             family(font_name, &mono_fallback),
         );
     }
-    fonts.families.insert(
-        FontFamily::Name("clock".into()),
-        family("clock-semibold", &sans_fallback),
-    );
     ctx.set_fonts(fonts);
 }
 
@@ -268,7 +262,7 @@ mod tests {
             mono(Weight::Bold, 72.0).family,
             FontFamily::Name("mono-bold".into())
         );
-        assert_eq!(clock(72.0).family, FontFamily::Name("clock".into()));
+        assert_eq!(clock(72.0).family, FontFamily::Name("mono-medium".into()));
         assert_eq!(clock(72.0).size, 72.0);
     }
 

@@ -1,5 +1,4 @@
 use chrono::{Datelike, NaiveDate};
-use egui::emath::TSTransform;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
@@ -18,6 +17,10 @@ use crate::stats::{
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer;
 use crate::ui::{column_layout, view_entry, widgets};
+use std::collections::HashMap;
+
+const TOP_TASK_LIMIT: usize = 5;
+const TOP_TASK_TITLE_CHARS: usize = 28;
 
 const WEEK_CHART_HEIGHT: f32 = 28.0;
 const WEEK_COLUMN_HEIGHT: f32 = 52.0;
@@ -88,15 +91,9 @@ pub fn stats_view(
     }
     let ctx = ui.ctx().clone();
     let progress = view_entry(&ctx, "stats");
-    if progress < 1.0 {
-        let offset = (1.0 - progress) * 10.0;
-        ui.with_visual_transform(
-            TSTransform::from_translation(Vec2::new(offset, 0.0)),
-            |ui| stats_scroll(ui, app, now, window_width, p, progress),
-        );
-    } else {
-        stats_scroll(ui, app, now, window_width, p, progress);
-    }
+    crate::ui::view_entry_transform(ui, progress, |ui| {
+        stats_scroll(ui, app, now, window_width, p, progress)
+    });
 }
 
 fn stats_scroll(
@@ -122,20 +119,23 @@ fn stats_scroll(
                     ui.add_space(left_pad);
                     ui.vertical(|ui| {
                         ui.set_width(column_width);
-                        content(ui, app, now, column_width, p);
+                        content(ui, app, now, column_width, p, progress);
                     });
                 });
             } else {
                 ui.set_width(column_width);
-                content(ui, app, now, column_width, p);
+                content(ui, app, now, column_width, p, progress);
             }
         });
 }
 
-fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry: f32) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let summary = stats::summarize(&app.state, app.stats_range, now);
     let week = stats::last_seven_days(&app.state, now);
+    let highlights = stats::highlights(&app.state, app.stats_range, now);
+    let today = local_today(now);
+    let reveal = range_reveal(ui.ctx(), app.stats_range);
 
     header(ui, app, now, width, p);
     rule(ui, width, p);
@@ -148,22 +148,41 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
         goal_block(ui, app, now, width, p);
     }
     ui.add_space(20.0);
-    week_block(ui, &week, now, width, p);
+    with_reveal(ui, reveal, |ui| {
+        highlights_block(
+            ui,
+            app.stats_range,
+            summary.general_secs,
+            &highlights,
+            today,
+            width,
+            p,
+        );
+    });
+    ui.add_space(20.0);
+    week_block(ui, &week, now, width, entry, p);
     ui.add_space(20.0);
     let towers = weekly_towers(&app.state, now);
-    tower_block(ui, &towers, now, width, p);
+    tower_block(ui, &towers, now, width, entry, p);
     ui.add_space(20.0);
     let heatmap = past_year_heatmap(&app.state, now);
-    heatmap_block(ui, &heatmap, width, p);
+    heatmap_block(ui, &heatmap, width, entry, p);
     ui.add_space(20.0);
     rule(ui, width, p);
     ui.add_space(20.0);
-    tag_block(ui, &summary, width, p);
+    with_reveal(ui, reveal, |ui| tag_block(ui, &summary, width, p));
+    if summary.session_count > 0 {
+        let top = stats::top_tasks(&app.state, app.stats_range, now, TOP_TASK_LIMIT);
+        ui.add_space(20.0);
+        rule(ui, width, p);
+        ui.add_space(20.0);
+        with_reveal(ui, reveal, |ui| top_tasks_block(ui, &top, width, p));
+    }
     if app.session_log_total(now) > 0 {
         ui.add_space(20.0);
         rule(ui, width, p);
         ui.add_space(20.0);
-        focus_log_block(ui, app, now, width, p);
+        with_reveal(ui, reveal, |ui| focus_log_block(ui, app, now, width, p));
     }
     if let Some(accuracy) = stats::estimate_accuracy(&app.state) {
         ui.add_space(20.0);
@@ -377,7 +396,299 @@ fn goal_block(ui: &mut Ui, app: &App, now: i64, width: f32, p: &Palette) {
     }
 }
 
-fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, p: &Palette) {
+pub(crate) fn reset_motion(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<(StatsRange, f64)>(Id::unique("ammolite_stats_range_reveal"));
+        data.remove::<HashMap<String, motion::Tween>>(Id::unique("ammolite_stats_top_task_tweens"));
+    });
+}
+
+fn local_today(now: i64) -> NaiveDate {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(now, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).date_naive())
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid fallback date"))
+}
+
+fn range_reveal(ctx: &egui::Context, range: StatsRange) -> f32 {
+    let reduced = motion::reduced(ctx);
+    let now = ctx.input(|i| i.time);
+    let reveal = range_reveal_at(ctx, range, now, reduced);
+    if reveal < 1.0 {
+        ctx.request_repaint();
+    }
+    reveal
+}
+
+fn range_reveal_at(ctx: &egui::Context, range: StatsRange, now: f64, reduced: bool) -> f32 {
+    let id = Id::unique("ammolite_stats_range_reveal");
+    let stored = ctx.data(|data| data.get_temp::<(StatsRange, f64)>(id));
+    let start = match stored {
+        Some((previous, start)) if previous == range => start,
+        Some(_) => {
+            ctx.data_mut(|data| data.insert_temp(id, (range, now)));
+            now
+        }
+        None => {
+            ctx.data_mut(|data| data.insert_temp(id, (range, now)));
+            return 1.0;
+        }
+    };
+    motion::progress(start, now, motion::FADE, reduced)
+}
+
+fn with_reveal(ui: &mut Ui, reveal: f32, add: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        if reveal < 1.0 {
+            ui.multiply_opacity(reveal);
+        }
+        add(ui);
+    });
+}
+
+fn comparison_label(range: StatsRange) -> Option<&'static str> {
+    match range {
+        StatsRange::Today => Some("vs yesterday"),
+        StatsRange::SevenDays => Some("vs previous 7 days"),
+        StatsRange::ThirtyDays => Some("vs previous 30 days"),
+        StatsRange::AllTime => None,
+    }
+}
+
+fn comparison_value(current: u64, previous: u64) -> (String, bool) {
+    if previous == 0 {
+        return if current == 0 {
+            ("None yet".to_owned(), true)
+        } else {
+            ("No previous focus".to_owned(), true)
+        };
+    }
+    let percent = (((current as f64 - previous as f64) / previous as f64) * 100.0).round() as i64;
+    if percent == 0 {
+        ("0%".to_owned(), false)
+    } else {
+        (format!("{percent:+}%"), false)
+    }
+}
+
+fn day_count(days: usize) -> String {
+    if days == 1 {
+        "1 day".to_owned()
+    } else {
+        format!("{days} days")
+    }
+}
+
+fn streak_value(current: usize, longest: usize) -> (String, bool) {
+    if longest == 0 {
+        return ("None yet".to_owned(), true);
+    }
+    (
+        format!("{} \u{b7} best {}", day_count(current), day_count(longest)),
+        false,
+    )
+}
+
+fn best_day_value(best: Option<&stats::DayBar>, today: NaiveDate) -> (String, bool) {
+    match best {
+        None => ("None yet".to_owned(), true),
+        Some(bar) => (
+            format!(
+                "{} \u{b7} {}",
+                session_date_label(&bar.day, today),
+                timer::fmt_total(bar.secs)
+            ),
+            false,
+        ),
+    }
+}
+
+fn top_task_fraction(secs: u64, max_secs: u64) -> f32 {
+    if max_secs == 0 {
+        return 0.0;
+    }
+    (secs as f32 / max_secs as f32).clamp(0.0, 1.0)
+}
+
+fn highlights_block(
+    ui: &mut Ui,
+    range: StatsRange,
+    current_secs: u64,
+    highlights: &stats::Highlights,
+    today: NaiveDate,
+    width: f32,
+    p: &Palette,
+) {
+    ui.add(Label::new(
+        RichText::new("Highlights")
+            .font(font(Weight::Semibold, 16.0))
+            .color(p.ink),
+    ));
+    ui.add_space(6.0);
+    // (label, value, muted, mono, larger)
+    let mut rows: Vec<(&'static str, String, bool, bool, bool)> = Vec::new();
+    if let (Some(label), Some(previous)) = (comparison_label(range), highlights.previous_secs) {
+        let (value, muted) = comparison_value(current_secs, previous);
+        rows.push((label, value, muted, !muted, false));
+    }
+    let (best, best_muted) = best_day_value(highlights.best_day.as_ref(), today);
+    rows.push(("Best day", best, best_muted, false, !best_muted));
+    if highlights.active_days > 0 {
+        rows.push((
+            "Daily average",
+            timer::fmt_total(highlights.average_secs),
+            false,
+            true,
+            false,
+        ));
+    } else {
+        rows.push(("Daily average", "None yet".to_owned(), true, false, false));
+    }
+    let (streak, streak_muted) = streak_value(highlights.current_streak, highlights.longest_streak);
+    rows.push(("Streak", streak, streak_muted, false, !streak_muted));
+    rows.push((
+        "Pomodoros",
+        highlights.pomodoros.to_string(),
+        false,
+        true,
+        false,
+    ));
+    for (label, value, muted, mono_value, larger) in rows {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
+        let painter = ui.painter();
+        painter.text(
+            Pos2::new(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+        let value_font = if mono_value && !muted {
+            mono(Weight::Medium, 12.5)
+        } else {
+            font(Weight::Medium, if larger { 13.5 } else { 12.5 })
+        };
+        let value_color = if muted { p.ink_muted } else { p.ink };
+        painter.text(
+            Pos2::new(rect.right(), rect.center().y),
+            Align2::RIGHT_CENTER,
+            &value,
+            value_font,
+            value_color,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), rect.bottom() - 0.5),
+                Pos2::new(rect.right(), rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, p.line),
+        );
+        response
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{label}, {value}")));
+    }
+}
+
+fn top_task_fractions(ctx: &egui::Context, rows: &[stats::TopTaskRow]) -> Vec<f32> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let id = Id::unique("ammolite_stats_top_task_tweens");
+    let now = ctx.input(|i| i.time);
+    let reduced = motion::reduced(ctx);
+    let previous: HashMap<String, motion::Tween> =
+        ctx.data(|data| data.get_temp(id)).unwrap_or_default();
+    let max_secs = rows[0].secs;
+    let mut next: HashMap<String, motion::Tween> = HashMap::with_capacity(rows.len());
+    let mut fractions = Vec::with_capacity(rows.len());
+    let mut animating = false;
+    for row in rows {
+        let target = top_task_fraction(row.secs, max_secs);
+        let tween = motion::update_tween(
+            previous.get(&row.label).copied(),
+            target,
+            now,
+            motion::STANDARD,
+            reduced,
+        );
+        let value = motion::tween_sample(tween, now, motion::STANDARD, reduced);
+        if (value - target).abs() > 1e-4 {
+            animating = true;
+        }
+        fractions.push(value);
+        next.insert(row.label.clone(), tween);
+    }
+    ctx.data_mut(|data| data.insert_temp(id, next));
+    if animating {
+        ctx.request_repaint();
+    }
+    fractions
+}
+
+fn top_tasks_block(ui: &mut Ui, rows: &[stats::TopTaskRow], width: f32, p: &Palette) {
+    ui.add(Label::new(
+        RichText::new("Top tasks")
+            .font(font(Weight::Semibold, 16.0))
+            .color(p.ink),
+    ));
+    ui.add_space(6.0);
+    let fractions = top_task_fractions(ui.ctx(), rows);
+    for (row, fraction) in rows.iter().zip(fractions) {
+        let duration = timer::fmt_total(row.secs);
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+        let painter = ui.painter();
+        let title: String = if row.label.chars().count() > TOP_TASK_TITLE_CHARS {
+            row.label
+                .chars()
+                .take(TOP_TASK_TITLE_CHARS - 1)
+                .collect::<String>()
+                + "\u{2026}"
+        } else {
+            row.label.clone()
+        };
+        let text_y = rect.top() + 17.0;
+        painter.text(
+            Pos2::new(rect.left(), text_y),
+            Align2::LEFT_CENTER,
+            &title,
+            font(Weight::Medium, 15.0),
+            p.ink,
+        );
+        painter.text(
+            Pos2::new(rect.right(), text_y),
+            Align2::RIGHT_CENTER,
+            &duration,
+            mono(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+        let bar_y = rect.bottom() - 12.0;
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(rect.left(), bar_y), Vec2::new(width, 3.0)),
+            0.0,
+            p.line,
+        );
+        if fraction > 0.0 {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left(), bar_y),
+                    Vec2::new(width * fraction, 3.0),
+                ),
+                0.0,
+                p.ink_muted,
+            );
+        }
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), rect.bottom() - 0.5),
+                Pos2::new(rect.right(), rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, p.line),
+        );
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Label, true, format!("{}, {duration}", row.label))
+        });
+    }
+}
+
+fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, entry: f32, p: &Palette) {
     ui.add(Label::new(
         RichText::new("Last 7 days")
             .font(font(Weight::Medium, 12.5))
@@ -400,7 +711,7 @@ fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, p: &Pal
         let is_today = bar.day == today;
         let painter = ui.painter();
         let baseline_y = column_rect.top() + WEEK_CHART_HEIGHT;
-        let height = bar_height(bar.secs, max_secs);
+        let height = bar_height(bar.secs, max_secs) * entry.clamp(0.0, 1.0);
         if height > 0.0 {
             let bar_rect = Rect::from_min_max(
                 Pos2::new(column_rect.center().x - 4.0, baseline_y - height),
@@ -505,7 +816,8 @@ fn empty_week_note(towers: &WeeklyTowers) -> Option<&'static str> {
     }
 }
 
-fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Palette) {
+fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, entry: f32, p: &Palette) {
+    let entry = entry.clamp(0.0, 1.0);
     ui.add(Label::new(
         RichText::new("Weekly towers")
             .font(font(Weight::Medium, 12.5))
@@ -563,7 +875,7 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, p: &Pal
             let heights = stack_heights(&secs, plot_height);
             let mut bottom = baseline_y;
             for (segment_index, segment) in day.segments.iter().enumerate() {
-                let segment_height = heights.get(segment_index).copied().unwrap_or(0.0);
+                let segment_height = heights.get(segment_index).copied().unwrap_or(0.0) * entry;
                 let top = bottom - segment_height;
                 let segment_rect =
                     Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
@@ -789,7 +1101,8 @@ fn next_month_label_x(
         .then_some(desired)
 }
 
-fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, p: &Palette) {
+fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, entry: f32, p: &Palette) {
+    let entry = entry.clamp(0.0, 1.0);
     let layout = heat_layout(width);
     let pitch = layout.cell + layout.gap;
     let summary = active_days_label(heatmap.active_days, heatmap.total_secs);
@@ -860,7 +1173,12 @@ fn heatmap_block(ui: &mut Ui, heatmap: &Heatmap, width: f32, p: &Palette) {
                 ),
                 Vec2::splat(layout.cell),
             );
-            painter.rect_filled(cell_rect, CornerRadius::same(2), heat_fill(cell.level, p));
+            let fill = if entry >= 1.0 {
+                heat_fill(cell.level, p)
+            } else {
+                widgets::mix(p.line, heat_fill(cell.level, p), entry)
+            };
+            painter.rect_filled(cell_rect, CornerRadius::same(2), fill);
         }
     }
 
@@ -1388,13 +1706,14 @@ fn inline_session_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Pal
             .id(edit_id)
             .font(font(Weight::Medium, 15.0))
             .text_color(p.ink)
+            .align(Align2::LEFT_CENTER)
             .frame(
                 Frame::NONE
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0, p.line))
-                    .corner_radius(2),
+                    .corner_radius(2)
+                    .inner_margin(Margin::symmetric(8, 11)),
             )
-            .margin(Margin::symmetric(8, 11))
             .desired_width(rect.width())
             .min_size(Vec2::new(rect.width(), 44.0))
             .show(&mut child)
@@ -1415,16 +1734,20 @@ fn inline_session_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Pal
 #[cfg(test)]
 mod tests {
     use super::{
-        active_days_label, bar_height, bucket_label, empty_week_note, heat_cell_at, heat_fill,
-        heat_layout, heatmap_a11y_label, next_month_label_x, notes, session_count_label,
-        tower_color, tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
-        tower_width_for, truncate_legend_label,
+        active_days_label, bar_height, best_day_value, bucket_label, comparison_label,
+        comparison_value, empty_week_note, heat_cell_at, heat_fill, heat_layout,
+        heatmap_a11y_label, next_month_label_x, notes, range_reveal_at, session_count_label,
+        streak_value, top_task_fraction, tower_color, tower_day_a11y_label, tower_day_tooltip,
+        tower_label_fits, tower_plot_height, tower_width_for, truncate_legend_label,
     };
     use crate::model::{StateFile, Theme};
+    use crate::motion;
     use crate::stats::{
-        past_year_heatmap, StatsSummary, TagBucket, TagRow, TowerDay, TowerSegment, WeeklyTowers,
+        self, past_year_heatmap, StatsRange, StatsSummary, TagBucket, TagRow, TowerDay,
+        TowerSegment, WeeklyTowers,
     };
     use crate::theme::{contrast, palette};
+    use chrono::NaiveDate;
     use egui::Pos2;
 
     fn summary(rows: Vec<TagRow>, overlap: bool, legacy: bool) -> StatsSummary {
@@ -1829,5 +2152,101 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn comparison_label_and_value_format_previous_period() {
+        assert_eq!(comparison_label(StatsRange::Today), Some("vs yesterday"));
+        assert_eq!(
+            comparison_label(StatsRange::SevenDays),
+            Some("vs previous 7 days")
+        );
+        assert_eq!(
+            comparison_label(StatsRange::ThirtyDays),
+            Some("vs previous 30 days")
+        );
+        assert_eq!(comparison_label(StatsRange::AllTime), None);
+        assert_eq!(comparison_value(120, 100), ("+20%".to_owned(), false));
+        assert_eq!(comparison_value(80, 100), ("-20%".to_owned(), false));
+        assert_eq!(comparison_value(100, 100), ("0%".to_owned(), false));
+        assert_eq!(comparison_value(1, 3), ("-67%".to_owned(), false));
+        assert_eq!(
+            comparison_value(60, 0),
+            ("No previous focus".to_owned(), true)
+        );
+        assert_eq!(comparison_value(0, 0), ("None yet".to_owned(), true));
+    }
+
+    #[test]
+    fn streak_and_best_day_values_format_plurals_and_missing() {
+        assert_eq!(streak_value(0, 0), ("None yet".to_owned(), true));
+        assert_eq!(
+            streak_value(1, 1),
+            ("1 day \u{b7} best 1 day".to_owned(), false)
+        );
+        assert_eq!(
+            streak_value(3, 9),
+            ("3 days \u{b7} best 9 days".to_owned(), false)
+        );
+        assert_eq!(
+            streak_value(0, 5),
+            ("0 days \u{b7} best 5 days".to_owned(), false)
+        );
+        let today = NaiveDate::from_ymd_opt(2026, 1, 3).expect("valid date");
+        assert_eq!(best_day_value(None, today), ("None yet".to_owned(), true));
+        let best = stats::DayBar {
+            day: "2026-01-02".into(),
+            secs: 400,
+        };
+        assert_eq!(
+            best_day_value(Some(&best), today),
+            ("Jan 2 \u{b7} 6m".to_owned(), false)
+        );
+        let older = stats::DayBar {
+            day: "2025-12-31".into(),
+            secs: 30,
+        };
+        assert_eq!(
+            best_day_value(Some(&older), today),
+            ("Dec 31 2025 \u{b7} <1m".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn range_reveal_skips_first_entry_and_animates_changes() {
+        let ctx = egui::Context::default();
+        assert_eq!(range_reveal_at(&ctx, StatsRange::Today, 1.0, false), 1.0);
+        assert_eq!(
+            range_reveal_at(&ctx, StatsRange::SevenDays, 2.0, false),
+            0.0
+        );
+        let mid = range_reveal_at(
+            &ctx,
+            StatsRange::SevenDays,
+            2.0 + motion::FADE as f64 / 2.0,
+            false,
+        );
+        assert!(mid > 0.0 && mid < 1.0, "mid {mid}");
+        assert_eq!(
+            range_reveal_at(
+                &ctx,
+                StatsRange::SevenDays,
+                2.0 + motion::FADE as f64,
+                false
+            ),
+            1.0
+        );
+        assert_eq!(
+            range_reveal_at(&ctx, StatsRange::ThirtyDays, 5.0, true),
+            1.0
+        );
+    }
+
+    #[test]
+    fn top_task_fraction_scales_against_first_row() {
+        assert_eq!(top_task_fraction(50, 200), 0.25);
+        assert_eq!(top_task_fraction(200, 200), 1.0);
+        assert_eq!(top_task_fraction(0, 200), 0.0);
+        assert_eq!(top_task_fraction(10, 0), 0.0);
     }
 }

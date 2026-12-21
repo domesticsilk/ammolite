@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0 (2026-12-21)
+
+- System tray: a tray icon with state-aware labels and enabled states: `Show Ammolite` / `Hide Ammolite`, `Start` / `Pause` / `Resume` / `Start break`, `Stop` / `Skip break`, `Take a break` (only while a Flowtime break is due), `Mini mode` / `Exit mini mode`, and `Quit Ammolite`. Active titles read `{clock} · {phase}` (with ` · Paused` or `Break due`), idle Pomodoro breaks show `Break ready`, and the Linux AppIndicator label or Windows/macOS tooltip follows the snapshot; left-clicking the tray icon toggles the window on Windows and macOS. Closing the window hides it to the tray while the timer and reminders keep running when the tray is available; a second launch raises the existing window instead of opening a duplicate. `Close to tray` and `Launch at login` live in Settings > System, with Linux `.desktop`, Windows `HKCU Run`, and macOS LaunchAgent entries.
+- Mini mode: `M` from neutral Main focus or the tray's `Mini mode` item opens a 340 x 220, non-resizable, always-on-top mini player with a state line, clock, truncated task title, `Start` / `Pause` / `Resume` and `Stop` / `Skip break`, and `Exit mini`. Dragging the header moves the window; `M` or `Esc` restores the previous view, focus, window size, and maximized state. Inside mini, `Tab`/`Shift+Tab` and `Left`/`Right` cycle controls, `Enter`/`Space` activates, `S` stops or skips the break, and `B` takes a Flowtime break when due.
+- Configurable Pomodoro: Settings > Pomodoro edits work length (5 to 120
+  minutes in 5-minute steps), short break (1 to 60 minutes), long break (5 to
+  120 minutes in 5-minute steps), and cycle length (1 to 8 sessions), plus
+  `Auto-start breaks` (on by default) and `Auto-start focus` (off by default).
+  Idle breaks can be started or skipped without a bound task.
+- Task details: notes up to 2000 characters and a checklist of up to 20 items
+  (120 characters each), opened with `N` or the row details glyph. Open rows
+  show muted `notes` and `checklist done/total` indicators; editing is locked
+  while the timer runs. Long checklist items wrap in rows that grow to fit
+  while keeping the first line aligned with the checkbox and `Remove`.
+- Focus view composition: the clock, state line, controls, idle task picker
+  and footer center vertically when the body fits the viewport with room on
+  both sides, and top-anchor with a trailing scroll gap on short windows.
+- Timer clock: all three clocks (Main dial, Focus view, mini mode) now use Spline Sans Mono Medium on uniform digit cells with a narrower 0.62-cell colon, replacing Sora SemiBold. The dial clock centers on its ink and rises 10 px only when a state line sits below it, so the number sits dead center inside the ring when no line is shown. Sora and its license file were removed.
+- Focus clock sizing: the Focus clock scales with the column width from 112 px at the default width up to 184 px on wide windows, capped at 28% of the view viewport height, then shrinks to fit narrow columns with a 36 px minimum. This keeps it one dominant focal point without filling the page.
+- Task search toggle: clicking the `Tasks` header search glyph again closes search and clears the query (labelled `Close search` while open), in addition to `Esc`.
+- Reminder `Snooze 10m`: reminder banners gain a snooze action that hides the
+  banner and fires the same reminder again after ten minutes (persisted in
+  state), while Dismiss still clears it until the next due date.
+- Stats expansion: a new `30 days` range joins the Stats track (`Today`, `7 days`, `30 days`, `All time`), plus a `Highlights` block comparing the range with the previous equal-length period and showing best day, daily average, current/longest streak, and completed pomodoros, and a `Top tasks` block ranking up to five tasks in range with thin proportional bars.
+- Motion polish: a shared `Tween` helper drives Stats entry growth for 7-day bars, tower stacks, and heatmap fills, fades range-dependent Stats sections and morphs Top tasks bars on range changes, and dial tick glide now eases in and out; `Reduced` stays instant.
+- Main tab and field cleanup: the top strip gains `Main` before `Stats`
+  (and in the Main Tab cycle), returning to the timer from Stats, Focus,
+  Settings, or Task details while clearing view-local state. Task details
+  moves the notes character counter onto the Notes heading row, uses a 5-row
+  15 px notes field, and aligns a 44 px checklist add field with the 44 px
+  `Add` button; inline task and Focus log editors use the same centered text.
+- App icon from the supplied artwork on the window, tray, and Windows
+  installer.
+
 ## 0.3.0 (2026-12-20)
 
 - Scheduled tasks: inline `due`, `repeat`, and `remind` tokens plus a muted

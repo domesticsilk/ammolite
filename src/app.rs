@@ -2,7 +2,9 @@ use egui::{Context, Event, Key, Modifiers};
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{FocusSession, LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter};
+use crate::model::{
+    ChecklistItem, FocusSession, LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter,
+};
 use crate::stats::StatsRange;
 use crate::tags;
 use crate::timer::{self, Mode, Notice, Phase, Status, Timer};
@@ -11,6 +13,18 @@ use crate::transfer::{self, ImportSummary};
 /// No keyboard or mouse input for this long pauses a running focus timer.
 pub const IDLE_PAUSE_SECS: u64 = 300;
 pub const SESSION_LOG_CAP: usize = 20;
+const MIN_WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(360.0, 520.0);
+const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(430.0, 760.0);
+const MINI_WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(340.0, 220.0);
+
+fn title_excerpt(title: &str, max_chars: usize) -> String {
+    if title.chars().count() <= max_chars {
+        return title.to_owned();
+    }
+    let mut excerpt: String = title.chars().take(max_chars.saturating_sub(1)).collect();
+    excerpt.push('…');
+    excerpt
+}
 
 /// Canonical editable duration: whole minutes in a form the duration parser
 /// accepts back unchanged (`25m`, `1h30m`, `1h`).
@@ -35,6 +49,14 @@ pub(crate) fn search_id() -> egui::Id {
 
 pub(crate) fn theme_search_id() -> egui::Id {
     egui::Id::unique("ammolite_theme_search")
+}
+
+pub(crate) fn details_notes_id() -> egui::Id {
+    egui::Id::unique("ammolite_details_notes")
+}
+
+pub(crate) fn details_item_id() -> egui::Id {
+    egui::Id::unique("ammolite_details_item")
 }
 
 pub fn count_label(count: usize, noun: &str) -> String {
@@ -97,6 +119,7 @@ pub enum View {
     Settings,
     Stats,
     FocusMode,
+    TaskDetails,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,6 +137,7 @@ pub enum Focus {
     Stepper,
     Primary,
     Secondary,
+    MainNav,
     StatsNav,
     FocusNav,
     Settings,
@@ -124,6 +148,14 @@ pub enum Focus {
     SettingsNotifications,
     SettingsIdle,
     SettingsGoal,
+    SettingsWork,
+    SettingsShortBreak,
+    SettingsLongBreak,
+    SettingsCycle,
+    SettingsAutoBreaks,
+    SettingsAutoFocus,
+    SettingsCloseToTray,
+    SettingsAutostart,
     SettingsCopy,
     SettingsExport,
     SettingsImport,
@@ -136,6 +168,27 @@ pub enum Focus {
     FocusModeBreak,
     FocusModePrimary,
     FocusModeSecondary,
+    DetailsBack,
+    DetailsNotes,
+    DetailsNewItem,
+    DetailsAdd,
+    MiniPrimary,
+    MiniSecondary,
+    MiniExit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReminderBanner {
+    pub task_id: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PomodoroSetting {
+    Work,
+    ShortBreak,
+    LongBreak,
+    Cycle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,7 +287,7 @@ pub struct App {
     pub search_open: bool,
     pub search_query: String,
     pub archive_open: bool,
-    pub reminders: Vec<String>,
+    pub reminders: Vec<ReminderBanner>,
     pub add_text: String,
     pub focus: Focus,
     pub view: View,
@@ -259,6 +312,19 @@ pub struct App {
     pub(crate) last_theme: Option<Theme>,
     pub(crate) last_reduced_motion: Option<bool>,
     last_title: String,
+    pub tray: Option<crate::tray::Tray>,
+    instance_rx: Option<std::sync::mpsc::Receiver<()>>,
+    allow_quit: bool,
+    window_hidden: bool,
+    window_minimized: bool,
+    pub details_input: String,
+    pub autostart_error: Option<String>,
+    pub mini: bool,
+    mini_return_focus: Focus,
+    mini_restore_size: Option<egui::Vec2>,
+    mini_was_maximized: bool,
+    last_window_size: Option<egui::Vec2>,
+    last_tray: Option<crate::tray::TraySnapshot>,
 }
 
 impl App {
@@ -300,6 +366,19 @@ impl App {
             last_theme: None,
             last_reduced_motion: None,
             last_title: String::new(),
+            tray: None,
+            instance_rx: None,
+            allow_quit: false,
+            window_hidden: false,
+            window_minimized: false,
+            details_input: String::new(),
+            autostart_error: None,
+            mini: false,
+            mini_return_focus: Focus::None,
+            mini_restore_size: None,
+            mini_was_maximized: false,
+            last_window_size: None,
+            last_tray: None,
         };
         let notices = timer::advance(&mut app.state, now);
         if let Some(notice) = notices.last() {
@@ -336,6 +415,12 @@ impl App {
 
     pub fn timer_active(&self) -> bool {
         self.state.timer.status != Status::Idle
+    }
+
+    pub fn idle_pomodoro_break(&self) -> bool {
+        self.state.timer.status == Status::Idle
+            && self.state.timer.mode == Mode::Pomodoro
+            && self.state.timer.phase == Phase::Break
     }
 
     fn first_open(&self) -> Option<u64> {
@@ -383,6 +468,9 @@ impl App {
                 done_at: None,
                 archived: false,
                 reminded_for: None,
+                notes: String::new(),
+                checklist: Vec::new(),
+                snoozed_until: None,
             },
         );
         self.add_text.clear();
@@ -416,6 +504,8 @@ impl App {
                 task.pomodoros = 0;
                 task.done_at = None;
                 task.reminded_for = None;
+                task.snoozed_until = None;
+                self.dismiss_reminder(id);
                 for session in &mut self.state.sessions {
                     if session.task_id == Some(id) {
                         session.repeat_closed = true;
@@ -438,6 +528,7 @@ impl App {
         let now_done = task.done;
         if now_done {
             task.done_at = Some(now);
+            task.snoozed_until = None;
         } else {
             task.done_at = None;
             task.archived = false;
@@ -446,8 +537,11 @@ impl App {
             self.editing = None;
             self.edit_focus_pending = false;
         }
-        if now_done && self.selected == Some(id) {
-            self.selected = self.first_open();
+        if now_done {
+            self.dismiss_reminder(id);
+            if self.selected == Some(id) {
+                self.selected = self.first_open();
+            }
         }
         if !now_done && self.done_selected == Some(id) {
             self.done_selected = None;
@@ -471,6 +565,7 @@ impl App {
         }
         let was_selected = self.selected == Some(id);
         let removed = self.state.tasks.remove(index);
+        self.forget_reminder(id);
         self.undo = Some((
             UndoAction::Task {
                 task: removed,
@@ -761,6 +856,14 @@ impl App {
         self.normalize_filtered_selection();
     }
 
+    pub fn toggle_search(&mut self) {
+        if self.search_open {
+            self.close_search();
+        } else {
+            self.open_search();
+        }
+    }
+
     pub fn normalize_filtered_selection(&mut self) {
         let open = self.visible_open();
         let done = self.visible_done();
@@ -827,6 +930,7 @@ impl App {
         if !found {
             return false;
         }
+        self.forget_reminder(id);
         if self.archive_selected == Some(id) {
             self.archive_selected = None;
         }
@@ -862,17 +966,25 @@ impl App {
             if crate::schedule::reminder_ready(task, now) {
                 if let Some(due) = task.due.clone() {
                     task.reminded_for = Some(due);
+                    task.snoozed_until = None;
                     let mins = task.remind_mins.unwrap_or(0);
-                    fired.push((task.title.clone(), crate::schedule::fmt_remind(mins)));
+                    fired.push((
+                        task.id,
+                        task.title.clone(),
+                        crate::schedule::fmt_remind(mins),
+                    ));
                 }
             }
         }
         if fired.is_empty() {
             return false;
         }
-        for (title, time) in fired {
-            self.reminders
-                .push(format!("Reminder: {title} \u{b7} {time}"));
+        for (task_id, title, time) in fired {
+            let text = format!("Reminder: {title} \u{b7} {time}");
+            self.reminders.push(ReminderBanner {
+                task_id,
+                text: text.clone(),
+            });
             crate::alerts::notify_reminder(
                 &title,
                 self.state.settings.sound,
@@ -881,6 +993,26 @@ impl App {
         }
         self.save();
         true
+    }
+
+    pub fn dismiss_reminder(&mut self, task_id: u64) {
+        self.reminders
+            .retain(|reminder| reminder.task_id != task_id);
+    }
+
+    pub fn snooze_reminder(&mut self, task_id: u64, now: i64) {
+        let Some(task) = self.state.tasks.iter_mut().find(|task| task.id == task_id) else {
+            self.dismiss_reminder(task_id);
+            return;
+        };
+        task.reminded_for = None;
+        task.snoozed_until = Some(now.saturating_add(600));
+        self.dismiss_reminder(task_id);
+        self.save();
+    }
+
+    fn forget_reminder(&mut self, task_id: u64) {
+        self.dismiss_reminder(task_id);
     }
 
     /// Swap the selected open task with its open neighbour, so the list
@@ -1174,6 +1306,190 @@ impl App {
         self.save();
     }
 
+    pub fn step_pomodoro(&mut self, field: PomodoroSetting, dir: i32) {
+        use crate::timer::{
+            POMODORO_CYCLE_MAX, POMODORO_CYCLE_MIN, POMODORO_LONG_MAX_MINS, POMODORO_LONG_MIN_MINS,
+            POMODORO_SHORT_MAX_MINS, POMODORO_SHORT_MIN_MINS, POMODORO_WORK_MAX_MINS,
+            POMODORO_WORK_MIN_MINS,
+        };
+        let settings = &mut self.state.settings;
+        let (value, min, max, step) = match field {
+            PomodoroSetting::Work => (
+                settings.pomodoro_work_mins,
+                POMODORO_WORK_MIN_MINS,
+                POMODORO_WORK_MAX_MINS,
+                5,
+            ),
+            PomodoroSetting::ShortBreak => (
+                settings.pomodoro_short_break_mins,
+                POMODORO_SHORT_MIN_MINS,
+                POMODORO_SHORT_MAX_MINS,
+                1,
+            ),
+            PomodoroSetting::LongBreak => (
+                settings.pomodoro_long_break_mins,
+                POMODORO_LONG_MIN_MINS,
+                POMODORO_LONG_MAX_MINS,
+                5,
+            ),
+            PomodoroSetting::Cycle => (
+                settings.pomodoro_cycle,
+                POMODORO_CYCLE_MIN,
+                POMODORO_CYCLE_MAX,
+                1,
+            ),
+        };
+        let next = (value as i32 + dir * step).clamp(min as i32, max as i32) as u32;
+        if next == value {
+            return;
+        }
+        let cycle_changed = matches!(field, PomodoroSetting::Cycle);
+        match field {
+            PomodoroSetting::Work => settings.pomodoro_work_mins = next,
+            PomodoroSetting::ShortBreak => settings.pomodoro_short_break_mins = next,
+            PomodoroSetting::LongBreak => settings.pomodoro_long_break_mins = next,
+            PomodoroSetting::Cycle => settings.pomodoro_cycle = next,
+        }
+        if cycle_changed {
+            self.state.timer.cycle_done = self.state.timer.cycle_done.min(next);
+        }
+        timer::refresh_idle_pomodoro(&mut self.state);
+        self.save();
+    }
+
+    pub fn set_auto_start_breaks(&mut self, enabled: bool) {
+        if self.state.settings.auto_start_breaks == enabled {
+            return;
+        }
+        self.state.settings.auto_start_breaks = enabled;
+        self.save();
+    }
+
+    pub fn set_auto_start_focus(&mut self, enabled: bool) {
+        if self.state.settings.auto_start_focus == enabled {
+            return;
+        }
+        self.state.settings.auto_start_focus = enabled;
+        self.save();
+    }
+
+    pub fn set_close_to_tray(&mut self, enabled: bool) {
+        if self.state.settings.close_to_tray == enabled {
+            return;
+        }
+        self.state.settings.close_to_tray = enabled;
+        self.save();
+    }
+
+    pub fn set_launch_at_login(&mut self, enabled: bool) {
+        if self.state.settings.launch_at_login == enabled {
+            return;
+        }
+        match crate::autostart::set(enabled) {
+            Ok(()) => {
+                self.state.settings.launch_at_login = enabled;
+                self.autostart_error = None;
+                self.save();
+            }
+            Err(err) => self.autostart_error = Some(err),
+        }
+    }
+
+    pub fn open_task_details(&mut self, now: i64) -> bool {
+        let Some(id) = self.selected_open() else {
+            return false;
+        };
+        self.commit_edit(now);
+        if self.state.tasks.iter().any(|task| task.id == id) {
+            self.view = View::TaskDetails;
+            self.focus = Focus::DetailsBack;
+            self.details_input.clear();
+            self.copied_until = None;
+            self.reveal_pending = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn close_task_details(&mut self) {
+        self.view = View::Main;
+        self.focus = Focus::Row;
+        self.details_input.clear();
+        self.reveal_pending = true;
+    }
+
+    pub fn set_task_notes(&mut self, task_id: u64, notes: String) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let Some(task) = self.state.tasks.iter_mut().find(|task| task.id == task_id) else {
+            return false;
+        };
+        if task.notes == notes {
+            return false;
+        }
+        task.notes = notes;
+        task.sanitize_details();
+        self.save();
+        true
+    }
+
+    pub fn add_checklist_item(&mut self, task_id: u64, text: &str) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let Some(task) = self.state.tasks.iter_mut().find(|task| task.id == task_id) else {
+            return false;
+        };
+        if task.checklist.len() >= crate::tags::MAX_CHECKLIST_ITEMS {
+            return false;
+        }
+        let text: String = text
+            .trim()
+            .chars()
+            .take(crate::tags::MAX_CHECKLIST_ITEM_CHARS)
+            .collect();
+        if text.is_empty() {
+            return false;
+        }
+        task.checklist.push(ChecklistItem { text, done: false });
+        self.save();
+        true
+    }
+
+    pub fn toggle_checklist_item(&mut self, task_id: u64, index: usize) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let Some(item) = self
+            .state
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == task_id)
+            .and_then(|task| task.checklist.get_mut(index))
+        else {
+            return false;
+        };
+        item.done = !item.done;
+        self.save();
+        true
+    }
+
+    pub fn remove_checklist_item(&mut self, task_id: u64, index: usize) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let Some(task) = self.state.tasks.iter_mut().find(|task| task.id == task_id) else {
+            return false;
+        };
+        if index >= task.checklist.len() {
+            return false;
+        }
+        task.checklist.remove(index);
+        self.save();
+        true
+    }
+
     /// Pause a running focus timer once it has been idle long enough, at the
     /// last input moment. Returns whether it paused.
     pub fn maybe_pause_idle(&mut self, now: i64, idle_secs: u64) -> bool {
@@ -1320,6 +1636,11 @@ impl App {
         }
         let summary = pending.summary;
         self.state = pending.state;
+        if let Err(err) = crate::autostart::set(self.state.settings.launch_at_login) {
+            self.autostart_error = Some(err);
+        } else {
+            self.autostart_error = None;
+        }
         self.undo = None;
         self.selected = self.first_open();
         self.done_selected = None;
@@ -1371,6 +1692,19 @@ impl App {
         self.reveal_pending = true;
     }
 
+    pub fn open_main(&mut self, now: i64) {
+        self.commit_edit(now);
+        self.view = View::Main;
+        self.focus = Focus::MainNav;
+        self.session_edit = None;
+        self.copied_until = None;
+        self.pending_import = None;
+        self.transfer_status = None;
+        self.theme_picker = ThemePicker::default();
+        self.details_input.clear();
+        self.reveal_pending = true;
+    }
+
     pub fn open_stats(&mut self, now: i64) {
         self.commit_edit(now);
         self.view = View::Stats;
@@ -1393,6 +1727,7 @@ impl App {
         self.copied_until = None;
         self.reveal_pending = true;
         if self.state.timer.status == Status::Idle
+            && !self.idle_pomodoro_break()
             && self.selected_open().is_none()
             && self.has_open_task()
         {
@@ -1486,6 +1821,11 @@ impl App {
     }
 
     fn route_keys(&mut self, ctx: &Context, now: i64) {
+        if self.mini {
+            self.drop_text_events(ctx);
+            self.route_mini_keys(ctx, now);
+            return;
+        }
         if self.session_edit.is_some() {
             let (shift_tab, tab) = consume_tabs(ctx);
             if shift_tab || tab {
@@ -1525,6 +1865,10 @@ impl App {
         if self.view == View::FocusMode {
             self.drop_text_events(ctx);
             self.route_focus_keys(ctx, now);
+            return;
+        }
+        if self.view == View::TaskDetails {
+            self.route_details_keys(ctx, now);
             return;
         }
         if self.view == View::Main
@@ -1618,6 +1962,11 @@ impl App {
                     self.focus = Focus::Primary;
                 }
             }
+            Focus::MainNav => {
+                if consume_activate(ctx) {
+                    self.open_main(now);
+                }
+            }
             Focus::StatsNav => {
                 if consume_activate(ctx) {
                     self.open_stats(now);
@@ -1642,6 +1991,14 @@ impl App {
             | Focus::SettingsNotifications
             | Focus::SettingsIdle
             | Focus::SettingsGoal
+            | Focus::SettingsWork
+            | Focus::SettingsShortBreak
+            | Focus::SettingsLongBreak
+            | Focus::SettingsCycle
+            | Focus::SettingsAutoBreaks
+            | Focus::SettingsAutoFocus
+            | Focus::SettingsCloseToTray
+            | Focus::SettingsAutostart
             | Focus::SettingsCopy
             | Focus::SettingsExport
             | Focus::SettingsImport
@@ -1653,7 +2010,14 @@ impl App {
             | Focus::FocusModeTask
             | Focus::FocusModeBreak
             | Focus::FocusModePrimary
-            | Focus::FocusModeSecondary => {}
+            | Focus::FocusModeSecondary
+            | Focus::DetailsBack
+            | Focus::DetailsNotes
+            | Focus::DetailsNewItem
+            | Focus::DetailsAdd
+            | Focus::MiniPrimary
+            | Focus::MiniSecondary
+            | Focus::MiniExit => {}
         }
         self.normalize_focus(now);
     }
@@ -1756,6 +2120,86 @@ impl App {
                 }
                 if right || activate {
                     self.step_daily_goal(1);
+                }
+            }
+            Focus::SettingsWork => {
+                if left {
+                    self.step_pomodoro(PomodoroSetting::Work, -1);
+                }
+                if right || activate {
+                    self.step_pomodoro(PomodoroSetting::Work, 1);
+                }
+            }
+            Focus::SettingsShortBreak => {
+                if left {
+                    self.step_pomodoro(PomodoroSetting::ShortBreak, -1);
+                }
+                if right || activate {
+                    self.step_pomodoro(PomodoroSetting::ShortBreak, 1);
+                }
+            }
+            Focus::SettingsLongBreak => {
+                if left {
+                    self.step_pomodoro(PomodoroSetting::LongBreak, -1);
+                }
+                if right || activate {
+                    self.step_pomodoro(PomodoroSetting::LongBreak, 1);
+                }
+            }
+            Focus::SettingsCycle => {
+                if left {
+                    self.step_pomodoro(PomodoroSetting::Cycle, -1);
+                }
+                if right || activate {
+                    self.step_pomodoro(PomodoroSetting::Cycle, 1);
+                }
+            }
+            Focus::SettingsAutoBreaks => {
+                if left {
+                    self.set_auto_start_breaks(true);
+                }
+                if right {
+                    self.set_auto_start_breaks(false);
+                }
+                if activate {
+                    let next = !self.state.settings.auto_start_breaks;
+                    self.set_auto_start_breaks(next);
+                }
+            }
+            Focus::SettingsAutoFocus => {
+                if left {
+                    self.set_auto_start_focus(true);
+                }
+                if right {
+                    self.set_auto_start_focus(false);
+                }
+                if activate {
+                    let next = !self.state.settings.auto_start_focus;
+                    self.set_auto_start_focus(next);
+                }
+            }
+            Focus::SettingsCloseToTray => {
+                if left {
+                    self.set_close_to_tray(true);
+                }
+                if right {
+                    self.set_close_to_tray(false);
+                }
+                if activate {
+                    let next = !self.state.settings.close_to_tray;
+                    self.set_close_to_tray(next);
+                }
+            }
+            Focus::SettingsAutostart => {
+                if left {
+                    self.set_launch_at_login(true);
+                }
+                if right {
+                    self.set_launch_at_login(false);
+                }
+                if activate {
+                    let next = !self.state.settings.launch_at_login;
+                    self.set_launch_at_login(next);
                 }
             }
             Focus::SettingsCopy if activate => {
@@ -1862,6 +2306,51 @@ impl App {
         self.normalize_focus(now);
     }
 
+    fn route_mini_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape)
+            || consume_exact(ctx, Modifiers::NONE, Key::M)
+        {
+            self.exit_mini(ctx);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::S) {
+            self.stop_timer(now);
+            self.normalize_focus(now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::B) {
+            self.take_break(now);
+            self.normalize_focus(now);
+            return;
+        }
+        self.normalize_focus(now);
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
+            return;
+        }
+        let left = consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft);
+        let right = consume_exact(ctx, Modifiers::NONE, Key::ArrowRight);
+        if left || right {
+            self.move_focus(self.focus, if left { -1 } else { 1 }, now);
+            return;
+        }
+        if consume_activate(ctx) {
+            match self.focus {
+                Focus::MiniSecondary => {
+                    self.stop_timer(now);
+                    self.focus = Focus::MiniPrimary;
+                }
+                Focus::MiniExit => {
+                    self.exit_mini(ctx);
+                    return;
+                }
+                _ => self.toggle_primary(now),
+            }
+        }
+        self.normalize_focus(now);
+    }
+
     fn route_focus_keys(&mut self, ctx: &Context, now: i64) {
         if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
             self.close_focus_view();
@@ -1906,6 +2395,44 @@ impl App {
         self.normalize_focus(now);
     }
 
+    fn route_details_keys(&mut self, ctx: &Context, now: i64) {
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            self.close_task_details();
+            return;
+        }
+        self.normalize_focus(now);
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
+            return;
+        }
+        let new_item_enter =
+            self.focus == Focus::DetailsNewItem && consume_exact(ctx, Modifiers::NONE, Key::Enter);
+        let activate =
+            matches!(self.focus, Focus::DetailsBack | Focus::DetailsAdd) && consume_activate(ctx);
+        match self.focus {
+            Focus::DetailsBack if activate => self.close_task_details(),
+            Focus::DetailsNewItem if new_item_enter => {
+                if let Some(id) = self.selected_open() {
+                    let text = std::mem::take(&mut self.details_input);
+                    if !self.add_checklist_item(id, &text) {
+                        self.details_input = text;
+                    }
+                }
+            }
+            Focus::DetailsAdd if activate => {
+                if let Some(id) = self.selected_open() {
+                    let text = std::mem::take(&mut self.details_input);
+                    if !self.add_checklist_item(id, &text) {
+                        self.details_input = text;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.normalize_focus(now);
+    }
+
     fn handle_row_keys(&mut self, ctx: &Context, now: i64) {
         if consume_exact(ctx, Modifiers::ALT, Key::ArrowUp) {
             self.move_task(-1);
@@ -1938,6 +2465,10 @@ impl App {
             if let Some(id) = self.selected_open() {
                 self.start_log(id);
             }
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::N) {
+            self.open_task_details(now);
+            return;
         }
         if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
             if let Some(id) = self.selected_open() {
@@ -2017,6 +2548,10 @@ impl App {
             self.open_focus_view(now);
             return;
         }
+        if consume_exact(ctx, Modifiers::NONE, Key::M) {
+            self.enter_mini(ctx, now);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::A) {
             self.focus = Focus::Add;
             return;
@@ -2075,6 +2610,10 @@ impl App {
             }
             return;
         }
+        if consume_exact(ctx, Modifiers::NONE, Key::N) {
+            self.open_task_details(now);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::Delete) {
             if let Some(id) = self.selected_open() {
                 self.delete_task(id, now);
@@ -2083,6 +2622,10 @@ impl App {
     }
 
     pub fn apply_focus(&mut self, ctx: &Context) {
+        if self.mini {
+            ctx.memory_mut(|memory| memory.stop_text_input());
+            return;
+        }
         if self.editing.is_some() || self.session_edit.is_some() {
             return;
         }
@@ -2093,6 +2636,16 @@ impl App {
             }
         } else if self.focus == Focus::Search && self.view == View::Main && self.search_open {
             let id = search_id();
+            if ctx.memory(|m| m.focused()) != Some(id) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        } else if self.view == View::TaskDetails && self.focus == Focus::DetailsNotes {
+            let id = details_notes_id();
+            if ctx.memory(|m| m.focused()) != Some(id) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        } else if self.view == View::TaskDetails && self.focus == Focus::DetailsNewItem {
+            let id = details_item_id();
             if ctx.memory(|m| m.focused()) != Some(id) {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
@@ -2116,6 +2669,14 @@ impl App {
     }
 
     fn focus_cycle(&self, now: i64) -> Vec<Focus> {
+        if self.mini {
+            let mut cycle = vec![Focus::MiniPrimary];
+            if self.timer_active() || self.idle_pomodoro_break() {
+                cycle.push(Focus::MiniSecondary);
+            }
+            cycle.push(Focus::MiniExit);
+            return cycle;
+        }
         match self.view {
             View::Settings => {
                 let mut cycle = vec![
@@ -2126,6 +2687,14 @@ impl App {
                     Focus::SettingsNotifications,
                     Focus::SettingsIdle,
                     Focus::SettingsGoal,
+                    Focus::SettingsWork,
+                    Focus::SettingsShortBreak,
+                    Focus::SettingsLongBreak,
+                    Focus::SettingsCycle,
+                    Focus::SettingsAutoBreaks,
+                    Focus::SettingsAutoFocus,
+                    Focus::SettingsCloseToTray,
+                    Focus::SettingsAutostart,
                     Focus::SettingsCopy,
                     Focus::SettingsExport,
                 ];
@@ -2156,12 +2725,23 @@ impl App {
                     cycle.push(Focus::FocusModePrimary);
                     cycle.push(Focus::FocusModeSecondary);
                 } else {
-                    if self.has_open_task() {
+                    if !self.idle_pomodoro_break() && self.has_open_task() {
                         cycle.push(Focus::FocusModeTask);
                     }
                     cycle.push(Focus::FocusModePrimary);
+                    if self.idle_pomodoro_break() {
+                        cycle.push(Focus::FocusModeSecondary);
+                    }
                 }
                 return cycle;
+            }
+            View::TaskDetails => {
+                return vec![
+                    Focus::DetailsBack,
+                    Focus::DetailsNotes,
+                    Focus::DetailsNewItem,
+                    Focus::DetailsAdd,
+                ];
             }
             View::Main => {}
         }
@@ -2191,9 +2771,10 @@ impl App {
             cycle.push(Focus::Stepper);
         }
         cycle.push(Focus::Primary);
-        if self.timer_active() {
+        if self.timer_active() || self.idle_pomodoro_break() {
             cycle.push(Focus::Secondary);
         }
+        cycle.push(Focus::MainNav);
         cycle.push(Focus::StatsNav);
         cycle.push(Focus::FocusNav);
         cycle.push(Focus::Settings);
@@ -2231,59 +2812,86 @@ impl App {
         }
         let cycle = self.focus_cycle(now);
         if !cycle.contains(&self.focus) {
-            const MAIN_ORDER: [Focus; 17] = [
-                Focus::Add,
-                Focus::Search,
-                Focus::Row,
-                Focus::DoneFold,
-                Focus::DoneRow,
-                Focus::ArchiveFold,
-                Focus::ArchiveRow,
-                Focus::Mode,
-                Focus::Stepper,
-                Focus::Primary,
-                Focus::Secondary,
-                Focus::StatsNav,
-                Focus::FocusNav,
-                Focus::Settings,
-                Focus::SettingsBack,
-                Focus::SettingsTheme,
-                Focus::SettingsMotion,
-            ];
-            const SETTINGS_ORDER: [Focus; 12] = [
-                Focus::SettingsBack,
-                Focus::SettingsTheme,
-                Focus::SettingsMotion,
-                Focus::SettingsSound,
-                Focus::SettingsNotifications,
-                Focus::SettingsIdle,
-                Focus::SettingsGoal,
-                Focus::SettingsCopy,
-                Focus::SettingsExport,
-                Focus::SettingsImport,
-                Focus::SettingsImportConfirm,
-                Focus::SettingsImportCancel,
-            ];
-            const STATS_ORDER: [Focus; 3] = [Focus::StatsBack, Focus::StatsRange, Focus::StatsLog];
-            const FOCUS_ORDER: [Focus; 4] = [
-                Focus::FocusModeTask,
-                Focus::FocusModeBreak,
-                Focus::FocusModePrimary,
-                Focus::FocusModeSecondary,
-            ];
-            let (order, fallback): (&[Focus], Focus) = match self.view {
-                View::Settings => (&SETTINGS_ORDER, Focus::SettingsBack),
-                View::Stats => (&STATS_ORDER, Focus::StatsBack),
-                View::FocusMode => (&FOCUS_ORDER, Focus::FocusModePrimary),
-                View::Main => (&MAIN_ORDER, Focus::Settings),
-            };
-            self.focus = match order.iter().position(|f| *f == self.focus) {
-                Some(pos) => (1..=order.len())
-                    .map(|step| order[(pos + step) % order.len()])
-                    .find(|f| cycle.contains(f))
-                    .unwrap_or(fallback),
-                None => fallback,
-            };
+            if self.mini {
+                self.focus = Focus::MiniPrimary;
+            } else {
+                const MAIN_ORDER: [Focus; 18] = [
+                    Focus::Add,
+                    Focus::Search,
+                    Focus::Row,
+                    Focus::DoneFold,
+                    Focus::DoneRow,
+                    Focus::ArchiveFold,
+                    Focus::ArchiveRow,
+                    Focus::Mode,
+                    Focus::Stepper,
+                    Focus::Primary,
+                    Focus::Secondary,
+                    Focus::MainNav,
+                    Focus::StatsNav,
+                    Focus::FocusNav,
+                    Focus::Settings,
+                    Focus::SettingsBack,
+                    Focus::SettingsTheme,
+                    Focus::SettingsMotion,
+                ];
+                const SETTINGS_ORDER: [Focus; 20] = [
+                    Focus::SettingsBack,
+                    Focus::SettingsTheme,
+                    Focus::SettingsMotion,
+                    Focus::SettingsSound,
+                    Focus::SettingsNotifications,
+                    Focus::SettingsIdle,
+                    Focus::SettingsGoal,
+                    Focus::SettingsWork,
+                    Focus::SettingsShortBreak,
+                    Focus::SettingsLongBreak,
+                    Focus::SettingsCycle,
+                    Focus::SettingsAutoBreaks,
+                    Focus::SettingsAutoFocus,
+                    Focus::SettingsCloseToTray,
+                    Focus::SettingsAutostart,
+                    Focus::SettingsCopy,
+                    Focus::SettingsExport,
+                    Focus::SettingsImport,
+                    Focus::SettingsImportConfirm,
+                    Focus::SettingsImportCancel,
+                ];
+                const STATS_ORDER: [Focus; 3] =
+                    [Focus::StatsBack, Focus::StatsRange, Focus::StatsLog];
+                const DETAILS_ORDER: [Focus; 4] = [
+                    Focus::DetailsBack,
+                    Focus::DetailsNotes,
+                    Focus::DetailsNewItem,
+                    Focus::DetailsAdd,
+                ];
+                const FOCUS_ORDER: [Focus; 4] = [
+                    Focus::FocusModeTask,
+                    Focus::FocusModeBreak,
+                    Focus::FocusModePrimary,
+                    Focus::FocusModeSecondary,
+                ];
+                const MINI_ORDER: [Focus; 3] =
+                    [Focus::MiniPrimary, Focus::MiniSecondary, Focus::MiniExit];
+                let (order, fallback): (&[Focus], Focus) = if self.mini {
+                    (&MINI_ORDER, Focus::MiniPrimary)
+                } else {
+                    match self.view {
+                        View::Settings => (&SETTINGS_ORDER, Focus::SettingsBack),
+                        View::Stats => (&STATS_ORDER, Focus::StatsBack),
+                        View::FocusMode => (&FOCUS_ORDER, Focus::FocusModePrimary),
+                        View::TaskDetails => (&DETAILS_ORDER, Focus::DetailsBack),
+                        View::Main => (&MAIN_ORDER, Focus::Settings),
+                    }
+                };
+                self.focus = match order.iter().position(|f| *f == self.focus) {
+                    Some(pos) => (1..=order.len())
+                        .map(|step| order[(pos + step) % order.len()])
+                        .find(|f| cycle.contains(f))
+                        .unwrap_or(fallback),
+                    None => fallback,
+                };
+            }
         }
         if self.focus == Focus::Row {
             self.ensure_open_selection();
@@ -2404,12 +3012,276 @@ fn consume_activate(ctx: &Context) -> bool {
     enter || space
 }
 
+impl App {
+    pub fn attach_tray(&mut self, ctx: &Context) {
+        if self.tray.is_none() {
+            self.tray = crate::tray::Tray::new(ctx.clone());
+        }
+    }
+
+    pub fn attach_instance_listener(&mut self, rx: std::sync::mpsc::Receiver<()>) {
+        self.instance_rx = Some(rx);
+    }
+
+    fn take_activation(&self) -> bool {
+        let mut activated = false;
+        if let Some(rx) = &self.instance_rx {
+            while rx.try_recv().is_ok() {
+                activated = true;
+            }
+        }
+        activated
+    }
+
+    fn show_window(&mut self, ctx: &Context) {
+        self.window_hidden = false;
+        self.window_minimized = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn toggle_window(&mut self, ctx: &Context) {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.window_hidden || minimized {
+            self.show_window(ctx);
+        } else {
+            self.window_hidden = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    fn track_window_size(&mut self, ctx: &Context) {
+        let (maximized, fullscreen, minimized, size) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.maximized.unwrap_or(false),
+                vp.fullscreen.unwrap_or(false),
+                vp.minimized.unwrap_or(false),
+                vp.inner_rect.map(|rect| rect.size()),
+            )
+        });
+        self.window_minimized = minimized;
+        if self.mini {
+            return;
+        }
+        if !maximized && !fullscreen {
+            if let Some(size) =
+                size.filter(|s| s.x >= MIN_WINDOW_SIZE.x && s.y >= MIN_WINDOW_SIZE.y)
+            {
+                self.last_window_size = Some(size);
+            }
+        }
+    }
+
+    pub fn enter_mini(&mut self, ctx: &Context, now: i64) {
+        if self.mini {
+            return;
+        }
+        let return_focus = self.focus;
+        self.commit_edit(now);
+        self.commit_session_edit(now);
+        self.theme_picker = ThemePicker::default();
+        let (maximized, fullscreen, size, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.maximized.unwrap_or(false),
+                vp.fullscreen.unwrap_or(false),
+                vp.inner_rect.map(|rect| rect.size()),
+                vp.minimized.unwrap_or(false),
+            )
+        });
+        self.mini_was_maximized = maximized;
+        self.mini_restore_size = if maximized || fullscreen {
+            self.last_window_size
+        } else {
+            size.filter(|s| s.x >= MIN_WINDOW_SIZE.x && s.y >= MIN_WINDOW_SIZE.y)
+                .or(self.last_window_size)
+        };
+        self.mini_return_focus = return_focus;
+        self.mini = true;
+        self.focus = Focus::MiniPrimary;
+        self.reveal_pending = false;
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        if maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        }
+        if minimized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MINI_WINDOW_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(MINI_WINDOW_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MINI_WINDOW_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::AlwaysOnTop,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    pub fn exit_mini(&mut self, ctx: &Context) {
+        if !self.mini {
+            return;
+        }
+        self.mini = false;
+        let restore = self.mini_restore_size.take().unwrap_or(DEFAULT_WINDOW_SIZE);
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MIN_WINDOW_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::Normal,
+        ));
+        if self.mini_was_maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(restore));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.focus = self.mini_return_focus;
+        self.reveal_pending = true;
+    }
+
+    pub fn tray_snapshot(&self, now: i64) -> crate::tray::TraySnapshot {
+        let timer = &self.state.timer;
+        let idle = timer.status == Status::Idle;
+        let idle_break = self.idle_pomodoro_break();
+        let (title, tooltip) = if idle {
+            let clock = crate::ui::focus::clock_text(self, now);
+            let title = if idle_break {
+                "Break ready".to_owned()
+            } else {
+                "Ammolite".to_owned()
+            };
+            let state = if idle_break { "Break ready" } else { "Ready" };
+            (title, format!("Ammolite · {clock} · {state}"))
+        } else {
+            let clock = crate::ui::focus::clock_text(self, now);
+            let phase = if timer.status == Status::Running && timer.break_due(now) {
+                "Break due"
+            } else {
+                match timer.phase {
+                    Phase::Focus => "Focus",
+                    Phase::Break => "Break",
+                }
+            };
+            let mut title = format!("{clock} · {phase}");
+            if timer.status == Status::Paused {
+                title.push_str(" · Paused");
+            }
+            let task = timer
+                .task_id
+                .and_then(|id| self.state.tasks.iter().find(|task| task.id == id))
+                .map(|task| task.title.as_str())
+                .filter(|title| !title.is_empty());
+            let tooltip = match task {
+                Some(task) => format!("{title} · {}", title_excerpt(task, 48)),
+                None => title.clone(),
+            };
+            (title, tooltip)
+        };
+        let busy = !idle;
+        let toggle_label = match timer.status {
+            Status::Idle if idle_break => "Start break",
+            Status::Idle => "Start",
+            Status::Running => "Pause",
+            Status::Paused => "Resume",
+        };
+        let stop_enabled = busy || idle_break;
+        crate::tray::TraySnapshot {
+            title,
+            tooltip,
+            window_label: if self.window_hidden || self.window_minimized {
+                "Show Ammolite"
+            } else {
+                "Hide Ammolite"
+            },
+            toggle_label,
+            toggle_enabled: busy || self.selected_open().is_some() || idle_break,
+            stop_label: if stop_enabled && timer.phase == Phase::Break {
+                "Skip break"
+            } else {
+                "Stop"
+            },
+            stop_enabled,
+            break_enabled: timer.mode == Mode::Flowtime
+                && timer.status == Status::Running
+                && timer.break_due(now),
+            mini_label: if self.mini {
+                "Exit mini mode"
+            } else {
+                "Mini mode"
+            },
+        }
+    }
+
+    fn handle_tray_actions(&mut self, ctx: &Context, now: i64) {
+        let mut actions = Vec::new();
+        while let Some(action) = self.tray.as_ref().and_then(|tray| tray.try_recv()) {
+            actions.push(action);
+        }
+        for action in actions {
+            match action {
+                crate::tray::TrayAction::ToggleWindow => self.toggle_window(ctx),
+                crate::tray::TrayAction::ToggleTimer => self.toggle_primary(now),
+                crate::tray::TrayAction::Stop => self.stop_timer(now),
+                crate::tray::TrayAction::TakeBreak => {
+                    if self.state.timer.mode == Mode::Flowtime
+                        && self.state.timer.break_prompt_due(now)
+                    {
+                        self.take_break(now);
+                    } else if self.idle_pomodoro_break() {
+                        self.toggle_primary(now);
+                    }
+                }
+                crate::tray::TrayAction::ToggleMini => {
+                    if self.mini {
+                        self.exit_mini(ctx);
+                        self.show_window(ctx);
+                    } else {
+                        self.show_window(ctx);
+                        self.enter_mini(ctx, now);
+                    }
+                }
+                crate::tray::TrayAction::Quit => {
+                    self.allow_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_quit
+            && self.state.settings.close_to_tray
+            && self.tray.is_some()
+        {
+            self.window_hidden = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if self.take_activation() {
+            self.show_window(ctx);
+        }
         let now = unix_now();
+        self.track_window_size(ctx);
+        self.handle_tray_actions(ctx, now);
         self.tick(now);
-        self.handle_keys(ctx, now);
-        self.apply_focus(ctx);
+        if self.tray.is_some() {
+            let snapshot = self.tray_snapshot(now);
+            if self.last_tray.as_ref() != Some(&snapshot) {
+                if let Some(tray) = &self.tray {
+                    tray.update(snapshot.clone());
+                }
+                self.last_tray = Some(snapshot);
+            }
+        }
+        if !self.window_hidden {
+            self.handle_keys(ctx, now);
+            self.apply_focus(ctx);
+        }
         let title = window_title(self, now);
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -2424,6 +3296,8 @@ impl eframe::App for App {
         }
         if self.state.timer.status == Status::Running {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 
@@ -2777,7 +3651,13 @@ mod tests {
         assert!(!app.check_reminders(local_ts(2026, 12, 20, 8, 59)));
         assert!(app.reminders.is_empty());
         assert!(app.check_reminders(due_day));
-        assert_eq!(app.reminders, vec!["Reminder: Ship it · 09:00".to_owned()]);
+        assert_eq!(
+            app.reminders
+                .iter()
+                .map(|reminder| reminder.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Reminder: Ship it · 09:00"]
+        );
         assert_eq!(
             app.state.tasks[0].reminded_for.as_deref(),
             Some("2026-12-20")
@@ -2838,7 +3718,13 @@ mod tests {
         task.due = Some("2026-12-19".to_owned());
         task.remind_mins = Some(7 * 60);
         assert!(skip.check_reminders(local_ts(2026, 12, 20, 6, 0)));
-        assert_eq!(skip.reminders, vec!["Reminder: Third · 07:00".to_owned()]);
+        assert_eq!(
+            skip.reminders
+                .iter()
+                .map(|reminder| reminder.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Reminder: Third · 07:00"]
+        );
         assert_eq!(
             skip.state
                 .tasks
@@ -2877,11 +3763,48 @@ mod tests {
         assert!(reopened.reminders.is_empty());
         reopened.tick(now);
         assert_eq!(
-            reopened.reminders,
-            vec!["Reminder: Ship it · 09:00".to_owned()]
+            reopened
+                .reminders
+                .iter()
+                .map(|reminder| reminder.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Reminder: Ship it · 09:00"]
         );
         reopened.tick(now);
         assert_eq!(reopened.reminders.len(), 1);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn snoozed_reminder_waits_ten_minutes_then_fires_again() {
+        let (mut app, root) = app_with_task("reminder-snooze");
+        let due_day = local_ts(2026, 12, 20, 9, 0);
+        app.state.tasks[0].title = "Ship it".to_owned();
+        app.state.tasks[0].due = Some("2026-12-20".to_owned());
+        app.state.tasks[0].remind_mins = Some(9 * 60);
+        assert!(app.check_reminders(due_day));
+        let id = app.state.tasks[0].id;
+
+        app.snooze_reminder(id, due_day + 30);
+        assert!(app.reminders.is_empty());
+        assert_eq!(app.state.tasks[0].reminded_for, None);
+        assert_eq!(app.state.tasks[0].snoozed_until, Some(due_day + 630));
+        assert!(!app.check_reminders(due_day + 629));
+        assert!(app.reminders.is_empty());
+
+        assert!(app.check_reminders(due_day + 630));
+        assert_eq!(app.reminders.len(), 1);
+        assert_eq!(app.reminders[0].task_id, id);
+        assert_eq!(app.state.tasks[0].snoozed_until, None);
+        assert_eq!(
+            app.state.tasks[0].reminded_for.as_deref(),
+            Some("2026-12-20")
+        );
+
+        // Dismissing removes the banner but does not re-arm the reminder.
+        app.dismiss_reminder(id);
+        assert!(app.reminders.is_empty());
+        assert!(!app.check_reminders(due_day + 700));
         cleanup(&root);
     }
 
@@ -3075,6 +3998,13 @@ mod tests {
         assert_eq!(app.visible_open(), vec![4, 1]);
         assert_eq!(app.visible_done(), vec![2]);
         assert_eq!(app.visible_archived(), vec![3]);
+
+        app.toggle_search();
+        assert!(app.search_open);
+        assert_eq!(app.focus, Focus::Search);
+        app.toggle_search();
+        assert!(!app.search_open);
+        assert_eq!(app.focus, Focus::None);
         cleanup(&root);
     }
 
@@ -3210,6 +4140,7 @@ mod tests {
                 Focus::ArchiveRow,
                 Focus::Mode,
                 Focus::Primary,
+                Focus::MainNav,
                 Focus::StatsNav,
                 Focus::FocusNav,
                 Focus::Settings,
@@ -4442,6 +5373,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         app.state.tasks.push(Task {
             id: 2,
@@ -4458,6 +5392,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         app.state.next_id = 3;
         app.selected = Some(2);
@@ -4472,7 +5409,7 @@ mod tests {
     fn tab_cycle_matches_focus_order_and_filters_conditions() {
         let (mut app, root) = app_with_open_and_done("cycle");
         let mut seen = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..9 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -4484,6 +5421,7 @@ mod tests {
                 Focus::DoneFold,
                 Focus::Mode,
                 Focus::Primary,
+                Focus::MainNav,
                 Focus::StatsNav,
                 Focus::FocusNav,
                 Focus::Settings
@@ -4497,6 +5435,8 @@ mod tests {
         assert_eq!(app.focus, Focus::FocusNav);
         press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::StatsNav);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::MainNav);
 
         app.focus = Focus::None;
         app.reveal_pending = true;
@@ -4507,7 +5447,7 @@ mod tests {
         app.set_mode(Mode::Countdown);
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..9 {
+        for _ in 0..10 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -4520,6 +5460,7 @@ mod tests {
                 Focus::Mode,
                 Focus::Stepper,
                 Focus::Primary,
+                Focus::MainNav,
                 Focus::StatsNav,
                 Focus::FocusNav,
                 Focus::Settings
@@ -4531,7 +5472,7 @@ mod tests {
         assert!(app.timer_active());
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..9 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -4543,6 +5484,7 @@ mod tests {
                 Focus::DoneFold,
                 Focus::Primary,
                 Focus::Secondary,
+                Focus::MainNav,
                 Focus::StatsNav,
                 Focus::FocusNav,
                 Focus::Settings
@@ -5147,7 +6089,7 @@ mod tests {
         assert_eq!(app.focus, Focus::SettingsBack);
 
         let mut seen = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..18 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -5160,6 +6102,14 @@ mod tests {
                 Focus::SettingsNotifications,
                 Focus::SettingsIdle,
                 Focus::SettingsGoal,
+                Focus::SettingsWork,
+                Focus::SettingsShortBreak,
+                Focus::SettingsLongBreak,
+                Focus::SettingsCycle,
+                Focus::SettingsAutoBreaks,
+                Focus::SettingsAutoFocus,
+                Focus::SettingsCloseToTray,
+                Focus::SettingsAutostart,
                 Focus::SettingsCopy,
                 Focus::SettingsExport,
                 Focus::SettingsImport,
@@ -5234,6 +6184,142 @@ mod tests {
         key(&mut app, Key::Enter, T0 + 21);
         assert_eq!(app.view, View::Settings);
         assert_eq!(app.focus, Focus::SettingsBack);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn second_launch_activation_drains_once() {
+        let (mut app, root) = app_with_task("instance-activation");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.attach_instance_listener(rx);
+        assert!(!app.take_activation());
+        tx.send(()).unwrap();
+        tx.send(()).unwrap();
+        assert!(app.take_activation());
+        assert!(!app.take_activation());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn pomodoro_and_system_settings_step_toggle_and_persist() {
+        let (mut app, root) = app_with_task("pomodoro-settings");
+        app.open_settings(T0);
+        assert_eq!(app.state.timer.target_secs, 1500);
+
+        app.focus = Focus::SettingsWork;
+        key(&mut app, Key::ArrowRight, T0 + 1);
+        assert_eq!(app.state.settings.pomodoro_work_mins, 30);
+        assert_eq!(app.state.timer.target_secs, 1800);
+        key(&mut app, Key::ArrowLeft, T0 + 2);
+        assert_eq!(app.state.settings.pomodoro_work_mins, 25);
+        assert_eq!(app.state.timer.target_secs, 1500);
+
+        app.focus = Focus::SettingsShortBreak;
+        key(&mut app, Key::ArrowRight, T0 + 3);
+        assert_eq!(app.state.settings.pomodoro_short_break_mins, 6);
+        app.focus = Focus::SettingsLongBreak;
+        key(&mut app, Key::ArrowRight, T0 + 4);
+        assert_eq!(app.state.settings.pomodoro_long_break_mins, 20);
+        app.focus = Focus::SettingsCycle;
+        key(&mut app, Key::ArrowRight, T0 + 5);
+        assert_eq!(app.state.settings.pomodoro_cycle, 5);
+        app.state.timer.cycle_done = 4;
+        for _ in 0..40 {
+            app.step_pomodoro(PomodoroSetting::Work, -1);
+        }
+        assert_eq!(app.state.settings.pomodoro_work_mins, 5);
+        assert_eq!(app.state.timer.target_secs, 300);
+        assert_eq!(app.state.settings.pomodoro_short_break_mins, 6);
+        for _ in 0..100 {
+            app.step_pomodoro(PomodoroSetting::ShortBreak, 1);
+        }
+        assert_eq!(app.state.settings.pomodoro_short_break_mins, 60);
+        for _ in 0..40 {
+            app.step_pomodoro(PomodoroSetting::LongBreak, -1);
+        }
+        assert_eq!(app.state.settings.pomodoro_long_break_mins, 5);
+        for _ in 0..40 {
+            app.step_pomodoro(PomodoroSetting::Cycle, -1);
+        }
+        assert_eq!(app.state.settings.pomodoro_cycle, 1);
+        assert!(app.state.timer.cycle_done <= 1);
+
+        app.focus = Focus::SettingsAutoBreaks;
+        key(&mut app, Key::Space, T0 + 6);
+        assert!(!app.state.settings.auto_start_breaks);
+        key(&mut app, Key::Enter, T0 + 7);
+        assert!(app.state.settings.auto_start_breaks);
+        app.focus = Focus::SettingsAutoFocus;
+        key(&mut app, Key::ArrowLeft, T0 + 8);
+        assert!(app.state.settings.auto_start_focus);
+        key(&mut app, Key::ArrowRight, T0 + 9);
+        assert!(!app.state.settings.auto_start_focus);
+        app.focus = Focus::SettingsCloseToTray;
+        key(&mut app, Key::Space, T0 + 10);
+        assert!(!app.state.settings.close_to_tray);
+        key(&mut app, Key::Space, T0 + 11);
+        assert!(app.state.settings.close_to_tray);
+        assert!(matches!(app.store.load(), LoadOutcome::Loaded(ref s) if s == &app.state));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn task_details_key_edits_notes_and_checklist_and_locks_while_timer_runs() {
+        let (mut app, root) = app_with_tasks("task-details");
+        let id = app.state.tasks[0].id;
+        app.selected = Some(id);
+        app.focus = Focus::Row;
+        key(&mut app, Key::N, T0);
+        assert_eq!(app.view, View::TaskDetails);
+        assert_eq!(app.focus, Focus::DetailsBack);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::DetailsNotes);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::DetailsNewItem);
+        key(&mut app, Key::Enter, T0 + 1);
+        assert_eq!(app.focus, Focus::DetailsNewItem);
+
+        assert!(app.set_task_notes(id, "Line one\nLine two".into()));
+        assert!(!app.set_task_notes(id, "Line one\nLine two".into()));
+        assert!(app.add_checklist_item(id, "  first  "));
+        assert!(app.add_checklist_item(id, "second"));
+        assert!(!app.add_checklist_item(id, "   "));
+        assert!(app.toggle_checklist_item(id, 0));
+        assert!(app.remove_checklist_item(id, 1));
+        let task = app.state.tasks.iter().find(|task| task.id == id).unwrap();
+        assert_eq!(task.notes, "Line one\nLine two");
+        assert_eq!(task.checklist.len(), 1);
+        assert_eq!(task.checklist[0].text, "first");
+        assert!(task.checklist[0].done);
+
+        let long = "x".repeat(150);
+        assert!(app.add_checklist_item(id, &long));
+        let task = app.state.tasks.iter().find(|task| task.id == id).unwrap();
+        assert_eq!(
+            task.checklist.last().unwrap().text.chars().count(),
+            crate::tags::MAX_CHECKLIST_ITEM_CHARS
+        );
+        let count = task.checklist.len();
+        for index in 0..30 {
+            app.add_checklist_item(id, &format!("item {index}"));
+        }
+        let task = app.state.tasks.iter().find(|task| task.id == id).unwrap();
+        assert!(task.checklist.len() <= crate::tags::MAX_CHECKLIST_ITEMS);
+        assert!(task.checklist.len() >= count);
+
+        key(&mut app, Key::Escape, T0 + 2);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::Row);
+        assert_eq!(app.selected, Some(id));
+        key(&mut app, Key::N, T0 + 3);
+        app.toggle_primary(T0 + 4);
+        assert!(app.timer_active());
+        let before = app.state.tasks.clone();
+        assert!(!app.set_task_notes(id, "changed".into()));
+        assert!(!app.add_checklist_item(id, "new"));
+        assert!(!app.toggle_checklist_item(id, 0));
+        assert!(!app.remove_checklist_item(id, 0));
+        assert_eq!(app.state.tasks, before);
         cleanup(&root);
     }
 
@@ -5556,6 +6642,72 @@ mod tests {
     }
 
     #[test]
+    fn main_nav_returns_to_main_from_each_view() {
+        let (mut app, root) = app_with_task("main-nav");
+        app.focus = Focus::Add;
+        app.reveal_pending = false;
+        app.open_main(T0);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::MainNav);
+        assert!(app.reveal_pending);
+
+        app.open_stats(T0 + 1);
+        app.start_edit(1);
+        app.editing.as_mut().unwrap().text = "Renamed from stats #deep".to_owned();
+        app.session_edit = Some(SessionEdit {
+            session_id: 7,
+            text: "25m".to_owned(),
+            focus_pending: false,
+        });
+        app.copied_until = Some(T0 + 50);
+        app.reveal_pending = false;
+        app.open_main(T0 + 2);
+        assert!(app.editing.is_none());
+        assert_eq!(app.state.tasks[0].title, "Renamed from stats");
+        assert_eq!(app.state.tasks[0].tags, vec!["deep".to_owned()]);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::MainNav);
+        assert!(app.session_edit.is_none());
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+
+        app.open_focus_view(T0 + 3);
+        app.copied_until = Some(T0 + 60);
+        app.reveal_pending = false;
+        app.open_main(T0 + 4);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::MainNav);
+        assert_eq!(app.copied_until, None);
+        assert!(app.reveal_pending);
+
+        app.open_settings(T0 + 5);
+        app.copied_until = Some(T0 + 70);
+        app.transfer_status = Some(TransferStatus::Ok("done".to_owned()));
+        app.theme_picker.open = true;
+        app.theme_picker.query = "rose".to_owned();
+        app.reveal_pending = false;
+        app.open_main(T0 + 6);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::MainNav);
+        assert_eq!(app.copied_until, None);
+        assert!(app.pending_import.is_none());
+        assert!(app.transfer_status.is_none());
+        assert_eq!(app.theme_picker, ThemePicker::default());
+        assert!(app.reveal_pending);
+
+        app.selected = Some(1);
+        assert!(app.open_task_details(T0 + 7));
+        app.details_input = "draft".to_owned();
+        app.reveal_pending = false;
+        app.open_main(T0 + 8);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::MainNav);
+        assert!(app.details_input.is_empty());
+        assert!(app.reveal_pending);
+        cleanup(&root);
+    }
+
+    #[test]
     fn open_focus_view_picks_initial_focus_from_idle_selection() {
         let (mut app, root) = app_with_tasks("focus-init");
         app.open_focus_view(T0);
@@ -5611,6 +6763,13 @@ mod tests {
         key(&mut app, Key::Escape, T0 + 4);
         assert_eq!(app.view, View::Main);
         assert_eq!(app.focus, Focus::FocusNav);
+
+        app.focus = Focus::MainNav;
+        app.reveal_pending = false;
+        key(&mut app, Key::Enter, T0 + 5);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::MainNav);
+        assert!(app.reveal_pending);
         cleanup(&root);
     }
 
@@ -5668,37 +6827,43 @@ mod tests {
         key(&mut app, Key::ArrowRight, T0 + 1);
         assert_eq!(app.stats_range, StatsRange::SevenDays);
         key(&mut app, Key::ArrowRight, T0 + 2);
-        assert_eq!(app.stats_range, StatsRange::AllTime);
+        assert_eq!(app.stats_range, StatsRange::ThirtyDays);
         key(&mut app, Key::ArrowRight, T0 + 3);
-        assert_eq!(app.stats_range, StatsRange::Today);
-        key(&mut app, Key::ArrowLeft, T0 + 4);
         assert_eq!(app.stats_range, StatsRange::AllTime);
+        key(&mut app, Key::ArrowRight, T0 + 4);
+        assert_eq!(app.stats_range, StatsRange::Today);
         key(&mut app, Key::ArrowLeft, T0 + 5);
-        assert_eq!(app.stats_range, StatsRange::SevenDays);
+        assert_eq!(app.stats_range, StatsRange::AllTime);
         key(&mut app, Key::ArrowLeft, T0 + 6);
-        assert_eq!(app.stats_range, StatsRange::Today);
-
-        key(&mut app, Key::Enter, T0 + 7);
+        assert_eq!(app.stats_range, StatsRange::ThirtyDays);
+        key(&mut app, Key::ArrowLeft, T0 + 7);
         assert_eq!(app.stats_range, StatsRange::SevenDays);
-        key(&mut app, Key::Space, T0 + 8);
-        assert_eq!(app.stats_range, StatsRange::AllTime);
-        key(&mut app, Key::Space, T0 + 9);
+        key(&mut app, Key::ArrowLeft, T0 + 8);
         assert_eq!(app.stats_range, StatsRange::Today);
 
-        key(&mut app, Key::Escape, T0 + 10);
+        key(&mut app, Key::Enter, T0 + 9);
+        assert_eq!(app.stats_range, StatsRange::SevenDays);
+        key(&mut app, Key::Space, T0 + 10);
+        assert_eq!(app.stats_range, StatsRange::ThirtyDays);
+        key(&mut app, Key::Space, T0 + 11);
+        assert_eq!(app.stats_range, StatsRange::AllTime);
+        key(&mut app, Key::Space, T0 + 12);
+        assert_eq!(app.stats_range, StatsRange::Today);
+
+        key(&mut app, Key::Escape, T0 + 13);
         assert_eq!(app.view, View::Main);
         assert_eq!(app.focus, Focus::StatsNav);
         assert_eq!(app.stats_range, StatsRange::Today);
 
-        app.open_stats(T0 + 11);
-        app.set_stats_range(StatsRange::AllTime, T0 + 11);
+        app.open_stats(T0 + 14);
+        app.set_stats_range(StatsRange::AllTime, T0 + 14);
         assert_eq!(app.stats_range, StatsRange::AllTime);
-        key(&mut app, Key::Enter, T0 + 12);
+        key(&mut app, Key::Enter, T0 + 15);
         assert_eq!(app.view, View::Main);
         assert_eq!(app.focus, Focus::StatsNav);
 
-        app.open_stats(T0 + 13);
-        key(&mut app, Key::Space, T0 + 14);
+        app.open_stats(T0 + 16);
+        key(&mut app, Key::Space, T0 + 17);
         assert_eq!(app.view, View::Main);
         assert_eq!(app.focus, Focus::StatsNav);
 
@@ -5994,6 +7159,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         });
         app.state.next_id = u64::MAX;
         app.add_text = "Last id".to_owned();
@@ -6006,6 +7174,143 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), app.state.tasks.len());
         assert_eq!(app.state.tasks.len(), 2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mini_mode_restores_view_focus_and_handles_controls() {
+        let (mut app, root) = app_with_task("mini");
+        app.view = View::Settings;
+        app.focus = Focus::SettingsBack;
+        let ctx = Context::default();
+        app.enter_mini(&ctx, T0);
+        assert!(app.mini);
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+        assert_eq!(
+            app.focus_cycle(T0),
+            vec![Focus::MiniPrimary, Focus::MiniExit]
+        );
+
+        // Space toggles the timer from the primary focus.
+        key(&mut app, Key::Space, T0 + 10);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(
+            app.focus_cycle(T0 + 10),
+            vec![Focus::MiniPrimary, Focus::MiniSecondary, Focus::MiniExit]
+        );
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::MiniSecondary);
+        key(&mut app, Key::Enter, T0 + 20);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+
+        // M exits and returns to the prior view and focus.
+        key(&mut app, Key::M, T0 + 30);
+        assert!(!app.mini);
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.focus, Focus::SettingsBack);
+
+        // Entering via the global shortcut works from neutral Main focus.
+        app.view = View::Main;
+        app.focus = Focus::None;
+        key(&mut app, Key::M, T0 + 40);
+        assert!(app.mini);
+        key(&mut app, Key::Escape, T0 + 50);
+        assert!(!app.mini);
+        assert_eq!(app.focus, Focus::None);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mini_focus_falls_back_when_secondary_disappears() {
+        let (mut app, root) = app_with_task("mini-fallback");
+        let ctx = Context::default();
+        app.enter_mini(&ctx, T0);
+        key(&mut app, Key::Space, T0 + 10);
+        app.focus = Focus::MiniSecondary;
+        app.stop_timer(T0 + 20);
+        app.normalize_focus(T0 + 20);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn tray_snapshot_tracks_timer_and_window_state() {
+        let (mut app, root) = app_with_task("tray-snapshot");
+        let idle = app.tray_snapshot(T0);
+        assert_eq!(idle.title, "Ammolite");
+        assert_eq!(idle.tooltip, "Ammolite · 25:00 · Ready");
+        assert_eq!(idle.window_label, "Hide Ammolite");
+        assert_eq!(idle.toggle_label, "Start");
+        assert!(idle.toggle_enabled);
+        assert_eq!(idle.stop_label, "Stop");
+        assert!(!idle.stop_enabled);
+        assert!(!idle.break_enabled);
+        assert_eq!(idle.mini_label, "Mini mode");
+
+        app.toggle_primary(T0);
+        let running = app.tray_snapshot(T0 + 5);
+        assert_eq!(running.title, "24:55 · Focus");
+        assert_eq!(running.tooltip, "24:55 · Focus · Write the core");
+        assert_eq!(running.toggle_label, "Pause");
+        assert_eq!(running.stop_label, "Stop");
+        assert!(running.stop_enabled);
+        assert!(!running.break_enabled);
+        assert_ne!(running, idle);
+
+        app.toggle_primary(T0 + 6);
+        let paused = app.tray_snapshot(T0 + 7);
+        assert_eq!(paused.title, "24:54 · Focus · Paused");
+        assert_eq!(paused.toggle_label, "Resume");
+        app.stop_timer(T0 + 8);
+
+        app.window_hidden = true;
+        app.mini = true;
+        let hidden = app.tray_snapshot(T0 + 9);
+        assert_eq!(hidden.window_label, "Show Ammolite");
+        assert_eq!(hidden.mini_label, "Exit mini mode");
+        app.window_hidden = false;
+        app.mini = false;
+
+        app.window_minimized = true;
+        assert_eq!(app.tray_snapshot(T0 + 9).window_label, "Show Ammolite");
+        app.window_minimized = false;
+        assert_eq!(app.tray_snapshot(T0 + 9).window_label, "Hide Ammolite");
+
+        app.set_mode(Mode::Flowtime);
+        app.toggle_primary(T0 + 10);
+        let flow = app.tray_snapshot(T0 + 10 + FLOW_BREAK_CUE as i64);
+        assert_eq!(flow.title, "25:00 · Break due");
+        assert!(flow.break_enabled);
+        app.take_break(T0 + 10 + FLOW_BREAK_CUE as i64 + 1);
+        let brk = app.tray_snapshot(T0 + 10 + FLOW_BREAK_CUE as i64 + 2);
+        assert_eq!(brk.title, "04:59 · Break");
+        assert_eq!(brk.stop_label, "Skip break");
+        assert!(!brk.break_enabled);
+        app.stop_timer(T0 + 10 + FLOW_BREAK_CUE as i64 + 3);
+
+        app.state.timer = Timer {
+            mode: Mode::Pomodoro,
+            phase: Phase::Break,
+            status: Status::Idle,
+            task_id: None,
+            target_secs: 300,
+            elapsed_secs: 0,
+            run_started_at: None,
+            cycle_done: 1,
+        };
+        let ready = app.tray_snapshot(T0 + 100);
+        assert_eq!(ready.title, "Break ready");
+        assert_eq!(ready.tooltip, "Ammolite · 05:00 · Break ready");
+        assert_eq!(ready.toggle_label, "Start break");
+        assert_eq!(ready.stop_label, "Skip break");
+        assert!(ready.stop_enabled);
+        assert!(ready.toggle_enabled);
+
+        assert_eq!(title_excerpt("short", 48), "short");
+        let long = "a".repeat(60);
+        assert_eq!(title_excerpt(&long, 48), format!("{}…", "a".repeat(47)));
         cleanup(&root);
     }
 }

@@ -18,14 +18,14 @@ const NAV_GAP: f32 = 4.0;
 const WINDOW_GAP: f32 = 8.0;
 const TWO_ROW_FOCUS_GUARD: f32 = 8.0;
 const ONE_ROW_FOCUS_GUARD: f32 = 12.0;
-const NAV_LABELS: [&str; 3] = ["Stats", "Focus", "Settings"];
+const NAV_LABELS: [&str; 4] = ["Main", "Stats", "Focus", "Settings"];
 
 #[derive(Clone, Debug, PartialEq)]
 struct StripLayout {
     two_row: bool,
     wordmark_rect: Rect,
     focus_rect: Option<Rect>,
-    nav: [Rect; 3],
+    nav: [Rect; 4],
     window_row: Rect,
     drag_regions: Vec<Rect>,
 }
@@ -44,7 +44,7 @@ fn push_drag(regions: &mut Vec<Rect>, x0: f32, x1: f32, y0: f32, y1: f32) {
     }
 }
 
-fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 3]) -> StripLayout {
+fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 4]) -> StripLayout {
     let two_row = rect.width() < STRIP_WIDTH_FOR_ONE_ROW;
     let left = rect.left() + SIDE_INSET;
     let window_row = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW_HEIGHT));
@@ -54,21 +54,26 @@ fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 3]) -
     } else {
         (rect.top(), buttons_left - WINDOW_GAP)
     };
-    let settings_left = nav_right - nav_widths[2];
-    let focus_nav_left = settings_left - NAV_GAP - nav_widths[1];
-    let stats_left = focus_nav_left - NAV_GAP - nav_widths[0];
+    let settings_left = nav_right - nav_widths[3];
+    let focus_nav_left = settings_left - NAV_GAP - nav_widths[2];
+    let stats_left = focus_nav_left - NAV_GAP - nav_widths[1];
+    let main_left = stats_left - NAV_GAP - nav_widths[0];
     let nav = [
         Rect::from_min_size(
-            Pos2::new(stats_left, nav_y),
+            Pos2::new(main_left, nav_y),
             Vec2::new(nav_widths[0], ROW_HEIGHT),
         ),
         Rect::from_min_size(
-            Pos2::new(focus_nav_left, nav_y),
+            Pos2::new(stats_left, nav_y),
             Vec2::new(nav_widths[1], ROW_HEIGHT),
         ),
         Rect::from_min_size(
-            Pos2::new(settings_left, nav_y),
+            Pos2::new(focus_nav_left, nav_y),
             Vec2::new(nav_widths[2], ROW_HEIGHT),
+        ),
+        Rect::from_min_size(
+            Pos2::new(settings_left, nav_y),
+            Vec2::new(nav_widths[3], ROW_HEIGHT),
         ),
     ];
 
@@ -259,6 +264,14 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                 if response.clicked() {
                     match index {
                         0 => {
+                            if app.view == View::Main {
+                                app.focus = Focus::MainNav;
+                                app.reveal_pending = true;
+                            } else {
+                                app.open_main(now);
+                            }
+                        }
+                        1 => {
                             if app.view == View::Stats {
                                 app.focus = Focus::StatsBack;
                                 app.reveal_pending = true;
@@ -266,7 +279,7 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                                 app.open_stats(now);
                             }
                         }
-                        1 => app.open_focus_view(now),
+                        2 => app.open_focus_view(now),
                         _ => {
                             if app.view == View::Settings {
                                 app.focus = Focus::SettingsBack;
@@ -303,8 +316,8 @@ mod tests {
     use crate::ui::window;
 
     const WORDMARK: Vec2 = Vec2::new(80.0, 20.0);
-    const FOCUS: Vec2 = Vec2::new(120.0, 16.0);
-    const NAV_WIDTHS: [f32; 3] = [46.0, 51.0, 68.0];
+    const FOCUS: Vec2 = Vec2::new(96.0, 16.0);
+    const NAV_WIDTHS: [f32; 4] = [48.0, 46.0, 51.0, 68.0];
 
     fn layout_at(width: f32, focus: Vec2) -> (Rect, StripLayout) {
         let strip = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height(width)));
@@ -399,7 +412,7 @@ mod tests {
     fn two_row_strip_places_nav_and_guards_focus_at_360() {
         let (strip, layout) = layout_at(360.0, FOCUS);
         assert!(layout.two_row);
-        assert_eq!(layout.nav[2].right(), 360.0 - SIDE_INSET);
+        assert_eq!(layout.nav[3].right(), 360.0 - SIDE_INSET);
         for &nav in &layout.nav {
             assert_eq!(nav.top(), ROW_HEIGHT);
             assert_eq!(nav.bottom(), ROW_HEIGHT * 2.0);
@@ -408,9 +421,13 @@ mod tests {
         assert_rects_inside(strip, &layout);
         assert_eq!(layout.window_row.top(), 0.0);
         assert_eq!(layout.window_row.height(), ROW_HEIGHT);
-        let focus = layout.focus_rect.expect("typical focus line fits");
-        assert!(focus.right() + 8.0 <= layout.nav[0].left());
+        assert!(layout.focus_rect.is_none());
         assert_drag_excludes_controls(strip, &layout);
+
+        let (short_strip, short) = layout_at(360.0, Vec2::new(60.0, 16.0));
+        let focus = short.focus_rect.expect("short focus line fits");
+        assert!(focus.right() + 8.0 <= short.nav[0].left());
+        assert_drag_excludes_controls(short_strip, &short);
 
         let (wide_strip, too_wide) = layout_at(360.0, Vec2::new(200.0, 16.0));
         assert!(too_wide.focus_rect.is_none());
@@ -422,7 +439,7 @@ mod tests {
         for width in [430.0, 599.0] {
             let (strip, layout) = layout_at(width, FOCUS);
             assert!(layout.two_row);
-            assert_eq!(layout.nav[2].right(), width - SIDE_INSET);
+            assert_eq!(layout.nav[3].right(), width - SIDE_INSET);
             for &nav in &layout.nav {
                 assert_eq!(nav.top(), ROW_HEIGHT);
             }
@@ -438,7 +455,7 @@ mod tests {
     fn one_row_strip_at_600_places_nav_before_window_gap() {
         let (strip, layout) = layout_at(600.0, FOCUS);
         assert!(!layout.two_row);
-        assert_eq!(layout.nav[2].right(), 600.0 - window::BUTTONS_WIDTH - 8.0);
+        assert_eq!(layout.nav[3].right(), 600.0 - window::BUTTONS_WIDTH - 8.0);
         for &nav in &layout.nav {
             assert_eq!(nav.top(), 0.0);
             assert_eq!(nav.bottom(), ROW_HEIGHT);

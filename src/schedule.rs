@@ -171,6 +171,9 @@ pub fn reminder_ready(task: &Task, now: i64) -> bool {
     if task.done || task.archived {
         return false;
     }
+    if task.snoozed_until.is_some_and(|until| now < until) {
+        return false;
+    }
     let (Some(due), Some(remind_mins)) = (task.due.as_deref(), task.remind_mins) else {
         return false;
     };
@@ -208,6 +211,9 @@ mod tests {
             done_at: None,
             archived: false,
             reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
         }
     }
 
