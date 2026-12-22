@@ -39,6 +39,8 @@ REQUIRED_CSS = [
     "--accent:",
     "--on-accent:",
     "prefers-reduced-motion",
+    "cursor: pointer",
+    "aspect-ratio: 430 / 760",
 ]
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 

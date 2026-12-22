@@ -75,6 +75,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 72px;
 }
 
 body {
@@ -96,6 +97,10 @@ a {
   color: inherit;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
+}
+
+a[href] {
+  cursor: pointer;
 }
 
 :focus-visible {
@@ -167,6 +172,11 @@ a {
   border-radius: 2px;
 }
 
+.brand:hover span {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 .site-nav {
   display: flex;
   gap: 24px;
@@ -177,6 +187,8 @@ a {
 .text-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 44px;
   min-height: 44px;
   color: var(--ink-muted);
   text-decoration: none;
@@ -188,6 +200,20 @@ a {
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+.site-nav a:active,
+.text-link:active,
+.brand:active span,
+.download-links a:active,
+.footer-nav a:active {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+
+.site-nav a:active,
+.text-link:active {
+  color: var(--ink);
 }
 
 .header-actions {
@@ -229,6 +255,12 @@ a {
   transform: translateY(1px);
 }
 
+.button-quiet:active {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+
 .button-quiet {
   background: transparent;
   color: var(--ink);
@@ -242,7 +274,7 @@ a {
 }
 
 .button-small {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 16px;
   font-size: 0.9375rem;
 }
@@ -369,6 +401,10 @@ figure figcaption {
 
 .hero-figure picture {
   display: block;
+}
+
+.hero-figure img {
+  aspect-ratio: 1000 / 760;
 }
 
 /* Dark timer band */
@@ -660,6 +696,7 @@ figure figcaption {
 
 .download-links a:hover {
   text-decoration-color: var(--ink);
+  text-decoration-thickness: 2px;
 }
 
 /* Footer */
@@ -707,7 +744,8 @@ figure figcaption {
 }
 
 .footer-nav a:hover {
-  text-decoration-color: var(--accent);
+  text-decoration-color: var(--ink);
+  text-decoration-thickness: 2px;
 }
 
 .footer-base {
@@ -787,6 +825,30 @@ figure figcaption {
 
   .hero-figure {
     max-width: 430px;
+  }
+}
+
+@media (max-width: 340px) {
+  .header-inner {
+    gap: 8px;
+  }
+
+  .brand {
+    gap: 8px;
+  }
+
+  .header-actions {
+    gap: 8px;
+  }
+
+  .button-small {
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 700px) {
+  .hero-figure img {
+    aspect-ratio: 430 / 760;
   }
 }
 
