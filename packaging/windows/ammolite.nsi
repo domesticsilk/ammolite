@@ -44,7 +44,9 @@ InstallDirRegKey HKCU "Software\Ammolite" "InstallDir"
 !define MUI_UNCONFIRMPAGE_TEXT_LOCATION "Ammolite is removed for the current user. Saved focus data in %APPDATA%\ammolite is kept."
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_LICENSE "${SOURCE_LICENSE}"
 !insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -60,8 +62,35 @@ VIAddVersionKey /LANG=1033 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "GPL-3.0-only"
 
+Function CheckAmmoliteClosed
+  IfSilent check_ammolite_done
+check_ammolite_again:
+  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ammolite.exe" /NH | findstr /I /C:"ammolite.exe"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" check_ammolite_running check_ammolite_done
+check_ammolite_running:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Ammolite is running. Close it from the tray and click Retry to continue, or Cancel to stop." IDRETRY check_ammolite_again
+  Quit
+check_ammolite_done:
+FunctionEnd
+
+Function un.CheckAmmoliteClosed
+  IfSilent un_check_ammolite_done
+un_check_ammolite_again:
+  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ammolite.exe" /NH | findstr /I /C:"ammolite.exe"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" un_check_ammolite_running un_check_ammolite_done
+un_check_ammolite_running:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Ammolite is running. Close it from the tray and click Retry to continue, or Cancel to stop." IDRETRY un_check_ammolite_again
+  Quit
+un_check_ammolite_done:
+FunctionEnd
+
 Section "Ammolite" SecMain
   SectionIn RO
+  Call CheckAmmoliteClosed
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File "${SOURCE_EXE}"
@@ -84,8 +113,15 @@ Section "Ammolite" SecMain
   WriteRegDWORD HKCU "${APP_KEY}" "NoRepair" 1
 SectionEnd
 
+Section "Desktop shortcut" SecDesktop
+  SetShellVarContext current
+  CreateShortCut "$DESKTOP\Ammolite.lnk" "$INSTDIR\ammolite.exe" "" "$INSTDIR\ammolite.ico" 0
+SectionEnd
+
 Section "Uninstall"
   SetShellVarContext current
+  Call un.CheckAmmoliteClosed
+  Delete "$DESKTOP\Ammolite.lnk"
   Delete "$SMPROGRAMS\Ammolite.lnk"
   Delete "$INSTDIR\ammolite.exe"
   Delete "$INSTDIR\ammolite.ico"

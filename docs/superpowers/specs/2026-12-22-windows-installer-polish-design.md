@@ -1,0 +1,14 @@
+# Windows installer polish design (2026-12-22)
+
+- Intent: make the per-user Windows installer more complete and safer to run over an existing install. Work stays local: no push, tag, release, workflow dispatch, or site deploy.
+- Current state: `packaging/windows/ammolite.nsi` installs Ammolite under `%LOCALAPPDATA%\Programs\Ammolite`, creates one Start menu shortcut, and has no license page, no optional desktop shortcut, no custom uninstaller executable icon, and no guard when `ammolite.exe` is still running.
+- Goals: show the existing GPL-3.0 license, offer an optional desktop shortcut that is on by default, give both installer and uninstaller the Ammolite icon, and ask the user to close a running Ammolite before install or uninstall instead of force-killing it.
+- Non-goals: code signing, auto-update, custom welcome/header bitmaps, new app features, changes to release version or workflow, changes to the portable executable, and deleting `%APPDATA%\ammolite` user data on uninstall.
+- Constraints: keep NSIS 3 Unicode, per-user install with no elevation, existing install directory and registry keys, English UI, and built-in NSIS plugins only (`nsExec` plus Windows `tasklist` and `findstr`). Saved data stays in `%APPDATA%\ammolite`.
+- Approaches: A (chosen) is the UX and safety package without new bitmap assets. B adds custom brand bitmaps but brings extra binary assets and visual risk. C only adds the running-app guard and uninstaller icon, leaving out the license page and desktop shortcut.
+- Selected design:
+  - MUI pages: Welcome, License, Directory, Components, Instfiles, Finish; uninstaller keeps Confirm and Instfiles.
+  - Sections: required `Ammolite` section plus optional `Desktop shortcut` section checked by default. It creates `$DESKTOP\Ammolite.lnk` pointing at the installed executable and installed icon. Uninstall removes both Start menu and desktop shortcuts.
+  - Icons: inspection found that MUI2 already applies `MUI_ICON` and `MUI_UNICON` through `Icon` and `UninstallIcon`, and the baseline setup and uninstaller both carry all seven `icon.ico` sizes. No duplicate commands are added; verification pins the existing icon resources.
+  - Running-app guard: a shared NSIS function checks `tasklist` for `ammolite.exe`; if present, it shows a Retry/Cancel message asking the user to close Ammolite from the tray. Cancel aborts, Retry checks again, and silent installs skip the prompt. It runs at the start of both install and uninstall sections.
+- Verification: build the Windows release executable and installer locally, run silent install and uninstall under Wine in an isolated `WINEPREFIX`, inspect installed files, shortcuts, uninstall registry keys, and verify that seeded `%APPDATA%\ammolite` data survives uninstall. Also inspect executable resources for the icon and confirm the script still compiles under NSIS 3.

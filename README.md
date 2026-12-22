@@ -137,7 +137,7 @@ cargo test
 
 The release binary is written to `target/release/ammolite` (`target\release\ammolite.exe` on Windows).
 
-Windows releases include the per-user installer `Ammolite-Setup-<version>.exe`. To build it from Linux, install NSIS and the `x86_64-pc-windows-gnu` Rust target, then run `packaging/windows/build-installer.sh`. The output is `target/x86_64-pc-windows-gnu/Ammolite-Setup-<version>.exe`. It installs under `%LOCALAPPDATA%\Programs\Ammolite`, adds a Start menu shortcut and an app icon, and keeps saved data in `%APPDATA%\ammolite` after uninstall. The installer is not code-signed.
+Windows releases include the per-user installer `Ammolite-Setup-<version>.exe`. To build it from Linux, install NSIS and the `x86_64-pc-windows-gnu` Rust target, then run `packaging/windows/build-installer.sh`. The output is `target/x86_64-pc-windows-gnu/Ammolite-Setup-<version>.exe`. It installs under `%LOCALAPPDATA%\Programs\Ammolite`, shows the GPL-3.0 license, adds Start menu and optional desktop shortcuts with the Ammolite icon, and keeps saved data in `%APPDATA%\ammolite` after uninstall. The installer is not code-signed.
 
 ## Inline task syntax
 
