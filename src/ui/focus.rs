@@ -1,20 +1,10 @@
 use egui::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
-use egui::text::LayoutJob;
-use egui::{
-    Align, Color32, FontId, Galley, Layout, Pos2, Rect, Role, ScrollArea, Sense, Ui, Vec2,
-    WidgetInfo,
-};
+use egui::{Align, Layout, Pos2, Rect, Role, ScrollArea, Sense, Ui, Vec2, WidgetInfo};
 
 use crate::app::{App, Focus};
 use crate::theme::Palette;
 use crate::timer::{self, Mode, Phase, Status};
 use crate::ui::{column_layout, console, view_entry, widgets, window};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StateLine {
-    pub text: String,
-    pub rest: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Controls {
@@ -46,28 +36,25 @@ pub(crate) fn clock_text(app: &App, now: i64) -> String {
     timer::fmt_clock(secs)
 }
 
-pub(crate) fn state_line(app: &App, now: i64) -> StateLine {
+pub(crate) fn state_text(app: &App, now: i64) -> String {
     let t = &app.state.timer;
     if let Some(notice) = app.notice {
-        return StateLine {
-            text: console::notice_sentence(notice).to_owned(),
-            rest: false,
-        };
+        return console::notice_sentence(notice).to_owned();
     }
     let mode = console::mode_label(t.mode);
-    let (text, rest) = match t.status {
-        Status::Paused => ("Paused".to_owned(), false),
-        Status::Running if t.break_due(now) => ("Break is due".to_owned(), true),
-        Status::Running if t.phase == Phase::Break => ("Break".to_owned(), true),
-        Status::Running => (format!("{mode} · Focus"), false),
-        Status::Idle if app.idle_pomodoro_break() => ("Break ready".to_owned(), true),
-        Status::Idle => (format!("{mode} · Ready"), false),
+    let text = match t.status {
+        Status::Paused => "Paused".to_owned(),
+        Status::Running if t.break_due(now) => "Break is due".to_owned(),
+        Status::Running if t.phase == Phase::Break => "Break".to_owned(),
+        Status::Running => format!("{mode} · Focus"),
+        Status::Idle if app.idle_pomodoro_break() => "Break ready".to_owned(),
+        Status::Idle => format!("{mode} · Ready"),
     };
-    StateLine { text, rest }
+    text
 }
 
 pub(crate) fn clock_label(app: &App, now: i64) -> String {
-    format!("{}. {}", clock_text(app, now), state_line(app, now).text)
+    format!("{}. {}", clock_text(app, now), state_text(app, now))
 }
 
 pub(crate) fn controls(app: &App, now: i64) -> Controls {
@@ -176,19 +163,6 @@ fn focus_scroll(
                 focus_content(ui, app, now, column_width, viewport_height, p);
             }
         });
-}
-
-pub(crate) fn truncated_galley(
-    ui: &Ui,
-    text: &str,
-    font_id: FontId,
-    color: Color32,
-    width: f32,
-) -> std::sync::Arc<Galley> {
-    let mut job = LayoutJob::simple(text.to_owned(), font_id, color, width.max(1.0));
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    ui.painter().layout_job(job)
 }
 
 fn focus_content(
@@ -312,8 +286,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        clock_label, clock_text, controls, focus_clock_cap, focus_top_padding, state_line,
-        StateLine, DISABLED_TOOLTIP,
+        clock_label, clock_text, controls, focus_clock_cap, focus_top_padding, state_text,
+        DISABLED_TOOLTIP,
     };
     use crate::app::App;
     use crate::model::Store;
@@ -362,74 +336,32 @@ mod tests {
     }
 
     #[test]
-    fn state_line_orders_notice_pause_break_due_break_focus_and_ready() {
+    fn state_text_orders_notice_pause_break_due_break_focus_and_ready() {
         let (mut app, dir) = temp_app("state");
         app.set_mode(Mode::Flowtime);
-        assert_eq!(
-            state_line(&app, T0),
-            StateLine {
-                text: "Flowtime · Ready".to_owned(),
-                rest: false,
-            }
-        );
+        assert_eq!(state_text(&app, T0), "Flowtime · Ready");
         add_task(&mut app);
         app.toggle_primary(T0);
-        assert_eq!(
-            state_line(&app, T0 + 10),
-            StateLine {
-                text: "Flowtime · Focus".to_owned(),
-                rest: false,
-            }
-        );
+        assert_eq!(state_text(&app, T0 + 10), "Flowtime · Focus");
         let due = T0 + FLOW_BREAK_CUE as i64;
-        assert_eq!(
-            state_line(&app, due),
-            StateLine {
-                text: "Break is due".to_owned(),
-                rest: true,
-            }
-        );
+        assert_eq!(state_text(&app, due), "Break is due");
         app.toggle_primary(due);
         assert_eq!(app.state.timer.status, Status::Paused);
-        assert_eq!(
-            state_line(&app, due + 10),
-            StateLine {
-                text: "Paused".to_owned(),
-                rest: false,
-            }
-        );
+        assert_eq!(state_text(&app, due + 10), "Paused");
         app.notice = Some(Notice::WorkFinished);
-        assert_eq!(
-            state_line(&app, due + 10),
-            StateLine {
-                text: "Work finished. Break started.".to_owned(),
-                rest: false,
-            }
-        );
+        assert_eq!(state_text(&app, due + 10), "Work finished. Break started.");
         let _ = std::fs::remove_dir_all(dir);
 
         let (mut pomo, dir) = temp_app("state-pomo");
         add_task(&mut pomo);
         pomo.toggle_primary(T0);
-        assert_eq!(
-            state_line(&pomo, T0 + 5),
-            StateLine {
-                text: "Pomodoro · Focus".to_owned(),
-                rest: false,
-            }
-        );
+        assert_eq!(state_text(&pomo, T0 + 5), "Pomodoro · Focus");
         let work_end = T0 + POMODORO_WORK as i64;
         pomo.tick(work_end + 1);
         assert_eq!(pomo.state.timer.status, Status::Running);
         assert_eq!(pomo.state.timer.phase, Phase::Break);
         pomo.notice = None;
-        assert_eq!(
-            state_line(&pomo, work_end + 2),
-            StateLine {
-                text: "Break".to_owned(),
-                rest: true,
-            }
-        );
+        assert_eq!(state_text(&pomo, work_end + 2), "Break");
         let _ = std::fs::remove_dir_all(dir);
     }
 

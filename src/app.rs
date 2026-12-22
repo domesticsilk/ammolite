@@ -172,6 +172,7 @@ pub enum Focus {
     DetailsNotes,
     DetailsNewItem,
     DetailsAdd,
+    MiniBreak,
     MiniPrimary,
     MiniSecondary,
     MiniExit,
@@ -2013,6 +2014,7 @@ impl App {
             | Focus::DetailsNotes
             | Focus::DetailsNewItem
             | Focus::DetailsAdd
+            | Focus::MiniBreak
             | Focus::MiniPrimary
             | Focus::MiniSecondary
             | Focus::MiniExit => {}
@@ -2313,11 +2315,13 @@ impl App {
         }
         if consume_exact(ctx, Modifiers::NONE, Key::S) {
             self.stop_timer(now);
+            self.focus = Focus::MiniPrimary;
             self.normalize_focus(now);
             return;
         }
         if consume_exact(ctx, Modifiers::NONE, Key::B) {
             self.take_break(now);
+            self.focus = Focus::MiniPrimary;
             self.normalize_focus(now);
             return;
         }
@@ -2337,6 +2341,10 @@ impl App {
             match self.focus {
                 Focus::MiniSecondary => {
                     self.stop_timer(now);
+                    self.focus = Focus::MiniPrimary;
+                }
+                Focus::MiniBreak => {
+                    self.take_break(now);
                     self.focus = Focus::MiniPrimary;
                 }
                 Focus::MiniExit => {
@@ -2657,7 +2665,11 @@ impl App {
 
     fn focus_cycle(&self, now: i64) -> Vec<Focus> {
         if self.mini {
-            let mut cycle = vec![Focus::MiniPrimary];
+            let mut cycle = Vec::new();
+            if self.state.timer.break_prompt_due(now) {
+                cycle.push(Focus::MiniBreak);
+            }
+            cycle.push(Focus::MiniPrimary);
             if self.timer_active() || self.idle_pomodoro_break() {
                 cycle.push(Focus::MiniSecondary);
             }
@@ -2856,8 +2868,12 @@ impl App {
                     Focus::FocusModeSecondary,
                     Focus::FocusModeExit,
                 ];
-                const MINI_ORDER: [Focus; 3] =
-                    [Focus::MiniPrimary, Focus::MiniSecondary, Focus::MiniExit];
+                const MINI_ORDER: [Focus; 4] = [
+                    Focus::MiniBreak,
+                    Focus::MiniPrimary,
+                    Focus::MiniSecondary,
+                    Focus::MiniExit,
+                ];
                 let (order, fallback): (&[Focus], Focus) = if self.mini {
                     (&MINI_ORDER, Focus::MiniPrimary)
                 } else {
@@ -7237,6 +7253,65 @@ mod tests {
         app.focus = Focus::MiniSecondary;
         app.stop_timer(T0 + 20);
         app.normalize_focus(T0 + 20);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mini_break_control_exit_and_keys() {
+        let (mut app, root) = app_with_task("mini-break");
+        app.set_mode(Mode::Flowtime);
+        app.toggle_primary(T0);
+        let due = T0 + FLOW_BREAK_CUE as i64;
+        app.tick(due);
+        let ctx = Context::default();
+        app.enter_mini(&ctx, due);
+        assert_eq!(
+            app.focus_cycle(due),
+            vec![
+                Focus::MiniBreak,
+                Focus::MiniPrimary,
+                Focus::MiniSecondary,
+                Focus::MiniExit,
+            ]
+        );
+        press_tab_at(&mut app, true, due);
+        assert_eq!(app.focus, Focus::MiniBreak);
+        key(&mut app, Key::Space, due);
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+        assert_eq!(
+            app.focus_cycle(due),
+            vec![Focus::MiniPrimary, Focus::MiniSecondary, Focus::MiniExit]
+        );
+        app.focus = Focus::MiniExit;
+        key(&mut app, Key::Enter, due + 10);
+        assert!(!app.mini);
+        app.stop_timer(due + 20);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mini_flow_shortcuts_take_and_stop_break() {
+        let (mut app, root) = app_with_task("mini-shortcuts");
+        app.set_mode(Mode::Flowtime);
+        app.toggle_primary(T0);
+        let due = T0 + FLOW_BREAK_CUE as i64;
+        app.tick(due);
+        let ctx = Context::default();
+        app.enter_mini(&ctx, due);
+        app.focus = Focus::MiniSecondary;
+        key(&mut app, Key::B, due);
+        assert_eq!(app.state.timer.phase, Phase::Break);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+        app.focus = Focus::MiniExit;
+        key(&mut app, Key::S, due + 10);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.state.timer.phase, Phase::Focus);
+        assert_eq!(app.focus, Focus::MiniPrimary);
+        key(&mut app, Key::S, due + 20);
+        assert_eq!(app.state.timer.status, Status::Idle);
         assert_eq!(app.focus, Focus::MiniPrimary);
         cleanup(&root);
     }
