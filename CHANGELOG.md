@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-22)
+
+- Focus view is now time-only: the top strip, state line, task title, task picker, footer, and shortcut hint are gone, leaving a centered clock with Start/Pause/Resume, Stop/Skip break, an optional Take a break row for Flowtime, transient banners, and a hidden-until-hover-or-focus exit target in the top-right corner. Opening Focus idle with no valid selection selects the first open task; with no open task, Start stays disabled with the Main tooltip. Dragging empty background moves the window, while dragging on controls does not.
+- Mini mode is now time-only too: header, state line, task title, and text exit button are gone, leaving a centered clock and the same controls in a fixed 340 x 220 window, with the same hidden exit target, keyboard cycle, and drag behavior.
+- Windows installer: added the GPL-3.0 license page, a components page with a default-on optional desktop shortcut, a running-app Retry/Cancel guard before install and uninstall, and the app's warm-paper palette with header and Welcome/Finish bitmaps. Uninstall still keeps `%APPDATA%\ammolite`.
+
 ## 0.4.1 (2026-12-22)
 
 - Enlarged the app icon artwork to fill 90% of its canvas instead of 73%, so the icon on the window, tray, Start menu shortcut, and installer matches the visual footprint of other apps.
