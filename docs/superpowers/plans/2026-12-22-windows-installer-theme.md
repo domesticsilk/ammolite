@@ -1,6 +1,6 @@
 # Windows Installer Palette Theme Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Give the per-user Windows installer the Ammolite warm-paper and signal-orange identity without changing its pages or install behavior.
 
@@ -94,11 +94,11 @@ git commit -m "feat(windows): theme installer with app palette"
 **Files:**
 - Modify: `docs/verification.md`
 
-- [ ] **Step 1: Add the theme round results to `docs/verification.md`**
+- [x] **Step 1: Add the theme round results to `docs/verification.md`**
 
 Record the asset paths, dimensions, MUI2 defines, build result, Wine silent install/uninstall results, icon resource check, visual check status, and any skipped interactive display check. Note that native Windows controls keep the system style.
 
-- [ ] **Step 2: Run final local checks**
+- [x] **Step 2: Run final local checks**
 
 Run:
 - `cargo test --locked` (expect 280 passed)
@@ -107,7 +107,7 @@ Run:
 - em-dash grep over changed files
 - `git status --short` confirming `docs/screenshots/` untouched by the commit
 
-- [ ] **Step 3: Commit Task 2 locally**
+- [x] **Step 3: Commit Task 2 locally**
 
 ```bash
 git add docs/verification.md
