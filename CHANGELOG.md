@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 (2026-12-22)
+
+- Enlarged the app icon artwork to fill 90% of its canvas instead of 73%, so the icon on the window, tray, Start menu shortcut, and installer matches the visual footprint of other apps.
+- Windows releases now include `Ammolite-Setup-<version>.exe`, a per-user NSIS installer that installs under `%LOCALAPPDATA%\Programs\Ammolite` and adds a Start menu shortcut with the Ammolite icon. The portable `ammolite-windows-x86_64.exe` stays available. The installer is not code-signed.
+
 ## 0.4.0 (2026-12-21)
 
 - System tray: a tray icon with state-aware labels and enabled states: `Show Ammolite` / `Hide Ammolite`, `Start` / `Pause` / `Resume` / `Start break`, `Stop` / `Skip break`, `Take a break` (only while a Flowtime break is due), `Mini mode` / `Exit mini mode`, and `Quit Ammolite`. Active titles read `{clock} · {phase}` (with ` · Paused` or `Break due`), idle Pomodoro breaks show `Break ready`, and the Linux AppIndicator label or Windows/macOS tooltip follows the snapshot; left-clicking the tray icon toggles the window on Windows and macOS. Closing the window hides it to the tray while the timer and reminders keep running when the tray is available; a second launch raises the existing window instead of opening a duplicate. `Close to tray` and `Launch at login` live in Settings > System, with Linux `.desktop`, Windows `HKCU Run`, and macOS LaunchAgent entries.

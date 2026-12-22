@@ -8,10 +8,10 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.4.0"
+  !define APP_VERSION "0.4.1"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.4.0.0"
+  !define APP_VERSION_QUAD "0.4.1.0"
 !endif
 !ifndef SOURCE_EXE
   !define SOURCE_EXE "..\..\target\x86_64-pc-windows-gnu\release\ammolite.exe"
@@ -66,16 +66,17 @@ Section "Ammolite" SecMain
   SetOutPath "$INSTDIR"
   File "${SOURCE_EXE}"
   File "${SOURCE_LICENSE}"
+  File "/oname=ammolite.ico" "${ICON}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS"
-  CreateShortCut "$SMPROGRAMS\Ammolite.lnk" "$INSTDIR\ammolite.exe" "" "$INSTDIR\ammolite.exe" 0
+  CreateShortCut "$SMPROGRAMS\Ammolite.lnk" "$INSTDIR\ammolite.exe" "" "$INSTDIR\ammolite.ico" 0
 
   WriteRegStr HKCU "Software\Ammolite" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${APP_KEY}" "DisplayName" "Ammolite"
   WriteRegStr HKCU "${APP_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${APP_KEY}" "Publisher" "Ammolite"
-  WriteRegStr HKCU "${APP_KEY}" "DisplayIcon" "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "${APP_KEY}" "DisplayIcon" "$INSTDIR\ammolite.ico"
   WriteRegStr HKCU "${APP_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${APP_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${APP_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -87,6 +88,7 @@ Section "Uninstall"
   SetShellVarContext current
   Delete "$SMPROGRAMS\Ammolite.lnk"
   Delete "$INSTDIR\ammolite.exe"
+  Delete "$INSTDIR\ammolite.ico"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

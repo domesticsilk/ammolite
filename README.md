@@ -110,7 +110,8 @@ Ammolite keeps the timer and the work in one quiet window. Built with Rust and e
 Prebuilt binaries for Linux x86_64 and Windows x86_64 are attached to each [release](https://github.com/domesticsilk/ammolite/releases/latest):
 
 - `ammolite-linux-x86_64`
-- `ammolite-windows-x86_64.exe`
+- `ammolite-windows-x86_64.exe` (portable executable)
+- `Ammolite-Setup-<version>.exe` (Windows installer)
 
 ### Build from source
 
@@ -136,7 +137,7 @@ cargo test
 
 The release binary is written to `target/release/ammolite` (`target\release\ammolite.exe` on Windows).
 
-To build the per-user Windows installer from Linux, install NSIS and the `x86_64-pc-windows-gnu` Rust target, then run `packaging/windows/build-installer.sh`. The output is `target/x86_64-pc-windows-gnu/Ammolite-Setup-<version>.exe`. It installs under `%LOCALAPPDATA%\Programs\Ammolite`, adds a Start menu shortcut and an app icon, and keeps saved data in `%APPDATA%\ammolite` after uninstall. The installer is not code-signed.
+Windows releases include the per-user installer `Ammolite-Setup-<version>.exe`. To build it from Linux, install NSIS and the `x86_64-pc-windows-gnu` Rust target, then run `packaging/windows/build-installer.sh`. The output is `target/x86_64-pc-windows-gnu/Ammolite-Setup-<version>.exe`. It installs under `%LOCALAPPDATA%\Programs\Ammolite`, adds a Start menu shortcut and an app icon, and keeps saved data in `%APPDATA%\ammolite` after uninstall. The installer is not code-signed.
 
 ## Inline task syntax
 

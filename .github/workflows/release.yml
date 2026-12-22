@@ -50,10 +50,38 @@ jobs:
       - name: Stage binary
         shell: bash
         run: cp "${{ matrix.binary }}" "${{ matrix.artifact }}"
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) {
+            choco install nsis --no-progress -y
+            $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $parts = ($version -split '-')[0] -split '\.'
+          $quad = "$($parts[0]).$($parts[1]).$($parts[2]).0"
+          $root = (Get-Location).Path
+          & $makensis -V3 `
+            "-DAPP_VERSION=${version}" `
+            "-DAPP_VERSION_QUAD=${quad}" `
+            "-DSOURCE_EXE=${root}\target\release\ammolite.exe" `
+            "-DSOURCE_LICENSE=${root}\LICENSE" `
+            "-DICON=${root}\packaging\windows\icon.ico" `
+            "-DOUTFILE=${root}\Ammolite-Setup-${version}.exe" `
+            "${root}\packaging\windows\ammolite.nsi"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
+          if-no-files-found: error
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: Ammolite-Setup-*.exe
           if-no-files-found: error
 
   release:
