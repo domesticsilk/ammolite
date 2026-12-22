@@ -24,6 +24,8 @@ out="$root/target/x86_64-pc-windows-gnu/Ammolite-Setup-${version}.exe"
   "-DSOURCE_EXE=${root}/target/x86_64-pc-windows-gnu/release/ammolite.exe" \
   "-DSOURCE_LICENSE=${root}/LICENSE" \
   "-DICON=${root}/packaging/windows/icon.ico" \
+  "-DHEADER_BITMAP=${root}/packaging/windows/header.bmp" \
+  "-DWELCOME_BITMAP=${root}/packaging/windows/welcome.bmp" \
   "-DOUTFILE=${out}" \
   "$root/packaging/windows/ammolite.nsi"
 

@@ -22,6 +22,12 @@ SetCompressor /SOLID lzma
 !ifndef ICON
   !define ICON "icon.ico"
 !endif
+!ifndef HEADER_BITMAP
+  !define HEADER_BITMAP "header.bmp"
+!endif
+!ifndef WELCOME_BITMAP
+  !define WELCOME_BITMAP "welcome.bmp"
+!endif
 !ifndef OUTFILE
   !define OUTFILE "..\..\target\x86_64-pc-windows-gnu\Ammolite-Setup-${APP_VERSION}.exe"
 !endif
@@ -37,6 +43,13 @@ InstallDirRegKey HKCU "Software\Ammolite" "InstallDir"
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
+!define MUI_BGCOLOR "F2EDE4"
+!define MUI_TEXTCOLOR "1E1C18"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_BITMAP "${HEADER_BITMAP}"
+!define MUI_HEADERIMAGE_UNBITMAP "${HEADER_BITMAP}"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${WELCOME_BITMAP}"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${WELCOME_BITMAP}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\ammolite.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Ammolite"
