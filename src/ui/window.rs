@@ -348,6 +348,100 @@ mod tests {
     }
 
     #[test]
+    fn drag_on_focus_or_mini_button_does_not_start_window_drag() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        use egui::{
+            Event, Frame, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, ViewportId,
+        };
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 220.0));
+        let p = palette(Theme::Light);
+        let run = |enabled: bool, frames: Vec<Vec<Event>>| {
+            let ctx = egui::Context::default();
+            let clicked = Rc::new(Cell::new(false));
+            let button_rect = Rc::new(RefCell::new(Rect::NOTHING));
+            let mut commands = Vec::new();
+            let mut all_frames: Vec<Vec<Event>> = vec![Vec::new()];
+            all_frames.extend(frames);
+            for events in all_frames {
+                let input = RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let clicked_frame = Rc::clone(&clicked);
+                let rect_frame = Rc::clone(&button_rect);
+                let output = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show(ui, |ui| {
+                            drag_background(ui, screen, ui.make_persistent_id("drag-bg"));
+                            let response =
+                                widgets::button(ui, "Pause", widgets::Kind::Primary, enabled, &p);
+                            *rect_frame.borrow_mut() = response.rect;
+                            if response.clicked() {
+                                clicked_frame.set(true);
+                            }
+                        });
+                });
+                if let Some(viewport) = output.viewport_output.get(&ViewportId::ROOT) {
+                    commands.extend(viewport.commands.iter().cloned());
+                }
+                output.drop_without_applying_deltas();
+            }
+            let rect = *button_rect.borrow();
+            assert!(rect.width() > 0.0, "button was not laid out");
+            (commands, clicked.get(), rect)
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let click_frames = |from: Pos2| {
+            vec![
+                vec![Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![button(from, false)],
+            ]
+        };
+        let drag_frames = |from: Pos2, to: Pos2| {
+            vec![
+                vec![Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![Event::PointerMoved(from.lerp(to, 0.5))],
+                vec![Event::PointerMoved(to)],
+                vec![button(to, false)],
+            ]
+        };
+
+        let warm = run(true, Vec::new());
+        let center = warm.2.center();
+        let drag_to = Pos2::new(center.x + 40.0, center.y);
+
+        let (click_cmds, clicked, _) = run(true, click_frames(center));
+        assert!(clicked, "enabled button click should still work");
+        assert!(!click_cmds.contains(&ViewportCommand::StartDrag));
+
+        let (button_drag_cmds, _, _) = run(true, drag_frames(center, drag_to));
+        assert!(!button_drag_cmds.contains(&ViewportCommand::StartDrag));
+
+        let (disabled_click_cmds, disabled_clicked, _) = run(false, click_frames(center));
+        assert!(!disabled_clicked, "disabled button must not click");
+        assert!(!disabled_click_cmds.contains(&ViewportCommand::StartDrag));
+
+        let (disabled_drag_cmds, _, _) = run(false, drag_frames(center, drag_to));
+        assert!(!disabled_drag_cmds.contains(&ViewportCommand::StartDrag));
+
+        let bg_from = Pos2::new(300.0, 180.0);
+        let (bg_drag_cmds, _, _) = run(true, drag_frames(bg_from, Pos2::new(260.0, 180.0)));
+        assert!(bg_drag_cmds.contains(&ViewportCommand::StartDrag));
+    }
+
+    #[test]
     fn window_glyph_endpoints_meet_text_contrast() {
         for theme in Theme::ALL {
             let p = palette(theme);

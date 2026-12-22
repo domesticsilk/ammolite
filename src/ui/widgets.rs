@@ -142,11 +142,15 @@ pub(crate) fn button_width(ui: &Ui, label: &str, kind: Kind) -> f32 {
 pub fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, p: &Palette) -> Response {
     let width = button_width(ui, label, kind);
     let sense = if enabled {
-        Sense::click()
+        Sense::click_and_drag()
     } else {
         Sense::hover()
     };
     let (rect, response) = allocate(ui, Vec2::new(width, 44.0), sense, enabled);
+    // Disabled widgets are stripped from hit-testing; block background window drag over them.
+    if !enabled {
+        ui.interact(rect, response.id.with("drag_guard"), Sense::DRAG);
+    }
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
     let (hover_t, press_t) = state_times(ui.ctx(), response.id, hovered, pressed);
