@@ -164,10 +164,10 @@ pub enum Focus {
     StatsBack,
     StatsRange,
     StatsLog,
-    FocusModeTask,
     FocusModeBreak,
     FocusModePrimary,
     FocusModeSecondary,
+    FocusModeExit,
     DetailsBack,
     DetailsNotes,
     DetailsNewItem,
@@ -1732,10 +1732,8 @@ impl App {
             && self.has_open_task()
         {
             self.ensure_open_selection();
-            self.focus = Focus::FocusModeTask;
-        } else {
-            self.focus = Focus::FocusModePrimary;
         }
+        self.focus = Focus::FocusModePrimary;
     }
 
     pub fn close_focus_view(&mut self) {
@@ -2007,10 +2005,10 @@ impl App {
             | Focus::StatsBack
             | Focus::StatsRange
             | Focus::StatsLog
-            | Focus::FocusModeTask
             | Focus::FocusModeBreak
             | Focus::FocusModePrimary
             | Focus::FocusModeSecondary
+            | Focus::FocusModeExit
             | Focus::DetailsBack
             | Focus::DetailsNotes
             | Focus::DetailsNewItem
@@ -2363,18 +2361,6 @@ impl App {
             return;
         }
         match self.focus {
-            Focus::FocusModeTask => {
-                if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
-                    self.move_selection(-1);
-                }
-                if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
-                    self.move_selection(1);
-                }
-                if consume_activate(ctx) && self.selected_open().is_some() {
-                    self.toggle_primary(now);
-                    self.focus = Focus::FocusModePrimary;
-                }
-            }
             Focus::FocusModeBreak => {
                 if consume_activate(ctx) {
                     self.take_break(now);
@@ -2390,6 +2376,7 @@ impl App {
                 self.stop_timer(now);
                 self.focus = Focus::FocusModePrimary;
             }
+            Focus::FocusModeExit if consume_activate(ctx) => self.close_focus_view(),
             _ => {}
         }
         self.normalize_focus(now);
@@ -2725,14 +2712,12 @@ impl App {
                     cycle.push(Focus::FocusModePrimary);
                     cycle.push(Focus::FocusModeSecondary);
                 } else {
-                    if !self.idle_pomodoro_break() && self.has_open_task() {
-                        cycle.push(Focus::FocusModeTask);
-                    }
                     cycle.push(Focus::FocusModePrimary);
                     if self.idle_pomodoro_break() {
                         cycle.push(Focus::FocusModeSecondary);
                     }
                 }
+                cycle.push(Focus::FocusModeExit);
                 return cycle;
             }
             View::TaskDetails => {
@@ -2866,10 +2851,10 @@ impl App {
                     Focus::DetailsAdd,
                 ];
                 const FOCUS_ORDER: [Focus; 4] = [
-                    Focus::FocusModeTask,
                     Focus::FocusModeBreak,
                     Focus::FocusModePrimary,
                     Focus::FocusModeSecondary,
+                    Focus::FocusModeExit,
                 ];
                 const MINI_ORDER: [Focus; 3] =
                     [Focus::MiniPrimary, Focus::MiniSecondary, Focus::MiniExit];
@@ -6717,14 +6702,14 @@ mod tests {
         app.close_focus_view();
         app.selected = Some(999);
         app.open_focus_view(T0 + 1);
-        assert_eq!(app.focus, Focus::FocusModeTask);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
         assert_eq!(app.selected, Some(3));
 
         app.close_focus_view();
         app.toggle_done(2, T0 + 2);
         app.selected = Some(2);
         app.open_focus_view(T0 + 3);
-        assert_eq!(app.focus, Focus::FocusModeTask);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
         assert_eq!(app.selected, Some(3));
 
         app.close_focus_view();
@@ -6909,61 +6894,73 @@ mod tests {
     }
 
     #[test]
-    fn focus_view_picker_keys_start_pause_stop_and_cycle() {
+    fn focus_view_keys_start_pause_stop_cycle_and_exit() {
         let (mut app, root) = app_with_tasks("focus-keys");
         app.selected = Some(2);
         app.open_focus_view(T0);
         assert_eq!(app.view, View::FocusMode);
         assert_eq!(app.focus, Focus::FocusModePrimary);
+        assert_eq!(
+            app.focus_cycle(T0),
+            vec![Focus::FocusModePrimary, Focus::FocusModeExit]
+        );
 
         press_tab(&mut app, false);
-        assert_eq!(app.focus, Focus::FocusModeTask);
-        key(&mut app, Key::ArrowUp, T0 + 1);
-        assert_eq!(app.selected, Some(3));
-        key(&mut app, Key::ArrowDown, T0 + 2);
+        assert_eq!(app.focus, Focus::FocusModeExit);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusModeExit);
+        assert!(press(&mut app, Key::ArrowUp, Modifiers::NONE, T0 + 1));
+        assert!(press(&mut app, Key::ArrowDown, Modifiers::NONE, T0 + 2));
         assert_eq!(app.selected, Some(2));
-        key(&mut app, Key::ArrowUp, T0 + 3);
-        assert_eq!(app.selected, Some(3));
-        key(&mut app, Key::Enter, T0 + 4);
-        assert_eq!(app.state.timer.status, Status::Running);
-        assert_eq!(app.state.timer.task_id, Some(3));
+        assert_eq!(app.focus, Focus::FocusModeExit);
+        press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        key(&mut app, Key::Space, T0 + 4);
+        assert_eq!(app.state.timer.status, Status::Running);
+        assert_eq!(app.state.timer.task_id, Some(2));
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+        assert_eq!(
+            app.focus_cycle(T0 + 4),
+            vec![
+                Focus::FocusModePrimary,
+                Focus::FocusModeSecondary,
+                Focus::FocusModeExit,
+            ]
+        );
 
         press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::FocusModeSecondary);
         press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::FocusModeExit);
+        press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::FocusModePrimary);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusModeExit);
         press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::FocusModeSecondary);
-        press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::FocusModePrimary);
 
         key(&mut app, Key::Space, T0 + 10);
+        assert_eq!(app.state.timer.status, Status::Idle);
+        assert_eq!(app.focus, Focus::FocusModePrimary);
+
+        key(&mut app, Key::Space, T0 + 15);
+        assert_eq!(app.state.timer.status, Status::Running);
+        key(&mut app, Key::Space, T0 + 20);
         assert_eq!(app.state.timer.status, Status::Paused);
         assert_eq!(app.focus, Focus::FocusModePrimary);
         press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::FocusModeSecondary);
-
-        key(&mut app, Key::Space, T0 + 20);
+        key(&mut app, Key::Space, T0 + 25);
         assert_eq!(app.state.timer.status, Status::Idle);
         assert_eq!(app.focus, Focus::FocusModePrimary);
-        press_tab(&mut app, false);
-        assert_eq!(app.focus, Focus::FocusModeTask);
-        press_tab(&mut app, false);
-        assert_eq!(app.focus, Focus::FocusModePrimary);
 
-        app.focus = Focus::FocusModeTask;
-        app.selected = None;
-        key(&mut app, Key::Space, T0 + 30);
-        assert_eq!(app.state.timer.status, Status::Idle);
-        assert_eq!(app.focus, Focus::FocusModeTask);
-
-        app.selected = Some(2);
-        app.focus = Focus::FocusModePrimary;
-        key(&mut app, Key::Space, T0 + 31);
-        assert_eq!(app.state.timer.status, Status::Running);
-        assert_eq!(app.state.timer.task_id, Some(2));
-        app.stop_timer(T0 + 40);
+        app.focus = Focus::FocusModeExit;
+        key(&mut app, Key::Enter, T0 + 30);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::FocusNav);
         cleanup(&root);
     }
 
@@ -6985,6 +6982,15 @@ mod tests {
 
         let due = T0 + crate::timer::FLOW_BREAK_CUE as i64;
         app.tick(due);
+        assert_eq!(
+            app.focus_cycle(due),
+            vec![
+                Focus::FocusModeBreak,
+                Focus::FocusModePrimary,
+                Focus::FocusModeSecondary,
+                Focus::FocusModeExit,
+            ]
+        );
         assert!(!press(&mut app, Key::Tab, Modifiers::SHIFT, due));
         assert_eq!(app.focus, Focus::FocusModeBreak);
         key(&mut app, Key::Space, due);
@@ -6995,7 +7001,7 @@ mod tests {
         assert_eq!(app.state.sessions[0].secs, crate::timer::FLOW_BREAK_CUE);
         assert_eq!(app.state.sessions[0].mode, Mode::Flowtime);
 
-        press_tab(&mut app, true);
+        press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::FocusModeSecondary);
         app.stop_timer(due + 10);
         assert_eq!(app.state.timer.status, Status::Idle);
@@ -7012,7 +7018,7 @@ mod tests {
         assert_eq!(app.notice, Some(Notice::CountdownFinished));
         assert_eq!(app.focus, Focus::FocusModePrimary);
         press_tab(&mut app, false);
-        assert_eq!(app.focus, Focus::FocusModeTask);
+        assert_eq!(app.focus, Focus::FocusModeExit);
         cleanup(&root);
     }
 

@@ -143,6 +143,16 @@ pub fn window_buttons(ui: &mut Ui, area: Rect, p: &Palette) {
     }
 }
 
+pub fn drag_background(ui: &mut Ui, rect: Rect, id: egui::Id) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
+    if response.drag_started_by(PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
 /// Invisible hit strips on the window edges and corners. Registered last on the
 /// root layer so they win pointer hits without blocking clicks beyond their rects.
 pub fn resize_edges(ui: &mut Ui, _p: &Palette) {
@@ -287,6 +297,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn drag_background_starts_window_drag_but_not_click() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, ViewportId};
+
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 220.0));
+        let run = |frames: Vec<Vec<Event>>| {
+            let ctx = egui::Context::default();
+            let mut commands = Vec::new();
+            for events in frames {
+                let input = RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    drag_background(ui, rect, ui.scope_id().with("drag-bg"));
+                });
+                if let Some(viewport) = output.viewport_output.get(&ViewportId::ROOT) {
+                    commands.extend(viewport.commands.iter().cloned());
+                }
+                output.drop_without_applying_deltas();
+            }
+            commands
+        };
+        let from = Pos2::new(100.0, 100.0);
+        let to = Pos2::new(140.0, 100.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let click = run(vec![
+            vec![Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![button(from, false)],
+        ]);
+        assert!(!click.contains(&ViewportCommand::StartDrag));
+        let drag = run(vec![
+            vec![Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![Event::PointerMoved(from.lerp(to, 0.5))],
+            vec![Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ]);
+        assert!(drag.contains(&ViewportCommand::StartDrag));
     }
 
     #[test]

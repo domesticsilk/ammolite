@@ -98,7 +98,9 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
         }
     }
 
-    top_strip(ui, app, now, &p);
+    if top_strip_visible(app.view) {
+        top_strip(ui, app, now, &p);
+    }
 
     let margin = Margin {
         left: 20,
@@ -106,10 +108,11 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
         top: 12,
         bottom: 12,
     };
+    let gutter = banner_right_gutter(app.view);
     egui::CentralPanel::default()
         .frame(Frame::NONE.fill(p.bg).inner_margin(margin))
         .show(ui, |ui| {
-            banners(ui, app, now, &p);
+            banners(ui, app, now, &p, gutter);
             let w = ui.available_width();
             match app.view {
                 View::Settings => settings::settings(ui, app, now, w, window_width, &p),
@@ -134,7 +137,7 @@ fn sync_style(ctx: &Context, app: &mut App) {
     }
 }
 
-fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
+fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette, gutter: f32) {
     let recovery = app.banner.clone();
     let save_error = app.save_error.clone();
     let deleted = app.undo_banner_text();
@@ -147,21 +150,21 @@ fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     let mut snooze_reminders = Vec::new();
     let mut undo = false;
     if let Some(text) = recovery {
-        banner_row(ui, &text, "Dismiss", p, &mut dismiss_banner);
+        banner_row(ui, &text, "Dismiss", p, &mut dismiss_banner, gutter);
     }
     if let Some(text) = save_error {
-        banner_row(ui, &text, "Dismiss", p, &mut dismiss_error);
+        banner_row(ui, &text, "Dismiss", p, &mut dismiss_error, gutter);
     }
     if let Some(text) = deleted {
-        banner_row(ui, &text, "Undo", p, &mut undo);
+        banner_row(ui, &text, "Undo", p, &mut undo, gutter);
     }
     if let Some(text) = idle_pause {
-        banner_row(ui, &text, "Dismiss", p, &mut dismiss_idle);
+        banner_row(ui, &text, "Dismiss", p, &mut dismiss_idle, gutter);
     }
     for reminder in &reminder_banners {
         let mut snoozed = false;
         let mut dismissed = false;
-        reminder_banner(ui, &reminder.text, p, &mut snoozed, &mut dismissed);
+        reminder_banner(ui, &reminder.text, p, &mut snoozed, &mut dismissed, gutter);
         if snoozed {
             snooze_reminders.push(reminder.task_id);
         }
@@ -192,14 +195,21 @@ fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     }
 }
 
-fn banner_row(ui: &mut Ui, text: &str, action: &str, p: &Palette, dismissed: &mut bool) {
+fn banner_row(
+    ui: &mut Ui,
+    text: &str,
+    action: &str,
+    p: &Palette,
+    dismissed: &mut bool,
+    gutter: f32,
+) {
     Frame::NONE
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0, p.line))
         .corner_radius(2)
         .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((ui.available_width() - gutter).max(0.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let text_width = (ui.available_width() - 68.0).max(60.0);
@@ -225,14 +235,21 @@ fn banner_row(ui: &mut Ui, text: &str, action: &str, p: &Palette, dismissed: &mu
     ui.add_space(8.0);
 }
 
-fn reminder_banner(ui: &mut Ui, text: &str, p: &Palette, snoozed: &mut bool, dismissed: &mut bool) {
+fn reminder_banner(
+    ui: &mut Ui,
+    text: &str,
+    p: &Palette,
+    snoozed: &mut bool,
+    dismissed: &mut bool,
+    gutter: f32,
+) {
     Frame::NONE
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0, p.line))
         .corner_radius(2)
         .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((ui.available_width() - gutter).max(0.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let snooze_width = widgets::text_button_width(ui, "Snooze 10m");
@@ -262,6 +279,18 @@ fn reminder_banner(ui: &mut Ui, text: &str, p: &Palette, snoozed: &mut bool, dis
             });
         });
     ui.add_space(8.0);
+}
+
+fn top_strip_visible(view: View) -> bool {
+    view != View::FocusMode
+}
+
+fn banner_right_gutter(view: View) -> f32 {
+    if view == View::FocusMode {
+        widgets::OVERLAY_EXIT_SIZE
+    } else {
+        0.0
+    }
 }
 
 pub(crate) fn view_entry_transform(ui: &mut Ui, progress: f32, add_contents: impl FnOnce(&mut Ui)) {
@@ -413,5 +442,24 @@ mod tests {
         assert_eq!(column_layout(700.0, 780.0), (560.0, 70.0));
         assert_eq!(column_layout(400.0, 780.0), (400.0, 0.0));
         assert_eq!(column_layout(900.0, 1000.0), (560.0, 170.0));
+    }
+
+    #[test]
+    fn focus_hides_top_strip_and_reserves_banner_gutter() {
+        assert!(!top_strip_visible(View::FocusMode));
+        assert_eq!(banner_right_gutter(View::FocusMode), 44.0);
+        for view in [View::Main, View::Stats, View::Settings, View::TaskDetails] {
+            assert!(top_strip_visible(view));
+            assert_eq!(banner_right_gutter(view), 0.0);
+        }
+        for width in [360.0, 430.0] {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(width, 760.0));
+            let exit = widgets::overlay_exit_rect(window);
+            assert_eq!(exit.width(), 44.0);
+            assert_eq!(exit.height(), 44.0);
+            assert!(exit.left() >= width - 20.0 - 44.0);
+            assert_eq!(exit.right(), width);
+            assert_eq!(exit.top(), 0.0);
+        }
     }
 }

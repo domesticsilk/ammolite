@@ -9,6 +9,7 @@ use crate::motion;
 use crate::theme::{clock, font, mono, Palette, Weight};
 
 pub(crate) const CORNER: u8 = 2;
+pub(crate) const OVERLAY_EXIT_SIZE: f32 = 44.0;
 const HATCH_SPACING: f32 = 5.0;
 
 pub(crate) fn allocate(ui: &mut Ui, size: Vec2, sense: Sense, enabled: bool) -> (Rect, Response) {
@@ -485,6 +486,65 @@ pub fn text_button(
     }
 }
 
+pub(crate) fn overlay_exit_rect(area: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(area.right() - OVERLAY_EXIT_SIZE, area.top()),
+        Vec2::splat(OVERLAY_EXIT_SIZE),
+    )
+}
+
+pub(crate) fn overlay_exit(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    focused: bool,
+    p: &Palette,
+) -> Response {
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("overlay_exit", label)),
+        Sense::click(),
+    );
+    let hovered = response.hovered();
+    let reduced = motion::reduced(ui.ctx());
+    let hover_t = motion::ease(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered,
+        motion::FAST,
+        reduced,
+    );
+    let painter = ui.painter();
+    if hover_t > 0.0 {
+        painter.rect_filled(rect, CornerRadius::ZERO, overlay(p.surface, hover_t));
+    }
+    let cross_t = if focused { 1.0 } else { hover_t };
+    if cross_t > 0.0 {
+        let center = rect.center();
+        let stroke = Stroke::new(1.5, overlay(p.ink_muted, cross_t));
+        painter.line_segment(
+            [center + Vec2::new(-5.0, -5.0), center + Vec2::new(5.0, 5.0)],
+            stroke,
+        );
+        painter.line_segment(
+            [center + Vec2::new(5.0, -5.0), center + Vec2::new(-5.0, 5.0)],
+            stroke,
+        );
+    }
+    if focused {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(CORNER),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
 fn hatch_lines(rect: Rect) -> Vec<[Pos2; 2]> {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return Vec::new();
@@ -566,6 +626,25 @@ mod tests {
             });
         });
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn overlay_exit_rect_is_44px_at_top_right() {
+        for (width, height) in [(340.0, 220.0), (430.0, 760.0)] {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+            let exit = overlay_exit_rect(area);
+            assert_eq!(exit.width(), 44.0);
+            assert_eq!(exit.height(), 44.0);
+            assert_eq!(exit.left(), width - 44.0);
+            assert_eq!(exit.right(), width);
+            assert_eq!(exit.top(), 0.0);
+            assert_eq!(exit.bottom(), 44.0);
+        }
+        let offset = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(340.0, 220.0));
+        assert_eq!(
+            overlay_exit_rect(offset),
+            Rect::from_min_max(Pos2::new(306.0, 20.0), Pos2::new(350.0, 64.0))
+        );
     }
 
     #[test]
