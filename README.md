@@ -76,14 +76,14 @@ Ammolite keeps the timer and the work in one quiet window. Built with Rust and e
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/readme/focus-light.png" width="300" alt="Ammolite Focus view with a large 25 minute clock, Start button, and a task picker">
+      <img src="docs/readme/focus-light.png" width="300" alt="Ammolite Focus view with a large 25 minute clock and Start button, no top strip">
     </td>
     <td align="center" width="50%">
       <img src="docs/readme/task-details.png" width="300" alt="Ammolite Task details view with a notes field and a checklist with completed and open items">
     </td>
   </tr>
   <tr>
-    <td align="center"><sub><strong>Focus view.</strong> One oversized clock and an idle task picker.</sub></td>
+    <td align="center"><sub><strong>Focus view.</strong> One oversized clock and only the controls, no top strip.</sub></td>
     <td align="center"><sub><strong>Task details.</strong> Plain-text notes and a checklist with inline add.</sub></td>
   </tr>
 </table>
@@ -94,7 +94,7 @@ Ammolite keeps the timer and the work in one quiet window. Built with Rust and e
       <img src="docs/readme/theme-picker.png" width="280" alt="Ammolite Settings with the theme picker open: search field, All, Light, and Dark filters, and palette rows">
     </td>
     <td align="center" width="50%" valign="middle">
-      <img src="docs/readme/mini-dark.png" width="320" alt="Ammolite mini mode in dark theme: 340 by 220 player with remaining time, task name, Pause, Stop, and Exit mini">
+      <img src="docs/readme/mini-dark.png" width="320" alt="Ammolite mini mode in dark theme: a 340 by 220 player with remaining time, Pause, and Stop">
     </td>
   </tr>
   <tr>
