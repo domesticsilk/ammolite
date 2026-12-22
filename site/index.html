@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ammolite, a quiet timer for deep work</title>
+<meta name="description" content="Ammolite is a local-first focus timer and task ledger for Linux and Windows. Pomodoro, Flowtime, and Countdown on one dial, 124 themes, no account or network.">
+<meta name="theme-color" content="#F2EDE4">
+<link rel="canonical" href="https://domesticsilk.github.io/ammolite/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Ammolite, a quiet timer for deep work">
+<meta property="og:description" content="A local-first focus timer and task ledger for Linux and Windows. One borderless window, one local JSON file, no account or network.">
+<meta property="og:url" content="https://domesticsilk.github.io/ammolite/">
+<meta property="og:image" content="https://domesticsilk.github.io/ammolite/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/favicon.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/icon-152.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="#main">
+      <img src="assets/icon-64.png" width="64" height="64" alt="" decoding="async">
+      <span>Ammolite</span>
+    </a>
+    <nav class="site-nav" aria-label="Sections">
+      <a href="#timer">Timer</a>
+      <a href="#tasks">Tasks</a>
+      <a href="#stats">Stats</a>
+      <a href="#details">Details</a>
+    </nav>
+    <div class="header-actions">
+      <a class="text-link" href="https://github.com/domesticsilk/ammolite">GitHub</a>
+      <a class="button button-small" href="#download">Download</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">Focus timer and task ledger</p>
+        <h1 id="hero-title">A quiet timer for deep work.</h1>
+        <p class="lead">Ammolite keeps the clock and the work in one borderless desktop window. Pomodoro, Flowtime, and Countdown share a dial of sixty blocks, and every session lands in a task ledger. One local JSON file. No account, no network.</p>
+        <div class="hero-actions">
+          <a class="button" href="https://github.com/domesticsilk/ammolite/releases/latest/download/ammolite-linux-x86_64">Download for Linux</a>
+          <a class="button button-quiet" href="https://github.com/domesticsilk/ammolite/releases/latest/download/ammolite-windows-x86_64.exe">Download for Windows</a>
+        </div>
+        <p class="hero-note">GPL-3.0. Prebuilt for Linux and Windows x86_64. Links always point at the latest release.</p>
+      </div>
+      <figure class="hero-figure">
+        <div class="mat">
+          <picture>
+            <source media="(max-width: 700px)" srcset="assets/screenshots/main-light.png" width="430" height="760">
+            <img src="assets/screenshots/main-wide.png" width="1000" height="760" alt="Ammolite in its wide light layout: the task ledger on the left, the segmented timer dial on the right, and Main, Stats, Focus, and Settings tabs" fetchpriority="high" decoding="async">
+          </picture>
+        </div>
+        <figcaption>The Main view: a segmented focus dial, a task ledger, and today's focus against your daily goal.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="timer" class="band dark" aria-labelledby="timer-title">
+    <div class="wrap band-grid">
+      <div class="band-copy">
+        <p class="eyebrow">The dial</p>
+        <h2 id="timer-title">Sixty blocks. Three ways to work.</h2>
+        <p class="lead">Each block on the ring is a countable unit of focus. The mode track collapses while a session runs, so the clock is the only thing left to read.</p>
+        <dl class="modes">
+          <div>
+            <dt>Pomodoro</dt>
+            <dd>Twenty-five minute focus blocks with short and long breaks, counted around the ring.</dd>
+          </div>
+          <div>
+            <dt>Flowtime</dt>
+            <dd>Counts up with no fixed end. The ring fills as the session runs.</dd>
+          </div>
+          <div>
+            <dt>Countdown</dt>
+            <dd>Set any duration and watch the remaining blocks empty.</dd>
+          </div>
+        </dl>
+      </div>
+      <figure class="band-figure">
+        <div class="mat">
+          <img src="assets/screenshots/dark-running.png" width="430" height="760" alt="A running Pomodoro in the dim-room dark theme: orange dial blocks, the remaining time, and Pause and Stop actions" loading="lazy" decoding="async">
+        </div>
+        <figcaption>A running Pomodoro. Focus blocks fill in signal orange and the mode track steps out of the way.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="tasks" class="section" aria-labelledby="tasks-title">
+    <div class="wrap section-grid">
+      <div class="section-copy">
+        <p class="eyebrow">The ledger</p>
+        <h2 id="tasks-title">Tasks live beside the timer.</h2>
+        <p class="lead">Type a task and give it what it needs in the same line. Tags, estimates, due dates, repetition, and reminders are parsed on commit and stored in canonical form, so the ledger stays plain text you can read.</p>
+        <table class="ledger">
+          <caption>Inline task tokens</caption>
+          <thead>
+            <tr>
+              <th scope="col">Token</th>
+              <th scope="col">Example</th>
+              <th scope="col">Effect</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>#tag</code></th>
+              <td><code>#work #deep</code></td>
+              <td>Tag rows, stored lowercase</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>t...</code></th>
+              <td><code>t1.5h</code>, <code>t90m</code></td>
+              <td>Time estimate in minutes</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@...</code></th>
+              <td><code>@tomorrow</code>, <code>@mon</code></td>
+              <td>Due date, including weekdays</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>~...</code></th>
+              <td><code>~weekdays</code>, <code>~weekly</code></td>
+              <td>Repeat, advancing on completion</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>!HH:MM</code></th>
+              <td><code>!09:30</code></td>
+              <td>Reminder with a 10 minute snooze</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="aside">Notes, checklists, search, Done and Archived folds, inline editing, and ten second undo all sit in the same view.</p>
+      </div>
+      <div class="figure-stack">
+        <figure>
+          <div class="mat">
+            <img src="assets/screenshots/main-light.png" width="430" height="760" alt="Ammolite Main view in the light theme with a 25 minute dial, a focused task, the mode track, and the task composer" loading="lazy" decoding="async">
+          </div>
+          <figcaption>Main, light. The dial, the mode track, and the ledger.</figcaption>
+        </figure>
+        <figure>
+          <div class="mat">
+            <img src="assets/screenshots/task-details.png" width="430" height="760" alt="Task details with a plain-text notes field and a checklist holding completed and open items" loading="lazy" decoding="async">
+          </div>
+          <figcaption>Task details. Plain-text notes and a checklist with inline add.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="stats" class="section section-tint" aria-labelledby="stats-title">
+    <div class="wrap section-grid section-grid-reverse">
+      <div class="section-copy">
+        <p class="eyebrow">The record</p>
+        <h2 id="stats-title">Your focus, accounted for.</h2>
+        <p class="lead">Every session is recorded on disk. Stats totals it over today, 7 days, 30 days, or all time, and keeps the context that makes a number mean something.</p>
+        <ul class="facts">
+          <li>Range totals, a daily goal, and a comparison with the previous period.</li>
+          <li>Best day, active-day average, current streak, and longest streak.</li>
+          <li>Weekly task towers, tag rows, and a trailing-year heatmap.</li>
+          <li>Top tasks, estimate accuracy, and a Focus log for correcting recorded time.</li>
+        </ul>
+      </div>
+      <div class="figure-pair">
+        <figure>
+          <div class="mat">
+            <img src="assets/screenshots/stats-light.png" width="600" height="900" alt="Stats view showing today's focus total, daily goal progress, comparisons, streaks, and seven-day bars" loading="lazy" decoding="async">
+          </div>
+          <figcaption>Range totals, the daily goal, highlights, and seven-day bars.</figcaption>
+        </figure>
+        <figure>
+          <div class="mat">
+            <img src="assets/screenshots/stats-charts.png" width="600" height="900" alt="Stats charts showing weekly task towers, a trailing-year focus heatmap, tag rows, and Top tasks" loading="lazy" decoding="async">
+          </div>
+          <figcaption>Weekly towers, the trailing-year heatmap, tags, and Top tasks.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="details" class="section" aria-labelledby="details-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">The desk</p>
+        <h2 id="details-title">Calm on the eyes, small on the desk.</h2>
+        <p class="lead">124 built-in themes, 44 light and 80 dark, all checked for AA contrast. The picker searches by name and filters by light or dark. Focus view enlarges the clock, and mini mode keeps a compact player on top of other windows.</p>
+      </div>
+      <div class="figure-trio">
+        <figure>
+          <div class="mat">
+            <img src="assets/screenshots/theme-picker.png" width="430" height="760" alt="Settings with the theme picker open: a search field, All, Light, and Dark filters, and palette rows" loading="lazy" decoding="async">
+          </div>
+          <figcaption>124 themes, searched and filtered in Settings.</figcaption>
+        </figure>
+        <figure>
+          <div class="mat">
+            <img src="assets/screenshots/focus-light.png" width="430" height="760" alt="Focus view with a large 25 minute clock, a Start button, and a task picker" loading="lazy" decoding="async">
+          </div>
+          <figcaption>Focus view. One oversized clock and an idle task picker.</figcaption>
+        </figure>
+        <figure class="figure-mini">
+          <div class="mat">
+            <img src="assets/screenshots/mini-dark.png" width="340" height="220" alt="Mini mode in the dark theme: a 340 by 220 player with the remaining time, task name, Pause, Stop, and Exit mini" loading="lazy" decoding="async">
+          </div>
+          <figcaption>Mini mode. A 340 by 220 always-on-top player.</figcaption>
+        </figure>
+      </div>
+      <p class="aside details-aside">System tray with a live clock title, close to tray, launch at login, reminders with a 10 minute snooze, synthesized chimes, native notifications, and idle pause. Atomic local saves keep one file in shape, with a recovery backup if it ever cannot be read.</p>
+    </div>
+  </section>
+
+  <section id="download" class="section download-section" aria-labelledby="download-title">
+    <div class="wrap">
+      <div class="download-panel">
+        <div class="section-head">
+          <p class="eyebrow">Get Ammolite</p>
+          <h2 id="download-title">Download for your desk.</h2>
+          <p class="lead">Both links point at the latest published release, so they stay current as versions ship. The app is free software under GPL-3.0.</p>
+        </div>
+        <div class="platforms">
+          <div class="platform">
+            <h3>Linux</h3>
+            <p class="filename"><code>ammolite-linux-x86_64</code></p>
+            <p>Make it executable, then run it. GTK 3 and AppIndicator provide the tray; without a tray host the app still runs and quits on window close.</p>
+            <pre><code>chmod +x ammolite-linux-x86_64
+./ammolite-linux-x86_64</code></pre>
+            <a class="button" href="https://github.com/domesticsilk/ammolite/releases/latest/download/ammolite-linux-x86_64">Download for Linux</a>
+          </div>
+          <div class="platform">
+            <h3>Windows</h3>
+            <p class="filename"><code>ammolite-windows-x86_64.exe</code></p>
+            <p>Run the executable. Windows may warn on first launch because the binary is not code-signed. Saved data stays in <code>%APPDATA%\ammolite</code>.</p>
+            <pre><code>ammolite-windows-x86_64.exe</code></pre>
+            <a class="button" href="https://github.com/domesticsilk/ammolite/releases/latest/download/ammolite-windows-x86_64.exe">Download for Windows</a>
+          </div>
+        </div>
+        <p class="download-links">
+          <a href="https://github.com/domesticsilk/ammolite/releases/latest">All releases</a>
+          <a href="https://github.com/domesticsilk/ammolite#build-from-source">Build from source</a>
+          <a href="https://github.com/domesticsilk/ammolite/blob/main/docs/reference.md">Full reference</a>
+          <a href="https://github.com/domesticsilk/ammolite/blob/main/CHANGELOG.md">Changelog</a>
+        </p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer dark">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <p class="footer-name">Ammolite</p>
+      <p>A quiet timer for deep work. Built with Rust and egui.</p>
+    </div>
+    <nav class="footer-nav" aria-label="Project">
+      <a href="https://github.com/domesticsilk/ammolite">GitHub</a>
+      <a href="https://github.com/domesticsilk/ammolite#readme">README</a>
+      <a href="https://github.com/domesticsilk/ammolite/blob/main/docs/reference.md">Reference</a>
+      <a href="https://github.com/domesticsilk/ammolite/blob/main/DESIGN.md">Design</a>
+      <a href="https://github.com/domesticsilk/ammolite/blob/main/LICENSE">License</a>
+    </nav>
+  </div>
+  <div class="wrap footer-base">
+    <p>GPL-3.0. Copyright 2026 the Ammolite authors.</p>
+    <p>No account. No network.</p>
+  </div>
+</footer>
+</body>
+</html>

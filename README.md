@@ -19,6 +19,8 @@
 </p>
 
 <p align="center">
+  <a href="https://domesticsilk.github.io/ammolite/">Website</a>
+  &nbsp;·&nbsp;
   <a href="https://github.com/domesticsilk/ammolite/releases/latest">Download the latest release</a>
   &nbsp;·&nbsp;
   <a href="#build-from-source">Build from source</a>
@@ -193,6 +195,7 @@ The full token table, layout rules, motion constants, and accessibility notes ar
 
 ## Documentation
 
+- [Website](https://domesticsilk.github.io/ammolite/): downloads, screenshots, and a tour of the timer, ledger, Stats, and themes
 - [Full reference](docs/reference.md): complete feature behavior, every shortcut, fonts, known limits, and the numbered screenshot index
 - [Design direction](DESIGN.md): palette, typography, motion, layout rules, and component specs
 - [Verification log](docs/verification.md): test evidence, live checks, contrast audit, and the Anti-Slop Delivery Gate
