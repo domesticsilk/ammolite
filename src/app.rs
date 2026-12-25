@@ -15,7 +15,15 @@ pub const IDLE_PAUSE_SECS: u64 = 300;
 pub const SESSION_LOG_CAP: usize = 20;
 const MIN_WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(360.0, 520.0);
 const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(430.0, 760.0);
-const MINI_WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(340.0, 220.0);
+const MINI_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(340.0, 220.0);
+const MINI_MIN_SIZE: egui::Vec2 = egui::Vec2::new(260.0, 180.0);
+
+fn mini_target_size(last: Option<egui::Vec2>) -> egui::Vec2 {
+    match last {
+        Some(size) => egui::Vec2::new(size.x.max(MINI_MIN_SIZE.x), size.y.max(MINI_MIN_SIZE.y)),
+        None => MINI_DEFAULT_SIZE,
+    }
+}
 
 fn title_excerpt(title: &str, max_chars: usize) -> String {
     if title.chars().count() <= max_chars {
@@ -326,6 +334,7 @@ pub struct App {
     mini_return_focus: Focus,
     mini_restore_size: Option<egui::Vec2>,
     mini_was_maximized: bool,
+    mini_size: Option<egui::Vec2>,
     last_window_size: Option<egui::Vec2>,
     last_tray: Option<crate::tray::TraySnapshot>,
 }
@@ -382,6 +391,7 @@ impl App {
             mini_return_focus: Focus::None,
             mini_restore_size: None,
             mini_was_maximized: false,
+            mini_size: None,
             last_window_size: None,
             last_tray: None,
         };
@@ -3090,6 +3100,9 @@ impl App {
         });
         self.window_minimized = minimized;
         if self.mini {
+            if let Some(size) = size.filter(|s| s.x >= MINI_MIN_SIZE.x && s.y >= MINI_MIN_SIZE.y) {
+                self.mini_size = Some(size);
+            }
             return;
         }
         if !maximized && !fullscreen {
@@ -3136,10 +3149,12 @@ impl App {
         if minimized {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MINI_WINDOW_SIZE));
-        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(MINI_WINDOW_SIZE));
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MINI_WINDOW_SIZE));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MINI_MIN_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(mini_target_size(
+            self.mini_size,
+        )));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
             egui::WindowLevel::AlwaysOnTop,
         ));
@@ -7426,6 +7441,98 @@ mod tests {
         assert_eq!(title_excerpt("short", 48), "short");
         let long = "a".repeat(60);
         assert_eq!(title_excerpt(&long, 48), format!("{}…", "a".repeat(47)));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mini_target_size_defaults_and_clamps_to_minimum() {
+        assert_eq!(mini_target_size(None), MINI_DEFAULT_SIZE);
+        assert_eq!(
+            mini_target_size(Some(egui::Vec2::new(500.0, 320.0))),
+            egui::Vec2::new(500.0, 320.0)
+        );
+        assert_eq!(
+            mini_target_size(Some(egui::Vec2::new(100.0, 100.0))),
+            MINI_MIN_SIZE
+        );
+    }
+
+    #[test]
+    fn mini_viewport_commands_are_resizable_and_restore_main_window() {
+        let (mut app, root) = app_with_task("mini-viewport");
+        let ctx = Context::default();
+        let run = |app: &mut App, f: &dyn Fn(&mut App, &Context)| {
+            let output = ctx.run_ui(egui::RawInput::default(), |_ui| f(app, &ctx));
+            let commands = output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|viewport| viewport.commands.clone())
+                .unwrap_or_default();
+            output.drop_without_applying_deltas();
+            commands
+        };
+
+        let commands = run(&mut app, &|app, ctx| app.enter_mini(ctx, T0));
+        assert!(commands.contains(&egui::ViewportCommand::MinInnerSize(MINI_MIN_SIZE)));
+        assert!(commands.contains(&egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY)));
+        assert!(commands.contains(&egui::ViewportCommand::InnerSize(MINI_DEFAULT_SIZE)));
+        assert!(commands.contains(&egui::ViewportCommand::Resizable(true)));
+        assert!(commands.contains(&egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::AlwaysOnTop
+        )));
+        assert!(!commands.contains(&egui::ViewportCommand::Resizable(false)));
+
+        app.mini_restore_size = Some(egui::Vec2::new(430.0, 760.0));
+        app.mini_was_maximized = false;
+        let commands = run(&mut app, &|app, ctx| app.exit_mini(ctx));
+        assert!(commands.contains(&egui::ViewportCommand::MinInnerSize(MIN_WINDOW_SIZE)));
+        assert!(commands.contains(&egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY)));
+        assert!(commands.contains(&egui::ViewportCommand::Resizable(true)));
+        assert!(
+            commands.contains(&egui::ViewportCommand::InnerSize(egui::Vec2::new(
+                430.0, 760.0
+            )))
+        );
+
+        app.mini_size = Some(egui::Vec2::new(480.0, 300.0));
+        let commands = run(&mut app, &|app, ctx| app.enter_mini(ctx, T0));
+        assert!(
+            commands.contains(&egui::ViewportCommand::InnerSize(egui::Vec2::new(
+                480.0, 300.0
+            )))
+        );
+
+        app.mini = false;
+        app.mini_size = None;
+        run(&mut app, &|app, ctx| app.track_window_size(ctx));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn mini_remembered_size_tracks_resized_viewport_and_ignores_tiny_sizes() {
+        let (mut app, root) = app_with_task("mini-size-track");
+        app.mini = true;
+        let ctx = Context::default();
+        let track = |app: &mut App, size: egui::Vec2| {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            let output = ctx.run_pass(input, |ctx| app.track_window_size(ctx));
+            output.drop_without_applying_deltas();
+        };
+
+        track(&mut app, egui::Vec2::new(480.0, 300.0));
+        assert_eq!(app.mini_size, Some(egui::Vec2::new(480.0, 300.0)));
+        track(&mut app, egui::Vec2::new(100.0, 100.0));
+        assert_eq!(app.mini_size, Some(egui::Vec2::new(480.0, 300.0)));
+
+        app.mini = false;
+        app.last_window_size = None;
+        track(&mut app, egui::Vec2::new(500.0, 640.0));
+        assert_eq!(app.last_window_size, Some(egui::Vec2::new(500.0, 640.0)));
         cleanup(&root);
     }
 

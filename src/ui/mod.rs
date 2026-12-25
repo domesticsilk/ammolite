@@ -79,6 +79,7 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let p = theme::palette(app.state.settings.theme);
     if app.mini {
         crate::ui::mini::mini(ui, app, now, &p);
+        window::resize_edges(ui, &p);
         return;
     }
     let window_width = ui.available_width();

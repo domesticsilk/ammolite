@@ -143,17 +143,9 @@ pub fn focus_view(
         motion::reduced(ui.ctx()),
     );
     let progress = view_entry(ui.ctx(), "focus");
+    let viewport = Vec2::new(window_width, viewport_height);
     crate::ui::view_entry_transform(ui, progress, |ui| {
-        focus_scroll(
-            ui,
-            app,
-            now,
-            window_width,
-            viewport_height,
-            p,
-            progress,
-            controls_opacity,
-        )
+        focus_scroll(ui, app, now, viewport, p, progress, controls_opacity)
     });
     let exit_focused = app.focus == Focus::FocusModeExit;
     let mut exit_clicked = false;
@@ -174,12 +166,13 @@ fn focus_scroll(
     ui: &mut Ui,
     app: &mut App,
     now: i64,
-    window_width: f32,
-    viewport_height: f32,
+    viewport: Vec2,
     p: &Palette,
     progress: f32,
     controls_opacity: f32,
 ) {
+    let window_width = viewport.x;
+    let viewport_height = viewport.y;
     ScrollArea::vertical()
         .id_salt("focus_scroll")
         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
