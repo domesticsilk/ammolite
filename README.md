@@ -40,7 +40,7 @@
 
 Ammolite keeps the timer and the work in one quiet window. Built with Rust and egui/eframe, it runs as a borderless desktop app and feels closer to a precision desk timer than a productivity dashboard. Everything you record stays in one local JSON file.
 
-- **Focus timer built around one dial.** Pomodoro, Flowtime, and Countdown share a 60-block ring where each block is a countable unit. The mode track collapses while a session runs. Focus view enlarges the clock, and mini mode stays on top at 340 x 220.
+- **Focus timer built around one dial.** Pomodoro, Flowtime, and Countdown share a 60-block ring where each block is a countable unit. The mode track collapses while a session runs. Focus view enlarges the clock, and mini mode stays on top at a default 340 x 220 and resizes down to 260 x 180.
 - **A task ledger that stays out of the way.** Add tasks with inline syntax for tags, estimates, due dates, repetition, and reminders. Notes and checklists, search, Done and Archived folds, inline editing, and ten-second undo live in the same view.
 - **Stats from real sessions.** Today, 7 days, 30 days, and All time ranges total focus time and sessions, with comparisons, streaks, Top tasks, estimate accuracy, and a Focus log for correcting recorded time. Weekly task towers, tag rows, and a trailing-year heatmap sit alongside them.
 - **Desktop-native details.** System tray with a live clock title, close-to-tray, launch at login, reminders with a 10-minute snooze, synthesized chimes, native notifications, idle pause, and a compact always-on-top mini player.
@@ -99,7 +99,7 @@ Ammolite keeps the timer and the work in one quiet window. Built with Rust and e
   </tr>
   <tr>
     <td align="center"><sub><strong>124 themes.</strong> Search and All / Light / Dark filters in Settings.</sub></td>
-    <td align="center"><sub><strong>Mini mode.</strong> A compact 340 x 220 always-on-top player.</sub></td>
+    <td align="center"><sub><strong>Mini mode.</strong> A compact always-on-top player, 340 x 220 by default.</sub></td>
   </tr>
 </table>
 
