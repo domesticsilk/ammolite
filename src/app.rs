@@ -292,6 +292,8 @@ pub struct App {
     pub add_text: String,
     pub focus: Focus,
     pub view: View,
+    pub(crate) focus_last_activity: Option<f64>,
+    pub(crate) focus_controls_bounds: egui::Rect,
     pub stats_range: StatsRange,
     pub stats_log_selected: Option<u64>,
     pub session_edit: Option<SessionEdit>,
@@ -347,6 +349,8 @@ impl App {
             add_text: String::new(),
             focus: Focus::None,
             view: View::Main,
+            focus_last_activity: None,
+            focus_controls_bounds: egui::Rect::NOTHING,
             stats_range: StatsRange::default(),
             stats_log_selected: None,
             session_edit: None,
@@ -1727,6 +1731,8 @@ impl App {
         self.view = View::FocusMode;
         self.copied_until = None;
         self.reveal_pending = true;
+        self.focus_last_activity = None;
+        self.focus_controls_bounds = egui::Rect::NOTHING;
         if self.state.timer.status == Status::Idle
             && !self.idle_pomodoro_break()
             && self.selected_open().is_none()
@@ -1742,6 +1748,8 @@ impl App {
         self.focus = Focus::FocusNav;
         self.copied_until = None;
         self.reveal_pending = true;
+        self.focus_last_activity = None;
+        self.focus_controls_bounds = egui::Rect::NOTHING;
     }
 
     pub fn set_stats_range(&mut self, range: StatsRange, now: i64) {
@@ -1801,6 +1809,7 @@ impl App {
     }
 
     pub fn handle_keys(&mut self, ctx: &Context, now: i64) {
+        self.track_focus_activity(ctx);
         if ctx.input(|i| i.pointer.primary_clicked()) && !self.theme_picker.open {
             self.focus = Focus::None;
             self.reveal_pending = false;
@@ -1809,6 +1818,23 @@ impl App {
         self.route_keys(ctx, now);
         if self.focus != before && self.focus != Focus::None {
             self.reveal_pending = true;
+        }
+    }
+
+    fn track_focus_activity(&mut self, ctx: &Context) {
+        if self.view != View::FocusMode || self.mini {
+            return;
+        }
+        let time = ctx.input(|i| i.time);
+        let exit_rect = crate::ui::widgets::overlay_exit_rect(ctx.content_rect());
+        let active = ctx.input(|i| {
+            i.events.iter().any(crate::ui::focus::activity_event)
+                || i.pointer.hover_pos().is_some_and(|pos| {
+                    self.focus_controls_bounds.contains(pos) || exit_rect.contains(pos)
+                })
+        });
+        if self.focus_last_activity.is_none() || active {
+            self.focus_last_activity = Some(time);
         }
     }
 
@@ -3299,6 +3325,14 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if self.view == View::FocusMode && !self.mini {
+            if let Some(last) = self.focus_last_activity {
+                let remaining = crate::ui::focus::AUTO_HIDE_DELAY - (ctx.input(|i| i.time) - last);
+                if remaining > 0.0 {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+                }
+            }
         }
     }
 
@@ -7392,6 +7426,57 @@ mod tests {
         assert_eq!(title_excerpt("short", 48), "short");
         let long = "a".repeat(60);
         assert_eq!(title_excerpt(&long, 48), format!("{}…", "a".repeat(47)));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn focus_activity_resets_on_input_and_focus_entry() {
+        let (mut app, root) = app_with_task("focus-activity");
+        app.open_focus_view(T0);
+        assert_eq!(app.focus_last_activity, None);
+        let ctx = Context::default();
+        let run = |app: &mut App, time: f64, events: Vec<Event>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_pass(input, |ctx| app.handle_keys(ctx, T0));
+            output.drop_without_applying_deltas();
+        };
+
+        run(&mut app, 10.0, Vec::new());
+        assert_eq!(app.focus_last_activity, Some(10.0));
+        run(&mut app, 12.5, Vec::new());
+        assert_eq!(app.focus_last_activity, Some(10.0));
+
+        run(
+            &mut app,
+            13.0,
+            vec![Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.focus_last_activity, Some(13.0));
+        assert_eq!(app.focus, Focus::FocusModeExit);
+
+        app.focus_controls_bounds =
+            egui::Rect::from_min_size(egui::Pos2::new(10.0, 10.0), egui::Vec2::new(120.0, 44.0));
+        run(
+            &mut app,
+            14.0,
+            vec![Event::PointerMoved(egui::Pos2::new(20.0, 20.0))],
+        );
+        assert_eq!(app.focus_last_activity, Some(14.0));
+        run(&mut app, 20.0, Vec::new());
+        assert_eq!(app.focus_last_activity, Some(20.0));
+
+        app.close_focus_view();
+        assert_eq!(app.focus_last_activity, None);
         cleanup(&root);
     }
 }
