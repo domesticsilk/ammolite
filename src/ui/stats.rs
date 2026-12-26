@@ -25,6 +25,9 @@ const TOP_TASK_TITLE_CHARS: usize = 28;
 const TOWER_CHART_HEIGHT: f32 = 132.0;
 const TOWER_BLOCK_HEIGHT: f32 = 156.0;
 const TOWER_LABEL_MIN_HEIGHT: f32 = 13.0;
+const WEEKDAY_PLOT_HEIGHT: f32 = 96.0;
+const WEEKDAY_BASELINE_GAP: f32 = 7.0;
+const WEEKDAY_LABEL_GAP: f32 = 2.0;
 const TOWER_COLOR_COUNT: usize = 6;
 const TOWER_LEGEND_CHARS: usize = 24;
 const HEAT_GAP_WIDE: f32 = 2.0;
@@ -163,6 +166,7 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
     let highlights = stats::highlights(&app.state, app.stats_range, now);
     let focus_mix = stats::mode_mix(&app.state, app.stats_range, now);
     let session_lengths = stats::session_lengths(&app.state, app.stats_range, now);
+    let weekday = stats::weekday_rhythm(&app.state);
     let today = local_today(now);
     let reveal = range_reveal(ui.ctx(), app.stats_range);
 
@@ -195,6 +199,8 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
     ui.add_space(20.0);
     let towers = weekly_towers(&app.state, now);
     tower_block(ui, &towers, now, width, entry, p);
+    ui.add_space(20.0);
+    weekday_rhythm_block(ui, &weekday, now, width, entry, p);
     ui.add_space(20.0);
     let heatmap = past_year_heatmap(&app.state, now);
     heatmap_block(ui, &heatmap, width, entry, p);
@@ -1466,6 +1472,157 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, entry: 
     });
 }
 
+fn weekday_bar_height(secs: u64, max_secs: u64, entry: f32) -> f32 {
+    if secs == 0 || max_secs == 0 {
+        return 0.0;
+    }
+    (WEEKDAY_PLOT_HEIGHT * secs as f32 / max_secs as f32)
+        .round()
+        .max(4.0)
+        * entry.clamp(0.0, 1.0)
+}
+
+fn weekday_column_width(slot: f32) -> f32 {
+    (slot * 0.34).clamp(8.0, 18.0)
+}
+
+fn weekday_leading_index(rhythm: &stats::WeekdayRhythm) -> Option<usize> {
+    let mut best: Option<(usize, u64)> = None;
+    for (index, day) in rhythm.days.iter().enumerate() {
+        if day.secs > 0 && best.is_none_or(|(_, secs)| day.secs > secs) {
+            best = Some((index, day.secs));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+fn weekday_duration_fits(width: f32, slot: f32) -> bool {
+    width <= slot - 4.0
+}
+
+fn weekday_a11y_label(day: &stats::WeekdayBar) -> String {
+    format!(
+        "{} \u{b7} {} \u{b7} {}",
+        day.long_label,
+        timer::fmt_total(day.secs),
+        active_days_phrase(day.active_days)
+    )
+}
+
+fn weekday_rhythm_block(
+    ui: &mut Ui,
+    rhythm: &stats::WeekdayRhythm,
+    now: i64,
+    width: f32,
+    entry: f32,
+    p: &Palette,
+) {
+    let (caption_rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    let summary = active_days_label(rhythm.active_days, rhythm.total_secs);
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(caption_rect.left(), caption_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Weekday rhythm",
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    painter.text(
+        Pos2::new(caption_rect.right(), caption_rect.center().y),
+        Align2::RIGHT_CENTER,
+        summary,
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    ui.add_space(8.0);
+    if rhythm.total_secs == 0 {
+        empty_note(ui, "No focus by weekday yet.", p);
+        return;
+    }
+
+    let painter = ui.painter();
+    let day_galley =
+        painter.layout_no_wrap("Mon".to_owned(), font(Weight::Medium, 12.0), p.ink_muted);
+    let duration_galley =
+        painter.layout_no_wrap("0m".to_owned(), mono(Weight::Medium, 10.5), p.ink_muted);
+    let day_height = day_galley.size().y;
+    let duration_width = duration_galley.size().x;
+    let duration_height = duration_galley.size().y;
+    let row_height = WEEKDAY_PLOT_HEIGHT
+        + WEEKDAY_BASELINE_GAP
+        + day_height
+        + WEEKDAY_LABEL_GAP
+        + duration_height;
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+    let baseline_y = row_rect.top() + WEEKDAY_PLOT_HEIGHT;
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(row_rect.left(), baseline_y),
+            Vec2::new(width, 1.0),
+        ),
+        0.0,
+        p.line,
+    );
+
+    let slot = width / 7.0;
+    let today_index = local_today(now).weekday().num_days_from_monday() as usize;
+    let leading = weekday_leading_index(rhythm);
+    let show_duration = weekday_duration_fits(duration_width, slot);
+    let day_top = baseline_y + WEEKDAY_BASELINE_GAP;
+    let duration_top = day_top + day_height + WEEKDAY_LABEL_GAP;
+    for (index, day) in rhythm.days.iter().enumerate() {
+        let slot_left = row_rect.left() + slot * index as f32;
+        let center_x = slot_left + slot / 2.0;
+        if day.secs > 0 {
+            let bar_width = weekday_column_width(slot);
+            let height = weekday_bar_height(day.secs, rhythm.max_secs, entry);
+            let bar_rect = Rect::from_min_max(
+                Pos2::new(center_x - bar_width / 2.0, baseline_y - height),
+                Pos2::new(center_x + bar_width / 2.0, baseline_y),
+            );
+            let fill = if leading == Some(index) {
+                p.accent
+            } else {
+                p.ink_muted
+            };
+            ui.painter().rect_filled(bar_rect, 0.0, fill);
+        }
+        let painter = ui.painter();
+        painter.text(
+            Pos2::new(center_x, day_top),
+            Align2::CENTER_TOP,
+            day.label,
+            font(Weight::Medium, 12.0),
+            if index == today_index {
+                p.ink
+            } else {
+                p.ink_muted
+            },
+        );
+        if show_duration {
+            painter.text(
+                Pos2::new(center_x, duration_top),
+                Align2::CENTER_TOP,
+                timer::fmt_total(day.secs),
+                mono(Weight::Medium, 10.5),
+                p.ink_muted,
+            );
+        }
+        let slot_rect = Rect::from_min_size(
+            Pos2::new(slot_left, row_rect.top()),
+            Vec2::new(slot, row_height),
+        );
+        let response = ui.interact(
+            slot_rect,
+            ui.scope_id().with(("stats_weekday_column", index)),
+            Sense::hover(),
+        );
+        let a11y = weekday_a11y_label(day);
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, a11y.clone()));
+        let _ = response.on_hover_text(&a11y);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct HeatLayout {
     show_weekdays: bool,
@@ -2220,7 +2377,8 @@ mod tests {
         range_reveal_at, session_axis_center_fits, session_count_label, session_row_a11y,
         session_span_x, streak_value, top_task_fraction, tower_color, tower_day_a11y_label,
         tower_day_tooltip, tower_label_fits, tower_plot_height, tower_width_for,
-        truncate_legend_label, MixLayout,
+        truncate_legend_label, weekday_a11y_label, weekday_bar_height, weekday_column_width,
+        weekday_duration_fits, weekday_leading_index, MixLayout,
     };
     use crate::app::App;
     use crate::model::{FocusSession, StateFile, Store, Theme};
@@ -2983,6 +3141,95 @@ mod tests {
                 .count(),
             2
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn weekday_rhythm_helpers_scale_leading_fit_and_format() {
+        assert_eq!(weekday_bar_height(0, 100, 1.0), 0.0);
+        assert_eq!(weekday_bar_height(100, 100, 1.0), 96.0);
+        assert_eq!(weekday_bar_height(50, 100, 1.0), 48.0);
+        assert_eq!(weekday_bar_height(1, 1000, 1.0), 4.0);
+        assert_eq!(weekday_bar_height(100, 100, 0.5), 48.0);
+        assert_eq!(weekday_bar_height(10, 0, 1.0), 0.0);
+        let slot = 320.0 / 7.0;
+        assert!((weekday_column_width(slot) - (slot * 0.34)).abs() < 1e-4);
+        assert_eq!(weekday_column_width(20.0), 8.0);
+        assert_eq!(weekday_column_width(100.0), 18.0);
+        assert!(weekday_duration_fits(slot - 4.0, slot));
+        assert!(!weekday_duration_fits(slot - 3.9, slot));
+
+        let mut rhythm = stats::weekday_rhythm(&StateFile::default());
+        assert_eq!(weekday_leading_index(&rhythm), None);
+        rhythm.days[0].secs = 100;
+        rhythm.days[1].secs = 100;
+        rhythm.days[2].secs = 100;
+        assert_eq!(weekday_leading_index(&rhythm), Some(0));
+        let day = stats::WeekdayBar {
+            label: "Mon",
+            long_label: "Monday",
+            secs: 15600,
+            active_days: 12,
+        };
+        assert_eq!(
+            weekday_a11y_label(&day),
+            "Monday \u{b7} 4h 20m \u{b7} 12 active days"
+        );
+        let one = stats::WeekdayBar {
+            secs: 3600,
+            active_days: 1,
+            ..day
+        };
+        assert_eq!(
+            weekday_a11y_label(&one),
+            "Monday \u{b7} 1h 00m \u{b7} 1 active day"
+        );
+        let zero = stats::WeekdayBar {
+            label: "Tue",
+            long_label: "Tuesday",
+            secs: 0,
+            active_days: 0,
+        };
+        assert_eq!(
+            weekday_a11y_label(&zero),
+            "Tuesday \u{b7} 0m \u{b7} 0 active days"
+        );
+    }
+
+    #[test]
+    fn weekday_rhythm_renders_columns_and_empty_note() {
+        let now = local_ts(2026, 1, 5);
+        let (mut app, root) = text_app("weekday", now);
+        let empty = render_stats_texts(&mut app, now, 390.0);
+        for expected in [
+            "Weekday rhythm",
+            "0m \u{b7} 0 active days",
+            "No focus by weekday yet.",
+        ] {
+            assert!(
+                empty.iter().any(|text| text == expected),
+                "missing {expected:?} in {empty:?}"
+            );
+        }
+        app.state.day_log.insert("2026-01-05".into(), 3600);
+        let full = render_stats_texts(&mut app, now, 390.0);
+        for expected in [
+            "Weekday rhythm",
+            "Mon",
+            "Tue",
+            "Wed",
+            "Thu",
+            "Fri",
+            "Sat",
+            "Sun",
+            "1h 00m \u{b7} 1 active day",
+            "1h 00m",
+        ] {
+            assert!(
+                full.iter().any(|text| text == expected),
+                "missing {expected:?} in {full:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }
