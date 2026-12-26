@@ -307,6 +307,62 @@ pub fn top_tasks(state: &StateFile, range: StatsRange, now: i64, limit: usize) -
     rows
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeekdayBar {
+    pub label: &'static str,
+    pub long_label: &'static str,
+    pub secs: u64,
+    pub active_days: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeekdayRhythm {
+    pub days: [WeekdayBar; 7],
+    pub total_secs: u64,
+    pub active_days: usize,
+    pub max_secs: u64,
+}
+
+pub fn weekday_rhythm(state: &StateFile) -> WeekdayRhythm {
+    const LABELS: [(&str, &str); 7] = [
+        ("Mon", "Monday"),
+        ("Tue", "Tuesday"),
+        ("Wed", "Wednesday"),
+        ("Thu", "Thursday"),
+        ("Fri", "Friday"),
+        ("Sat", "Saturday"),
+        ("Sun", "Sunday"),
+    ];
+    let mut days = LABELS.map(|(label, long_label)| WeekdayBar {
+        label,
+        long_label,
+        secs: 0,
+        active_days: 0,
+    });
+    let mut total_secs = 0u64;
+    let mut active_days = 0usize;
+    for (day, &secs) in &state.day_log {
+        if secs == 0 {
+            continue;
+        }
+        let Some(date) = parse_day(day) else {
+            continue;
+        };
+        let bar = &mut days[date.weekday().num_days_from_monday() as usize];
+        bar.secs = bar.secs.saturating_add(secs);
+        bar.active_days = bar.active_days.saturating_add(1);
+        total_secs = total_secs.saturating_add(secs);
+        active_days = active_days.saturating_add(1);
+    }
+    let max_secs = days.iter().map(|day| day.secs).max().unwrap_or(0);
+    WeekdayRhythm {
+        days,
+        total_secs,
+        active_days,
+        max_secs,
+    }
+}
+
 pub const HEATMAP_WEEKS: usize = 53;
 pub const OLDER_FOCUS_LABEL: &str = "Older focus";
 pub const NO_TASK_LABEL: &str = "No task";
@@ -1865,6 +1921,64 @@ mod tests {
         assert_eq!(nice_session_axis(46800), 46800);
         assert_eq!(nice_session_axis(46801), 50400);
         assert_eq!(nice_session_axis(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn weekday_rhythm_is_monday_first_and_counts_active_days() {
+        let mut state = StateFile::default();
+        state.day_log.insert("2026-01-05".into(), 100);
+        state.day_log.insert("2026-01-04".into(), 200);
+        state.day_log.insert("2026-01-07".into(), 300);
+        state.day_log.insert("2026-01-12".into(), 50);
+        state.day_log.insert("bad-day".into(), 999);
+        state.day_log.insert("2026-01-06".into(), 0);
+        let rhythm = weekday_rhythm(&state);
+        let labels: Vec<_> = rhythm.days.iter().map(|day| day.label).collect();
+        let long: Vec<_> = rhythm.days.iter().map(|day| day.long_label).collect();
+        assert_eq!(labels, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+        assert_eq!(
+            long,
+            [
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday"
+            ]
+        );
+        assert_eq!(rhythm.days[0].secs, 150);
+        assert_eq!(rhythm.days[0].active_days, 2);
+        assert_eq!(rhythm.days[2].secs, 300);
+        assert_eq!(rhythm.days[6].secs, 200);
+        assert_eq!(rhythm.days[1].secs, 0);
+        assert_eq!(rhythm.total_secs, 650);
+        assert_eq!(rhythm.active_days, 4);
+        assert_eq!(rhythm.max_secs, 300);
+    }
+
+    #[test]
+    fn weekday_rhythm_empty_and_saturating_totals() {
+        let empty = weekday_rhythm(&StateFile::default());
+        assert_eq!(empty.days.len(), 7);
+        assert!(empty
+            .days
+            .iter()
+            .all(|day| day.secs == 0 && day.active_days == 0));
+        assert_eq!(empty.total_secs, 0);
+        assert_eq!(empty.active_days, 0);
+        assert_eq!(empty.max_secs, 0);
+
+        let mut sat = StateFile::default();
+        sat.day_log.insert("2026-01-05".into(), u64::MAX);
+        sat.day_log.insert("2026-01-06".into(), u64::MAX);
+        let rhythm = weekday_rhythm(&sat);
+        assert_eq!(rhythm.total_secs, u64::MAX);
+        assert_eq!(rhythm.max_secs, u64::MAX);
+        assert_eq!(rhythm.days[0].secs, u64::MAX);
+        assert_eq!(rhythm.days[1].secs, u64::MAX);
+        assert_eq!(rhythm.active_days, 2);
     }
 }
 
