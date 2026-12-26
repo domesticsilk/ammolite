@@ -8,10 +8,10 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.5.0"
+  !define APP_VERSION "0.6.0"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.5.0.0"
+  !define APP_VERSION_QUAD "0.6.0.0"
 !endif
 !ifndef SOURCE_EXE
   !define SOURCE_EXE "..\..\target\x86_64-pc-windows-gnu\release\ammolite.exe"
