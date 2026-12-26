@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -538,6 +539,150 @@ pub fn cleanup_stale(data_dir: &Path) {
     let _ = fs::remove_dir_all(data_dir.join("updates"));
 }
 
+pub fn can_write_install_dir(target: &Path) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| "The install path has no folder.".to_owned())?;
+    let probe = parent.join(format!(".ammolite-write-test-{}", std::process::id()));
+    match fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(err) => Err(format!("Ammolite cannot update its install folder: {err}")),
+    }
+}
+
+pub fn parse_helper_args(args: &[String]) -> Result<(PathBuf, PathBuf, bool), String> {
+    match args {
+        [staged, target] => Ok((PathBuf::from(staged), PathBuf::from(target), false)),
+        [staged, target, flag] if flag == "--relaunch" => {
+            Ok((PathBuf::from(staged), PathBuf::from(target), true))
+        }
+        _ => Err("Invalid update helper arguments.".to_owned()),
+    }
+}
+
+pub fn apply_update(staged: &Path, target: &Path, relaunch: bool) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| "The install path has no folder.".to_owned())?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| "The install path has no file name.".to_owned())?
+        .to_string_lossy()
+        .into_owned();
+    let temp = parent.join(format!(".{name}.ammolite-new"));
+    let backup = parent.join(format!(".{name}.ammolite-old"));
+    let result = (|| -> Result<(), String> {
+        fs::copy(staged, &temp).map_err(|err| format!("Could not write the update: {err}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))
+                .map_err(|err| format!("Could not make the update executable: {err}"))?;
+        }
+        let _ = fs::remove_file(&backup);
+        let had_target = target.exists();
+        if had_target {
+            fs::rename(target, &backup)
+                .map_err(|err| format!("Could not replace the app: {err}"))?;
+        }
+        if let Err(err) = fs::rename(&temp, target) {
+            if had_target {
+                let _ = fs::rename(&backup, target);
+            }
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Could not replace the app: {err}"));
+        }
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_file(staged);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    if relaunch {
+        Command::new(target)
+            .spawn()
+            .map_err(|err| format!("Could not relaunch Ammolite: {err}"))?;
+    }
+    Ok(())
+}
+
+pub fn apply_helper_args(args: &[String]) -> Result<(), String> {
+    let (staged, target, relaunch) = parse_helper_args(args)?;
+    apply_update(&staged, &target, relaunch)
+}
+
+pub fn helper_main(args: &[String]) -> i32 {
+    let mut sink = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut sink);
+    let code = match apply_helper_args(args) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = fs::remove_file(exe);
+    }
+    code
+}
+
+pub fn spawn_helper_from(
+    exe: &Path,
+    staged: &Path,
+    target: &Path,
+    relaunch: bool,
+    helper_dir: &Path,
+) -> Result<ChildStdin, String> {
+    fs::create_dir_all(helper_dir)
+        .map_err(|err| format!("Could not prepare the update helper: {err}"))?;
+    let helper_name = if cfg!(windows) {
+        format!("ammolite-update-helper-{}.exe", std::process::id())
+    } else {
+        format!("ammolite-update-helper-{}", std::process::id())
+    };
+    let helper = helper_dir.join(helper_name);
+    let _ = fs::remove_file(&helper);
+    fs::copy(exe, &helper).map_err(|err| format!("Could not copy the update helper: {err}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("Could not make the update helper executable: {err}"))?;
+    }
+    let mut command = Command::new(&helper);
+    command.arg("--apply-update").arg(staged).arg(target);
+    if relaunch {
+        command.arg("--relaunch");
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("Could not start the update helper: {err}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| "Could not hold the update helper open.".to_owned())
+}
+
+pub fn spawn_helper(
+    staged: &Path,
+    target: &Path,
+    relaunch: bool,
+    data_dir: &Path,
+) -> Result<ChildStdin, String> {
+    let exe =
+        std::env::current_exe().map_err(|err| format!("Could not find the running app: {err}"))?;
+    spawn_helper_from(&exe, staged, target, relaunch, &data_dir.join("updates"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1015,6 +1160,115 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             UpdateEvent::Error(_)
         ));
+    }
+
+    #[test]
+    fn apply_update_replaces_target_and_cleans_up() {
+        let dir = temp_dir("apply");
+        let target = dir.join("ammolite");
+        let staged = dir.join("staged");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&staged, b"new").unwrap();
+        apply_update(&staged, &target, false).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!staged.exists());
+        assert!(!dir.join(".ammolite.ammolite-new").exists());
+        assert!(!dir.join(".ammolite.ammolite-old").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(
+                std::fs::metadata(&target).unwrap().permissions().mode() & 0o111,
+                0
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_update_failure_leaves_target_unchanged() {
+        let dir = temp_dir("apply-fail");
+        let target = dir.join("ammolite");
+        let staged = dir.join("staged");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&staged, b"new").unwrap();
+        let backup = dir.join(".ammolite.ammolite-old");
+        std::fs::create_dir_all(backup.join("blocker")).unwrap();
+        let result = apply_update(&staged, &target, false);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(!dir.join(".ammolite.ammolite-new").exists());
+        assert!(staged.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_helper_args_accepts_forms_and_rejects_others() {
+        let staged = "staged".to_owned();
+        let target = "target".to_owned();
+        assert_eq!(
+            parse_helper_args(&[staged.clone(), target.clone()]),
+            Ok((PathBuf::from(&staged), PathBuf::from(&target), false))
+        );
+        assert_eq!(
+            parse_helper_args(&[staged.clone(), target.clone(), "--relaunch".to_owned()]),
+            Ok((PathBuf::from(&staged), PathBuf::from(&target), true))
+        );
+        assert!(parse_helper_args(&[]).is_err());
+        assert!(parse_helper_args(std::slice::from_ref(&staged)).is_err());
+        assert!(
+            parse_helper_args(&[staged.clone(), target.clone(), "--other".to_owned()]).is_err()
+        );
+        assert!(
+            parse_helper_args(&[staged, target, "--relaunch".to_owned(), "extra".to_owned()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn can_write_install_dir_checks_parent() {
+        let dir = temp_dir("write-check");
+        assert!(can_write_install_dir(&dir.join("ammolite")).is_ok());
+        assert!(can_write_install_dir(&dir.join("missing/ammolite")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_helper_from_launches_copy_and_waits_for_stdin_eof() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("spawn-helper");
+        let exe = dir.join("fake-helper");
+        let marker = dir.join("marker");
+        let script = format!(
+            "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$@\" > '{}'\n",
+            marker.display()
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let staged = dir.join("staged");
+        let target = dir.join("target");
+        let helper_dir = dir.join("updates");
+        let stdin = spawn_helper_from(&exe, &staged, &target, true, &helper_dir).unwrap();
+        assert!(!marker.exists());
+        drop(stdin);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = std::fs::read_to_string(&marker).unwrap();
+        assert!(text.contains("--apply-update"), "{text}");
+        assert!(text.contains(staged.to_str().unwrap()), "{text}");
+        assert!(text.contains(target.to_str().unwrap()), "{text}");
+        assert!(text.contains("--relaunch"), "{text}");
+        assert!(std::fs::read_dir(&helper_dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("ammolite-update-helper-")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

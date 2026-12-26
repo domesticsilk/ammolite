@@ -17,6 +17,10 @@ fn single_instance() -> Option<TcpListener> {
 }
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--apply-update") {
+        std::process::exit(ammolite::update::helper_main(&args[2..]));
+    }
     let Some(listener) = single_instance() else {
         let _ = TcpStream::connect(("127.0.0.1", INSTANCE_PORT));
         return Ok(());
