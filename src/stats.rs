@@ -458,6 +458,91 @@ pub fn apportion_mix_ticks(secs: &[u64], total_ticks: u32) -> Vec<u32> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionLengthRow {
+    pub mode: Mode,
+    pub count: usize,
+    pub min_secs: u64,
+    pub median_secs: u64,
+    pub max_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionLengths {
+    pub rows: Vec<SessionLengthRow>,
+    pub axis_max_secs: u64,
+}
+
+pub fn session_lengths(state: &StateFile, range: StatsRange, now: i64) -> SessionLengths {
+    let days = range_days(range, now);
+    let in_range = |day: &str| days.as_ref().is_none_or(|set| set.contains(day));
+    let mut durations: [Vec<u64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for session in &state.sessions {
+        if session.secs == 0 || !in_range(&session.day) {
+            continue;
+        }
+        let index = match session.mode {
+            Mode::Pomodoro => 0,
+            Mode::Flowtime => 1,
+            Mode::Countdown => 2,
+        };
+        durations[index].push(session.secs);
+    }
+    let mut rows = Vec::new();
+    for (index, mode) in [Mode::Pomodoro, Mode::Flowtime, Mode::Countdown]
+        .into_iter()
+        .enumerate()
+    {
+        let mut values = std::mem::take(&mut durations[index]);
+        if values.is_empty() {
+            continue;
+        }
+        values.sort_unstable();
+        let count = values.len();
+        let median_secs = if count % 2 == 1 {
+            values[count / 2]
+        } else {
+            let a = values[count / 2 - 1] as u128;
+            let b = values[count / 2] as u128;
+            ((a + b) / 2).min(u64::MAX as u128) as u64
+        };
+        rows.push(SessionLengthRow {
+            mode,
+            count,
+            min_secs: values[0],
+            median_secs,
+            max_secs: values[count - 1],
+        });
+    }
+    let axis_max_secs = rows
+        .iter()
+        .map(|row| row.max_secs)
+        .max()
+        .map_or(0, nice_session_axis);
+    SessionLengths {
+        rows,
+        axis_max_secs,
+    }
+}
+
+const SESSION_AXIS_LADDER_MINS: [u64; 13] =
+    [5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720];
+
+pub fn nice_session_axis(max_secs: u64) -> u64 {
+    if max_secs == 0 {
+        return 0;
+    }
+    let minutes = max_secs.div_ceil(60);
+    if minutes <= 720 {
+        for step in SESSION_AXIS_LADDER_MINS {
+            if minutes <= step {
+                return step * 60;
+            }
+        }
+    }
+    minutes.div_ceil(60).saturating_mul(3600)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeatCell {
     pub day: String,
     pub secs: u64,
@@ -1705,6 +1790,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn session_lengths_groups_modes_medians_and_range() {
+        let now = local_ts(2026, 1, 3);
+        let state = StateFile {
+            sessions: vec![
+                mode_session("2026-01-03", 300, Mode::Countdown),
+                mode_session("2026-01-03", 1500, Mode::Pomodoro),
+                mode_session("2026-01-03", 900, Mode::Pomodoro),
+                mode_session("2026-01-03", 0, Mode::Flowtime),
+                mode_session("2026-01-02", 1200, Mode::Flowtime),
+            ],
+            ..Default::default()
+        };
+        let today = session_lengths(&state, StatsRange::Today, now);
+        assert_eq!(
+            today.rows,
+            vec![
+                SessionLengthRow {
+                    mode: Mode::Pomodoro,
+                    count: 2,
+                    min_secs: 900,
+                    median_secs: 1200,
+                    max_secs: 1500
+                },
+                SessionLengthRow {
+                    mode: Mode::Countdown,
+                    count: 1,
+                    min_secs: 300,
+                    median_secs: 300,
+                    max_secs: 300
+                },
+            ]
+        );
+        assert_eq!(today.axis_max_secs, 1800);
+        let all = session_lengths(&state, StatsRange::AllTime, now);
+        assert_eq!(
+            all.rows.iter().map(|row| row.mode).collect::<Vec<_>>(),
+            vec![Mode::Pomodoro, Mode::Flowtime, Mode::Countdown]
+        );
+        assert_eq!(all.axis_max_secs, 1800);
+        let empty = session_lengths(&StateFile::default(), StatsRange::AllTime, now);
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.axis_max_secs, 0);
+    }
+
+    #[test]
+    fn session_lengths_handles_extreme_values_and_axis_ladder() {
+        let now = local_ts(2026, 1, 3);
+        let state = StateFile {
+            sessions: vec![
+                mode_session("2026-01-03", u64::MAX - 1, Mode::Pomodoro),
+                mode_session("2026-01-03", u64::MAX, Mode::Pomodoro),
+            ],
+            ..Default::default()
+        };
+        let lengths = session_lengths(&state, StatsRange::Today, now);
+        let row = &lengths.rows[0];
+        assert_eq!(row.count, 2);
+        assert_eq!(row.min_secs, u64::MAX - 1);
+        assert_eq!(row.median_secs, u64::MAX - 1);
+        assert_eq!(row.max_secs, u64::MAX);
+        assert_eq!(lengths.axis_max_secs, u64::MAX);
+
+        assert_eq!(nice_session_axis(0), 0);
+        assert_eq!(nice_session_axis(1), 300);
+        assert_eq!(nice_session_axis(300), 300);
+        assert_eq!(nice_session_axis(301), 600);
+        assert_eq!(nice_session_axis(2700), 2700);
+        assert_eq!(nice_session_axis(43200), 43200);
+        assert_eq!(nice_session_axis(43201), 46800);
+        assert_eq!(nice_session_axis(46800), 46800);
+        assert_eq!(nice_session_axis(46801), 50400);
+        assert_eq!(nice_session_axis(u64::MAX), u64::MAX);
     }
 }
 
