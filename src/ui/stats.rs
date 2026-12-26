@@ -1621,8 +1621,8 @@ fn weekday_leading_index(rhythm: &stats::WeekdayRhythm) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
-fn weekday_duration_fits(width: f32, slot: f32) -> bool {
-    width <= slot - 4.0
+fn weekday_duration_fits(label_width: f32, slot: f32) -> bool {
+    label_width <= slot - 4.0
 }
 
 fn weekday_a11y_label(day: &stats::WeekdayBar) -> String {
@@ -1671,7 +1671,6 @@ fn weekday_rhythm_block(
     let duration_galley =
         painter.layout_no_wrap("0m".to_owned(), mono(Weight::Medium, 10.5), p.ink_muted);
     let day_height = day_galley.size().y;
-    let duration_width = duration_galley.size().x;
     let duration_height = duration_galley.size().y;
     let row_height = WEEKDAY_PLOT_HEIGHT
         + WEEKDAY_BASELINE_GAP
@@ -1692,7 +1691,6 @@ fn weekday_rhythm_block(
     let slot = width / 7.0;
     let today_index = local_today(now).weekday().num_days_from_monday() as usize;
     let leading = weekday_leading_index(rhythm);
-    let show_duration = weekday_duration_fits(duration_width, slot);
     let day_top = baseline_y + WEEKDAY_BASELINE_GAP;
     let duration_top = day_top + day_height + WEEKDAY_LABEL_GAP;
     for (index, day) in rhythm.days.iter().enumerate() {
@@ -1724,12 +1722,16 @@ fn weekday_rhythm_block(
                 p.ink_muted
             },
         );
-        if show_duration {
-            painter.text(
-                Pos2::new(center_x, duration_top),
-                Align2::CENTER_TOP,
-                timer::fmt_total(day.secs),
-                mono(Weight::Medium, 10.5),
+        let duration_galley = painter.layout_no_wrap(
+            timer::fmt_total(day.secs),
+            mono(Weight::Medium, 10.5),
+            p.ink_muted,
+        );
+        let duration_width = duration_galley.size().x;
+        if weekday_duration_fits(duration_width, slot) {
+            painter.galley(
+                Pos2::new(center_x - duration_width / 2.0, duration_top),
+                duration_galley,
                 p.ink_muted,
             );
         }
@@ -3055,6 +3057,51 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         texts
+    }
+
+    fn render_weekday_texts(rhythm: &stats::WeekdayRhythm, now: i64, width: f32) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        motion::set_reduced(&ctx, true);
+        let p = palette(Theme::Light);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::unique("weekday-rhythm-test")).show(ctx, |ui| {
+                    ui.set_width(width);
+                    super::weekday_rhythm_block(ui, rhythm, now, width, 1.0, &p);
+                });
+            });
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    #[test]
+    fn weekday_duration_labels_fit_their_own_galley_at_narrow_widths() {
+        let now = local_ts(2026, 1, 5);
+        let mut state = StateFile::default();
+        state.day_log.insert("2026-01-05".into(), 3_600_000);
+        state.day_log.insert("2026-01-06".into(), 60);
+        let rhythm = stats::weekday_rhythm(&state);
+        for width in [320.0, 390.0] {
+            let texts = render_weekday_texts(&rhythm, now, width);
+            assert!(
+                !texts.iter().any(|text| text == "1000h 00m"),
+                "{width}: {texts:?}"
+            );
+            assert!(texts.iter().any(|text| text == "1m"), "{width}: {texts:?}");
+        }
+        let a11y = weekday_a11y_label(&rhythm.days[0]);
+        assert!(a11y.contains("1000h 00m"), "{a11y}");
     }
 
     #[test]
