@@ -9,6 +9,7 @@ use crate::stats::StatsRange;
 use crate::tags;
 use crate::timer::{self, Mode, Notice, Phase, Status, Timer};
 use crate::transfer::{self, ImportSummary};
+use crate::update::{UpdateEvent, UpdateState};
 
 /// No keyboard or mouse input for this long pauses a running focus timer.
 pub const IDLE_PAUSE_SECS: u64 = 300;
@@ -330,6 +331,13 @@ pub struct App {
     window_minimized: bool,
     pub details_input: String,
     pub autostart_error: Option<String>,
+    pub update: UpdateState,
+    pub update_banner_dismissed: bool,
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
+    update_helper_stdin: Option<std::process::ChildStdin>,
+    auto_check_done: bool,
+    auto_check_at: Option<std::time::Instant>,
+    quit_update_handled: bool,
     pub mini: bool,
     mini_return_focus: Focus,
     mini_restore_size: Option<egui::Vec2>,
@@ -387,6 +395,13 @@ impl App {
             window_minimized: false,
             details_input: String::new(),
             autostart_error: None,
+            update: UpdateState::Idle,
+            update_banner_dismissed: false,
+            update_rx: None,
+            update_helper_stdin: None,
+            auto_check_done: false,
+            auto_check_at: None,
+            quit_update_handled: false,
             mini: false,
             mini_return_focus: Focus::None,
             mini_restore_size: None,
@@ -418,6 +433,7 @@ impl App {
             app.save();
         }
         app.selected = app.bound_visible().or_else(|| app.first_open());
+        crate::update::cleanup_stale(&app.store.dir);
         app
     }
 
@@ -1407,6 +1423,128 @@ impl App {
                 self.save();
             }
             Err(err) => self.autostart_error = Some(err),
+        }
+    }
+
+    pub fn set_auto_check_updates(&mut self, enabled: bool) {
+        if self.state.settings.auto_check_updates == enabled {
+            return;
+        }
+        self.state.settings.auto_check_updates = enabled;
+        self.save();
+    }
+
+    pub fn check_now(&mut self, ctx: &egui::Context) {
+        if self.update.is_busy() || self.update.ready().is_some() {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_rx = Some(rx);
+        crate::update::spawn_worker(ctx.clone(), tx, self.store.dir.clone());
+    }
+
+    fn poll_update(&mut self) {
+        let Some(rx) = self.update_rx.as_ref() else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(UpdateEvent::UpToDate) => self.update = UpdateState::UpToDate,
+                Ok(UpdateEvent::Downloading {
+                    version,
+                    downloaded,
+                    total,
+                }) => {
+                    self.update = UpdateState::Downloading {
+                        version,
+                        downloaded,
+                        total,
+                    };
+                }
+                Ok(UpdateEvent::Ready { version, path }) => {
+                    self.update = UpdateState::Ready { version, path };
+                    self.update_banner_dismissed = false;
+                }
+                Ok(UpdateEvent::Error(message)) => self.update = UpdateState::Error(message),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_rx = None;
+                    if self.update.is_busy() {
+                        self.update = UpdateState::Error("The update check stopped.".to_owned());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn maybe_auto_check(&mut self, ctx: &egui::Context) {
+        if self.auto_check_done {
+            return;
+        }
+        if !self.state.settings.auto_check_updates {
+            self.auto_check_done = true;
+            return;
+        }
+        let Some(at) = self.auto_check_at else {
+            let delay = std::time::Duration::from_secs(1);
+            self.auto_check_at = Some(std::time::Instant::now() + delay);
+            ctx.request_repaint_after(delay);
+            return;
+        };
+        if std::time::Instant::now() >= at {
+            self.auto_check_done = true;
+            self.auto_check_at = None;
+            self.check_now(ctx);
+        }
+    }
+
+    pub fn update_banner_visible(&self) -> bool {
+        self.update.ready().is_some()
+            && !self.update_banner_dismissed
+            && self.view != View::FocusMode
+            && !self.mini
+    }
+
+    pub fn dismiss_update_banner(&mut self) {
+        self.update_banner_dismissed = true;
+    }
+
+    fn install_on_exit(&mut self, relaunch: bool) -> Result<(), String> {
+        let Some((_, path)) = self.update.ready() else {
+            return Ok(());
+        };
+        if self.update_helper_stdin.is_some() {
+            return Ok(());
+        }
+        let staged = path.to_path_buf();
+        let target = std::env::current_exe()
+            .map_err(|err| format!("Could not find the running app: {err}"))?;
+        crate::update::can_write_install_dir(&target)?;
+        let stdin = crate::update::spawn_helper(&staged, &target, relaunch, &self.store.dir)?;
+        self.update_helper_stdin = Some(stdin);
+        Ok(())
+    }
+
+    pub fn restart_for_update(&mut self, ctx: &egui::Context) {
+        if self.update.ready().is_none() || self.quit_update_handled {
+            return;
+        }
+        self.save();
+        if self.save_error.is_some() {
+            self.update = UpdateState::Error(
+                "Could not save your data, so the update was not installed.".to_owned(),
+            );
+            return;
+        }
+        match self.install_on_exit(true) {
+            Ok(()) => {
+                self.allow_quit = true;
+                self.quit_update_handled = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(message) => self.update = UpdateState::Error(message),
         }
     }
 
@@ -3295,14 +3433,17 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.allow_quit
-            && self.state.settings.close_to_tray
-            && self.tray.is_some()
-        {
-            self.window_hidden = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.poll_update();
+        self.maybe_auto_check(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit {
+            if self.state.settings.close_to_tray && self.tray.is_some() {
+                self.window_hidden = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else if !self.quit_update_handled {
+                self.quit_update_handled = true;
+                let _ = self.install_on_exit(false);
+            }
         }
         if self.take_activation() {
             self.show_window(ctx);
@@ -3488,6 +3629,138 @@ mod tests {
             !press(app, Key::Tab, modifiers, now),
             "Tab should be consumed"
         );
+    }
+
+    #[test]
+    fn auto_check_setting_persists_and_keeps_update_state() {
+        let (mut app, root) = app_with_task("update-setting");
+        assert!(app.state.settings.auto_check_updates);
+        app.update = crate::update::UpdateState::Ready {
+            version: "9.9.9".to_owned(),
+            path: root.join("staged"),
+        };
+        app.set_auto_check_updates(false);
+        assert!(!app.state.settings.auto_check_updates);
+        assert!(matches!(
+            app.update,
+            crate::update::UpdateState::Ready { .. }
+        ));
+        match app.store.load() {
+            LoadOutcome::Loaded(state) => assert!(!state.settings.auto_check_updates),
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        cleanup(&root);
+    }
+
+    #[test]
+    fn poll_update_tracks_events_and_resets_banner_dismissal() {
+        let (mut app, root) = app_with_task("update-poll");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.update_rx = Some(rx);
+        app.update_banner_dismissed = true;
+        tx.send(crate::update::UpdateEvent::Downloading {
+            version: "9.9.9".to_owned(),
+            downloaded: 45,
+            total: Some(100),
+        })
+        .unwrap();
+        app.poll_update();
+        assert_eq!(
+            app.update,
+            crate::update::UpdateState::Downloading {
+                version: "9.9.9".to_owned(),
+                downloaded: 45,
+                total: Some(100),
+            }
+        );
+        let path = root.join("staged");
+        tx.send(crate::update::UpdateEvent::Ready {
+            version: "9.9.9".to_owned(),
+            path: path.clone(),
+        })
+        .unwrap();
+        app.poll_update();
+        assert_eq!(
+            app.update,
+            crate::update::UpdateState::Ready {
+                version: "9.9.9".to_owned(),
+                path,
+            }
+        );
+        assert!(!app.update_banner_dismissed);
+        drop(tx);
+        app.poll_update();
+        assert!(app.update_rx.is_none());
+
+        app.update = crate::update::UpdateState::Checking;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.update_rx = Some(rx);
+        drop(tx);
+        app.poll_update();
+        assert!(matches!(app.update, crate::update::UpdateState::Error(_)));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn update_banner_hidden_in_focus_mini_and_after_later() {
+        let (mut app, root) = app_with_task("update-banner");
+        app.update = crate::update::UpdateState::Ready {
+            version: "9.9.9".to_owned(),
+            path: root.join("staged"),
+        };
+        assert!(app.update_banner_visible());
+        app.dismiss_update_banner();
+        assert!(!app.update_banner_visible());
+        app.update_banner_dismissed = false;
+        app.view = View::FocusMode;
+        assert!(!app.update_banner_visible());
+        app.view = View::Main;
+        app.mini = true;
+        assert!(!app.update_banner_visible());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn check_now_is_ignored_while_busy_or_ready() {
+        let (mut app, root) = app_with_task("update-check-guard");
+        let ctx = Context::default();
+        app.update = crate::update::UpdateState::Checking;
+        app.check_now(&ctx);
+        assert!(app.update_rx.is_none());
+        app.update = crate::update::UpdateState::Ready {
+            version: "9.9.9".to_owned(),
+            path: root.join("staged"),
+        };
+        app.check_now(&ctx);
+        assert!(app.update_rx.is_none());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn restart_for_update_does_nothing_unless_ready() {
+        let (mut app, root) = app_with_task("update-restart-guard");
+        let ctx = Context::default();
+        app.update = crate::update::UpdateState::UpToDate;
+        app.restart_for_update(&ctx);
+        assert!(!app.allow_quit);
+        assert_eq!(app.update, crate::update::UpdateState::UpToDate);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn auto_check_waits_briefly_and_skips_when_disabled() {
+        let (mut app, root) = app_with_task("update-auto");
+        let ctx = Context::default();
+        app.maybe_auto_check(&ctx);
+        assert!(app.auto_check_at.is_some());
+        assert!(app.update_rx.is_none());
+        let (mut app, root2) = app_with_task("update-auto-off");
+        app.state.settings.auto_check_updates = false;
+        app.maybe_auto_check(&ctx);
+        assert!(app.auto_check_done);
+        assert!(app.update_rx.is_none());
+        cleanup(&root);
+        cleanup(&root2);
     }
 
     #[test]

@@ -292,6 +292,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     #[serde(default)]
     pub launch_at_login: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_true() -> bool {
@@ -333,6 +335,7 @@ impl Default for Settings {
             auto_start_focus: false,
             close_to_tray: true,
             launch_at_login: false,
+            auto_check_updates: true,
         }
     }
 }
@@ -695,6 +698,23 @@ mod tests {
             other => panic!("expected Loaded, got {other:?}"),
         }
         cleanup(&dir);
+    }
+
+    #[test]
+    fn auto_check_updates_defaults_true_and_roundtrips() {
+        assert!(Settings::default().auto_check_updates);
+        let mut value = serde_json::to_value(StateFile::default()).unwrap();
+        value["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_check_updates");
+        let state: StateFile = serde_json::from_value(value).unwrap();
+        assert!(state.settings.auto_check_updates);
+        let mut state = StateFile::default();
+        state.settings.auto_check_updates = false;
+        let json = serde_json::to_string(&state).unwrap();
+        let back: StateFile = serde_json::from_str(&json).unwrap();
+        assert!(!back.settings.auto_check_updates);
     }
 
     #[test]
