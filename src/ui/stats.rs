@@ -22,8 +22,6 @@ use std::collections::HashMap;
 const TOP_TASK_LIMIT: usize = 5;
 const TOP_TASK_TITLE_CHARS: usize = 28;
 
-const WEEK_CHART_HEIGHT: f32 = 28.0;
-const WEEK_COLUMN_HEIGHT: f32 = 52.0;
 const TOWER_CHART_HEIGHT: f32 = 132.0;
 const TOWER_BLOCK_HEIGHT: f32 = 156.0;
 const TOWER_LABEL_MIN_HEIGHT: f32 = 13.0;
@@ -41,13 +39,40 @@ const LOG_LINE_GAP: f32 = 2.0;
 const MIX_RING_SIZE: f32 = 104.0;
 const MIX_RING_COMPACT: f32 = 88.0;
 const MIX_RING_THICKNESS: f32 = 10.0;
+const SESSION_HEADER_HEIGHT: f32 = 18.0;
+const SESSION_STRIP_HEIGHT: f32 = 16.0;
+const SESSION_ROW_HEIGHT: f32 = 34.0;
+const SESSION_ROW_GAP: f32 = 10.0;
+const SESSION_TICK_HEIGHT: f32 = 4.0;
+const SESSION_AXIS_LABEL_HEIGHT: f32 = 14.0;
+const SESSION_AXIS_HEIGHT: f32 = 19.0;
 
-pub(crate) fn bar_height(secs: u64, max_secs: u64) -> f32 {
-    if secs == 0 || max_secs == 0 {
-        return 0.0;
+pub(crate) fn session_span_x(secs: u64, axis_max_secs: u64, left: f32, width: f32) -> f32 {
+    if axis_max_secs == 0 {
+        return left;
     }
-    let ratio = (secs as f32 / max_secs as f32).min(1.0);
-    4.0 + 24.0 * ratio
+    left + width * (secs as f64 / axis_max_secs as f64).clamp(0.0, 1.0) as f32
+}
+
+pub(crate) fn session_axis_center_fits(
+    left_width: f32,
+    center_width: f32,
+    right_width: f32,
+    width: f32,
+) -> bool {
+    (width - center_width) / 2.0 >= left_width + 8.0
+        && (width + center_width) / 2.0 <= width - right_width - 8.0
+}
+
+pub(crate) fn session_row_a11y(row: &stats::SessionLengthRow) -> String {
+    format!(
+        "{}, {}, median {}, range {} to {}",
+        crate::ui::console::mode_label(row.mode),
+        session_count_label(row.count),
+        timer::fmt_total(row.median_secs),
+        timer::fmt_total(row.min_secs),
+        timer::fmt_total(row.max_secs)
+    )
 }
 
 pub(crate) fn session_count_label(n: usize) -> String {
@@ -135,9 +160,9 @@ fn stats_scroll(
 fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry: f32) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let summary = stats::summarize(&app.state, app.stats_range, now);
-    let week = stats::last_seven_days(&app.state, now);
     let highlights = stats::highlights(&app.state, app.stats_range, now);
     let focus_mix = stats::mode_mix(&app.state, app.stats_range, now);
+    let session_lengths = stats::session_lengths(&app.state, app.stats_range, now);
     let today = local_today(now);
     let reveal = range_reveal(ui.ctx(), app.stats_range);
 
@@ -164,9 +189,9 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
         );
         ui.add_space(20.0);
         focus_mix_block(ui, &focus_mix, width, entry, p);
+        ui.add_space(20.0);
+        session_lengths_block(ui, &session_lengths, width, p);
     });
-    ui.add_space(20.0);
-    week_block(ui, &week, now, width, entry, p);
     ui.add_space(20.0);
     let towers = weekly_towers(&app.state, now);
     tower_block(ui, &towers, now, width, entry, p);
@@ -1033,62 +1058,172 @@ fn focus_mix_block(ui: &mut Ui, mix: &stats::ModeMix, width: f32, entry: f32, p:
     let _ = response.on_hover_text(mix_tooltip(mix));
 }
 
-fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, entry: f32, p: &Palette) {
-    ui.add(Label::new(
-        RichText::new("Last 7 days")
-            .font(font(Weight::Medium, 12.5))
-            .color(p.ink_muted),
-    ));
+fn session_lengths_block(ui: &mut Ui, lengths: &stats::SessionLengths, width: f32, p: &Palette) {
+    let (caption_rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, SESSION_HEADER_HEIGHT), Sense::hover());
+    let total = session_count_label(lengths.rows.iter().map(|row| row.count).sum());
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(caption_rect.left(), caption_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Session lengths",
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    painter.text(
+        Pos2::new(caption_rect.right(), caption_rect.center().y),
+        Align2::RIGHT_CENTER,
+        total,
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
     ui.add_space(8.0);
-    let max_secs = week.iter().map(|bar| bar.secs).max().unwrap_or(0);
-    let today = today_key(now);
-    let column_width = width / 7.0;
-    let (row_rect, _) =
-        ui.allocate_exact_size(Vec2::new(width, WEEK_COLUMN_HEIGHT), Sense::hover());
-    for (index, bar) in week.iter().enumerate() {
-        let column_rect = Rect::from_min_size(
-            Pos2::new(
-                row_rect.left() + column_width * index as f32,
-                row_rect.top(),
-            ),
-            Vec2::new(column_width, WEEK_COLUMN_HEIGHT),
-        );
-        let is_today = bar.day == today;
-        let painter = ui.painter();
-        let baseline_y = column_rect.top() + WEEK_CHART_HEIGHT;
-        let height = bar_height(bar.secs, max_secs) * entry.clamp(0.0, 1.0);
-        if height > 0.0 {
-            let bar_rect = Rect::from_min_max(
-                Pos2::new(column_rect.center().x - 4.0, baseline_y - height),
-                Pos2::new(column_rect.center().x + 4.0, baseline_y),
-            );
-            painter.rect_filled(bar_rect, 0.0, if is_today { p.ink } else { p.ink_muted });
+    if lengths.rows.is_empty() {
+        empty_note(ui, "No sessions in this range yet.", p);
+        return;
+    }
+
+    for (index, row) in lengths.rows.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(SESSION_ROW_GAP);
         }
+        let (row_rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, SESSION_ROW_HEIGHT), Sense::hover());
+        let painter = ui.painter();
+        let header_center = row_rect.top() + SESSION_HEADER_HEIGHT / 2.0;
+        painter.text(
+            Pos2::new(row_rect.left(), header_center),
+            Align2::LEFT_CENTER,
+            crate::ui::console::mode_label(row.mode),
+            font(Weight::Medium, 12.5),
+            p.ink,
+        );
+        painter.text(
+            Pos2::new(row_rect.right(), header_center),
+            Align2::RIGHT_CENTER,
+            format!(
+                "{} \u{b7} median {}",
+                session_count_label(row.count),
+                timer::fmt_total(row.median_secs)
+            ),
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+
+        let strip_top = row_rect.bottom() - SESSION_STRIP_HEIGHT;
+        let center_y = strip_top + SESSION_STRIP_HEIGHT / 2.0;
         painter.rect_filled(
             Rect::from_min_size(
-                Pos2::new(column_rect.left(), baseline_y),
-                Vec2::new(column_rect.width(), 1.0),
+                Pos2::new(row_rect.left(), center_y),
+                Vec2::new(row_rect.width(), 1.0),
             ),
             0.0,
             p.line,
         );
-        let day_number = bar.day.get(8..).unwrap_or("");
-        painter.text(
-            Pos2::new(column_rect.center().x, baseline_y + 7.0),
-            Align2::CENTER_TOP,
-            day_number,
-            mono(Weight::Medium, 12.0),
-            if is_today { p.ink } else { p.ink_muted },
+        let min_x = session_span_x(row.min_secs, lengths.axis_max_secs, row_rect.left(), width);
+        let median_x = session_span_x(
+            row.median_secs,
+            lengths.axis_max_secs,
+            row_rect.left(),
+            width,
         );
-        let response = ui.interact(
-            column_rect,
-            ui.scope_id().with(("stats_week_column", index)),
-            Sense::hover(),
+        let max_x = session_span_x(row.max_secs, lengths.axis_max_secs, row_rect.left(), width);
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(min_x, center_y - 1.0),
+                Pos2::new(max_x, center_y + 1.0),
+            ),
+            0.0,
+            p.ink_muted,
         );
-        let label = format!("{} · {}", bar.day, timer::fmt_total(bar.secs));
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+        for cap_x in [min_x, max_x] {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(cap_x - 0.5, center_y - 4.0),
+                    Pos2::new(cap_x + 0.5, center_y + 4.0),
+                ),
+                0.0,
+                p.ink_muted,
+            );
+        }
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(median_x - 1.5, center_y - 7.0),
+                Pos2::new(median_x + 1.5, center_y + 7.0),
+            ),
+            0.0,
+            p.accent,
+        );
+
+        let label = session_row_a11y(row);
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label.clone()));
         let _ = response.on_hover_text(&label);
     }
+
+    ui.add_space(SESSION_ROW_GAP);
+    let (axis_rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, SESSION_AXIS_HEIGHT), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        Rect::from_min_size(axis_rect.min, Vec2::new(width, 1.0)),
+        0.0,
+        p.line,
+    );
+    for tick_x in [
+        axis_rect.left(),
+        axis_rect.center().x - 0.5,
+        axis_rect.right() - 1.0,
+    ] {
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(tick_x, axis_rect.top()),
+                Vec2::new(1.0, SESSION_TICK_HEIGHT),
+            ),
+            0.0,
+            p.line,
+        );
+    }
+    let axis_font = mono(Weight::Medium, 10.5);
+    let left_galley = painter.layout_no_wrap("0m".to_owned(), axis_font.clone(), p.ink_muted);
+    let center_galley = painter.layout_no_wrap(
+        timer::fmt_total(lengths.axis_max_secs / 2),
+        axis_font.clone(),
+        p.ink_muted,
+    );
+    let right_galley = painter.layout_no_wrap(
+        timer::fmt_total(lengths.axis_max_secs),
+        axis_font,
+        p.ink_muted,
+    );
+    let left_width = left_galley.size().x;
+    let center_width = center_galley.size().x;
+    let right_width = right_galley.size().x;
+    let label_top = axis_rect.top() + SESSION_AXIS_HEIGHT - SESSION_AXIS_LABEL_HEIGHT;
+    let label_y =
+        |galley_height: f32| label_top + (SESSION_AXIS_LABEL_HEIGHT - galley_height) / 2.0;
+    if session_axis_center_fits(left_width, center_width, right_width, width) {
+        let center_height = center_galley.size().y;
+        painter.galley(
+            Pos2::new(
+                axis_rect.center().x - center_width / 2.0,
+                label_y(center_height),
+            ),
+            center_galley,
+            p.ink_muted,
+        );
+    }
+    let left_height = left_galley.size().y;
+    painter.galley(
+        Pos2::new(axis_rect.left(), label_y(left_height)),
+        left_galley,
+        p.ink_muted,
+    );
+    let right_height = right_galley.size().y;
+    painter.galley(
+        Pos2::new(axis_rect.right() - right_width, label_y(right_height)),
+        right_galley,
+        p.ink_muted,
+    );
 }
 
 fn tower_width_for(slot_width: f32) -> f32 {
@@ -2079,12 +2214,13 @@ fn inline_session_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Pal
 #[cfg(test)]
 mod tests {
     use super::{
-        active_days_label, bar_height, best_day_value, bucket_label, comparison_label,
-        comparison_value, empty_week_note, heat_cell_at, heat_fill, heat_layout,
-        heatmap_a11y_label, mix_a11y_label, mix_layout, mix_percent, mix_tick_style, mix_tooltip,
-        next_month_label_x, notes, range_reveal_at, session_count_label, streak_value,
-        top_task_fraction, tower_color, tower_day_a11y_label, tower_day_tooltip, tower_label_fits,
-        tower_plot_height, tower_width_for, truncate_legend_label, MixLayout,
+        active_days_label, best_day_value, bucket_label, comparison_label, comparison_value,
+        empty_week_note, heat_cell_at, heat_fill, heat_layout, heatmap_a11y_label, mix_a11y_label,
+        mix_layout, mix_percent, mix_tick_style, mix_tooltip, next_month_label_x, notes,
+        range_reveal_at, session_axis_center_fits, session_count_label, session_row_a11y,
+        session_span_x, streak_value, top_task_fraction, tower_color, tower_day_a11y_label,
+        tower_day_tooltip, tower_label_fits, tower_plot_height, tower_width_for,
+        truncate_legend_label, MixLayout,
     };
     use crate::app::App;
     use crate::model::{FocusSession, StateFile, Store, Theme};
@@ -2112,16 +2248,6 @@ mod tests {
 
     fn row(bucket: TagBucket, secs: u64) -> TagRow {
         TagRow { bucket, secs }
-    }
-
-    #[test]
-    fn bar_height_scales_zero_to_twenty_eight_with_four_px_floor() {
-        assert_eq!(bar_height(0, 100), 0.0);
-        assert_eq!(bar_height(100, 100), 28.0);
-        assert_eq!(bar_height(50, 100), 16.0);
-        let tiny = bar_height(1, 1000);
-        assert!((4.0..=4.2).contains(&tiny), "{tiny}");
-        assert_eq!(bar_height(10, 0), 0.0);
     }
 
     #[test]
@@ -2766,6 +2892,97 @@ mod tests {
                 "missing {expected:?} in {full:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_length_helpers_map_span_fit_axis_and_a11y() {
+        assert_eq!(session_span_x(0, 3600, 10.0, 320.0), 10.0);
+        assert_eq!(session_span_x(1800, 3600, 10.0, 320.0), 170.0);
+        assert_eq!(session_span_x(3600, 3600, 10.0, 320.0), 330.0);
+        assert_eq!(session_span_x(3600, 0, 10.0, 320.0), 10.0);
+        assert!(session_axis_center_fits(14.0, 36.0, 36.0, 320.0));
+        assert!(!session_axis_center_fits(100.0, 120.0, 100.0, 300.0));
+        let row = stats::SessionLengthRow {
+            mode: Mode::Pomodoro,
+            count: 14,
+            min_secs: 300,
+            median_secs: 1500,
+            max_secs: 2700,
+        };
+        assert_eq!(
+            session_row_a11y(&row),
+            "Pomodoro, 14 sessions, median 25m, range 5m to 45m"
+        );
+        let one = stats::SessionLengthRow {
+            mode: Mode::Flowtime,
+            count: 1,
+            min_secs: 600,
+            median_secs: 600,
+            max_secs: 600,
+        };
+        assert_eq!(
+            session_row_a11y(&one),
+            "Flowtime, 1 session, median 10m, range 10m to 10m"
+        );
+    }
+
+    #[test]
+    fn stats_replaces_last_seven_days_and_updates_session_lengths_on_range() {
+        let now = local_ts(2026, 1, 3);
+        let (mut app, root) = text_app("session-lengths", now);
+        let empty = render_stats_texts(&mut app, now, 390.0);
+        for expected in [
+            "Focus mix",
+            "Session lengths",
+            "No focus mix in this range yet.",
+            "No sessions in this range yet.",
+        ] {
+            assert!(
+                empty.iter().any(|text| text == expected),
+                "missing {expected:?} in {empty:?}"
+            );
+        }
+        assert_eq!(
+            empty
+                .iter()
+                .filter(|text| text.as_str() == "0 sessions")
+                .count(),
+            2
+        );
+        assert!(!empty.iter().any(|text| text == "Last 7 days"));
+
+        app.state
+            .sessions
+            .push(focus_session(1, "2026-01-03", 1500, Mode::Pomodoro));
+        app.state.day_log.insert("2026-01-03".into(), 1500);
+        let today = render_stats_texts(&mut app, now, 390.0);
+        assert!(
+            today
+                .iter()
+                .any(|text| text.contains("1 session \u{b7} median 25m")),
+            "{today:?}"
+        );
+
+        app.state
+            .sessions
+            .push(focus_session(2, "2026-01-02", 2700, Mode::Pomodoro));
+        app.state.day_log.insert("2026-01-02".into(), 2700);
+        app.set_stats_range(StatsRange::SevenDays, now);
+        let seven = render_stats_texts(&mut app, now, 390.0);
+        assert!(
+            seven
+                .iter()
+                .any(|text| text.contains("2 sessions \u{b7} median 35m")),
+            "{seven:?}"
+        );
+        assert_eq!(
+            seven
+                .iter()
+                .filter(|text| text.as_str() == "2 sessions")
+                .count(),
+            2
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
