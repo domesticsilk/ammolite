@@ -13,6 +13,7 @@ use crate::model::{today_key, Theme, ThemeFilter};
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::fmt_total;
 use crate::ui::{column_layout, view_entry, widgets};
+use crate::update::{self, UpdateState};
 
 pub fn settings(
     ui: &mut Ui,
@@ -205,6 +206,70 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
                 )
                 .wrap(),
             );
+        }
+        ui.add_space(20.0);
+        field(
+            ui,
+            "Check for updates automatically",
+            "Check GitHub at launch and download new releases in the background. A downloaded update installs when you choose Restart now or quit Ammolite normally.",
+            p,
+        );
+        toggle_track(
+            ui,
+            app,
+            app.state.settings.auto_check_updates,
+            Focus::SettingsAutoUpdate,
+            width,
+            p,
+            App::set_auto_check_updates,
+        );
+        ui.add_space(12.0);
+        ui.add(Label::new(
+            RichText::new(format!("Version {}", update::CURRENT_VERSION))
+                .font(font(Weight::Medium, 12.5))
+                .color(p.ink_muted),
+        ));
+        ui.add_space(12.0);
+        let busy = app.update.is_busy() || matches!(app.update, UpdateState::Ready { .. });
+        let check_focused = app.focus == Focus::SettingsCheckNow;
+        let response = widgets::button(ui, "Check now", widgets::Kind::Secondary, !busy, p);
+        let check_rect = response.rect;
+        let check_clicked = response.clicked();
+        if check_focused {
+            app.reveal_focus(ui, check_rect);
+        }
+        if check_clicked {
+            app.check_now(ui.ctx());
+            app.focus = Focus::SettingsCheckNow;
+        }
+        ui.add_space(8.0);
+        let status = app.update.status_text();
+        let status_color = match &app.update {
+            UpdateState::Error(_) => p.danger,
+            UpdateState::Ready { .. } => p.ink,
+            _ => p.ink_muted,
+        };
+        ui.add(
+            Label::new(
+                RichText::new(status)
+                    .font(font(Weight::Medium, 12.5))
+                    .color(status_color),
+            )
+            .wrap(),
+        );
+        if app.update.ready().is_some() {
+            ui.add_space(12.0);
+            let restart_focused = app.focus == Focus::SettingsRestartNow;
+            let response = widgets::button(ui, "Restart now", widgets::Kind::Primary, true, p);
+            let restart_rect = response.rect;
+            let restart_clicked = response.clicked();
+            if restart_focused {
+                app.reveal_focus(ui, restart_rect);
+            }
+            if restart_clicked {
+                app.focus = Focus::SettingsRestartNow;
+                app.restart_for_update(ui.ctx());
+            }
         }
     });
     rule(ui, width, p);
@@ -1468,6 +1533,97 @@ mod tests {
             texts.iter().any(|text| text.contains("3 tasks (2 open)")),
             "{texts:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn settings_texts(ctx: &Context, app: &mut App, p: &Palette) -> Vec<String> {
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::unique("settings-update-test")).show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    content(ui, app, 1_700_000_000, 320.0, p);
+                });
+            });
+            let shapes: Vec<egui::Shape> = output
+                .shapes
+                .iter()
+                .map(|clipped| clipped.shape.clone())
+                .collect();
+            texts = shapes_by(&shapes, |shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    #[test]
+    fn update_settings_renders_each_state_and_restart_only_when_ready() {
+        let dir = std::env::temp_dir().join(format!(
+            "ammolite-test-settings-update-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::new(Store::from_dir(dir.clone()), 1_700_000_000);
+        app.open_settings(1_700_000_000);
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = crate::theme::palette(app.state.settings.theme);
+        let states = [
+            (crate::update::UpdateState::Idle, "Not checked yet.", false),
+            (crate::update::UpdateState::Checking, "Checking...", false),
+            (crate::update::UpdateState::UpToDate, "Up to date", false),
+            (
+                crate::update::UpdateState::Downloading {
+                    version: "0.6.0".to_owned(),
+                    downloaded: 45,
+                    total: Some(100),
+                },
+                "Downloading Ammolite 0.6.0... 45%",
+                false,
+            ),
+            (
+                crate::update::UpdateState::Ready {
+                    version: "0.6.0".to_owned(),
+                    path: dir.join("staged"),
+                },
+                "Ammolite 0.6.0 is ready to install.",
+                true,
+            ),
+            (
+                crate::update::UpdateState::Error("Network unavailable.".to_owned()),
+                "Network unavailable.",
+                false,
+            ),
+        ];
+        for (state, status, ready) in states {
+            app.update = state;
+            let texts = settings_texts(&ctx, &mut app, &p);
+            for expected in [
+                "Check for updates automatically",
+                "Check now",
+                &format!("Version {}", crate::update::CURRENT_VERSION),
+                status,
+            ] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "missing {expected:?} in {texts:?}"
+                );
+            }
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains("Check GitHub at launch")),
+                "{texts:?}"
+            );
+            assert_eq!(
+                texts.iter().any(|text| text == "Restart now"),
+                ready,
+                "unexpected Restart now for {status:?}: {texts:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

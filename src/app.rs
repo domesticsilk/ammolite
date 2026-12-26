@@ -165,6 +165,9 @@ pub enum Focus {
     SettingsAutoFocus,
     SettingsCloseToTray,
     SettingsAutostart,
+    SettingsAutoUpdate,
+    SettingsCheckNow,
+    SettingsRestartNow,
     SettingsCopy,
     SettingsExport,
     SettingsImport,
@@ -2172,6 +2175,9 @@ impl App {
             | Focus::SettingsAutoFocus
             | Focus::SettingsCloseToTray
             | Focus::SettingsAutostart
+            | Focus::SettingsAutoUpdate
+            | Focus::SettingsCheckNow
+            | Focus::SettingsRestartNow
             | Focus::SettingsCopy
             | Focus::SettingsExport
             | Focus::SettingsImport
@@ -2374,6 +2380,28 @@ impl App {
                 if activate {
                     let next = !self.state.settings.launch_at_login;
                     self.set_launch_at_login(next);
+                }
+            }
+            Focus::SettingsAutoUpdate => {
+                if left {
+                    self.set_auto_check_updates(true);
+                }
+                if right {
+                    self.set_auto_check_updates(false);
+                }
+                if activate {
+                    let next = !self.state.settings.auto_check_updates;
+                    self.set_auto_check_updates(next);
+                }
+            }
+            Focus::SettingsCheckNow => {
+                if activate {
+                    self.check_now(ctx);
+                }
+            }
+            Focus::SettingsRestartNow => {
+                if activate {
+                    self.restart_for_update(ctx);
                 }
             }
             Focus::SettingsCopy if activate => {
@@ -2868,9 +2896,14 @@ impl App {
                     Focus::SettingsAutoFocus,
                     Focus::SettingsCloseToTray,
                     Focus::SettingsAutostart,
-                    Focus::SettingsCopy,
-                    Focus::SettingsExport,
+                    Focus::SettingsAutoUpdate,
+                    Focus::SettingsCheckNow,
                 ];
+                if matches!(self.update, UpdateState::Ready { .. }) {
+                    cycle.push(Focus::SettingsRestartNow);
+                }
+                cycle.push(Focus::SettingsCopy);
+                cycle.push(Focus::SettingsExport);
                 // Import replaces data, so it joins the cycle only while
                 // no timer is running, like other task changes.
                 if !self.timer_active() {
@@ -3006,7 +3039,7 @@ impl App {
                     Focus::SettingsTheme,
                     Focus::SettingsMotion,
                 ];
-                const SETTINGS_ORDER: [Focus; 20] = [
+                const SETTINGS_ORDER: [Focus; 23] = [
                     Focus::SettingsBack,
                     Focus::SettingsTheme,
                     Focus::SettingsMotion,
@@ -3022,6 +3055,9 @@ impl App {
                     Focus::SettingsAutoFocus,
                     Focus::SettingsCloseToTray,
                     Focus::SettingsAutostart,
+                    Focus::SettingsAutoUpdate,
+                    Focus::SettingsCheckNow,
+                    Focus::SettingsRestartNow,
                     Focus::SettingsCopy,
                     Focus::SettingsExport,
                     Focus::SettingsImport,
@@ -6412,7 +6448,7 @@ mod tests {
         assert_eq!(app.focus, Focus::SettingsBack);
 
         let mut seen = Vec::new();
-        for _ in 0..18 {
+        for _ in 0..20 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -6433,6 +6469,8 @@ mod tests {
                 Focus::SettingsAutoFocus,
                 Focus::SettingsCloseToTray,
                 Focus::SettingsAutostart,
+                Focus::SettingsAutoUpdate,
+                Focus::SettingsCheckNow,
                 Focus::SettingsCopy,
                 Focus::SettingsExport,
                 Focus::SettingsImport,
@@ -6448,6 +6486,46 @@ mod tests {
         key(&mut app, Key::Escape, T0 + 1);
         assert_eq!(app.view, View::Main);
         assert_eq!(app.focus, Focus::Settings);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn settings_cycle_adds_restart_only_when_update_ready() {
+        let (mut app, root) = app_with_task("settings-update-cycle");
+        app.open_settings(T0);
+        let cycle = app.focus_cycle(T0);
+        let position = |focus| cycle.iter().position(|item| *item == focus).unwrap();
+        assert_eq!(
+            position(Focus::SettingsAutoUpdate) + 1,
+            position(Focus::SettingsCheckNow)
+        );
+        assert_eq!(
+            position(Focus::SettingsCheckNow) + 1,
+            position(Focus::SettingsCopy)
+        );
+        assert!(!cycle.contains(&Focus::SettingsRestartNow));
+
+        app.update = crate::update::UpdateState::Ready {
+            version: "9.9.9".to_owned(),
+            path: root.join("staged"),
+        };
+        let cycle = app.focus_cycle(T0);
+        let position = |focus| cycle.iter().position(|item| *item == focus).unwrap();
+        assert_eq!(
+            position(Focus::SettingsCheckNow) + 1,
+            position(Focus::SettingsRestartNow)
+        );
+        assert_eq!(
+            position(Focus::SettingsRestartNow) + 1,
+            position(Focus::SettingsCopy)
+        );
+
+        app.focus = Focus::SettingsCheckNow;
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::SettingsRestartNow);
+        app.update = crate::update::UpdateState::Error("Network unavailable.".to_owned());
+        app.normalize_focus(T0);
+        assert_eq!(app.focus, Focus::SettingsCopy);
         cleanup(&root);
     }
 
@@ -6582,6 +6660,15 @@ mod tests {
         assert!(!app.state.settings.close_to_tray);
         key(&mut app, Key::Space, T0 + 11);
         assert!(app.state.settings.close_to_tray);
+        app.focus = Focus::SettingsAutoUpdate;
+        key(&mut app, Key::ArrowRight, T0 + 12);
+        assert!(!app.state.settings.auto_check_updates);
+        key(&mut app, Key::ArrowLeft, T0 + 13);
+        assert!(app.state.settings.auto_check_updates);
+        key(&mut app, Key::Space, T0 + 14);
+        assert!(!app.state.settings.auto_check_updates);
+        key(&mut app, Key::Space, T0 + 15);
+        assert!(app.state.settings.auto_check_updates);
         assert!(matches!(app.store.load(), LoadOutcome::Loaded(ref s) if s == &app.state));
         cleanup(&root);
     }

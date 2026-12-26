@@ -144,11 +144,18 @@ fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette, gutter: f32) {
     let deleted = app.undo_banner_text();
     let idle_pause = app.idle_banner.clone();
     let reminder_banners = app.reminders.clone();
+    let update_version = if app.update_banner_visible() {
+        app.update.ready().map(|(version, _)| version.to_owned())
+    } else {
+        None
+    };
     let mut dismiss_banner = false;
     let mut dismiss_error = false;
     let mut dismiss_idle = false;
     let mut dismiss_reminders = Vec::new();
     let mut snooze_reminders = Vec::new();
+    let mut restart_update = false;
+    let mut dismiss_update = false;
     let mut undo = false;
     if let Some(text) = recovery {
         banner_row(ui, &text, "Dismiss", p, &mut dismiss_banner, gutter);
@@ -172,6 +179,22 @@ fn banners(ui: &mut Ui, app: &mut App, now: i64, p: &Palette, gutter: f32) {
         if dismissed {
             dismiss_reminders.push(reminder.task_id);
         }
+    }
+    if let Some(version) = update_version.as_deref() {
+        update_banner(
+            ui,
+            version,
+            p,
+            &mut restart_update,
+            &mut dismiss_update,
+            gutter,
+        );
+    }
+    if restart_update {
+        app.restart_for_update(ui.ctx());
+    }
+    if dismiss_update {
+        app.dismiss_update_banner();
     }
     if dismiss_banner {
         app.banner = None;
@@ -229,6 +252,54 @@ fn banner_row(
                     },
                 );
                 if widgets::text_button(ui, action, p.accent, true, p).clicked() {
+                    *dismissed = true;
+                }
+            });
+        });
+    ui.add_space(8.0);
+}
+
+fn update_banner(
+    ui: &mut Ui,
+    version: &str,
+    p: &Palette,
+    restart: &mut bool,
+    dismissed: &mut bool,
+    gutter: f32,
+) {
+    Frame::NONE
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0, p.line))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - gutter).max(0.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let restart_width = widgets::text_button_width(ui, "Restart now");
+                let later_width = widgets::text_button_width(ui, "Later");
+                let text_width =
+                    (ui.available_width() - restart_width - later_width - 24.0).max(60.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_width, 44.0),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Ammolite {version} is ready to install."
+                                ))
+                                .font(theme::font(theme::Weight::Medium, 12.5))
+                                .color(p.ink),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+                if widgets::text_button(ui, "Restart now", p.accent, true, p).clicked() {
+                    *restart = true;
+                }
+                if widgets::text_button(ui, "Later", p.accent, true, p).clicked() {
                     *dismissed = true;
                 }
             });
@@ -443,6 +514,109 @@ mod tests {
         assert_eq!(column_layout(700.0, 780.0), (560.0, 70.0));
         assert_eq!(column_layout(400.0, 780.0), (400.0, 0.0));
         assert_eq!(column_layout(900.0, 1000.0), (560.0, 170.0));
+    }
+
+    fn rendered_banner_texts(view: View, mini: bool) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!(
+            "ammolite-test-update-banner-{}-{view:?}-{mini}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::new(crate::model::Store::from_dir(dir.clone()), 1_700_000_000);
+        app.view = view;
+        app.mini = mini;
+        app.update = crate::update::UpdateState::Ready {
+            version: "0.6.0".to_owned(),
+            path: dir.join("staged"),
+        };
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = crate::theme::palette(app.state.settings.theme);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(430.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::Area::new(egui::Id::unique("update-banner-test")).show(ctx, |ui| {
+                        ui.set_width(430.0);
+                        banners(ui, &mut app, 1_700_000_000, &p, 0.0);
+                    });
+                },
+            );
+            let shapes: Vec<egui::Shape> = output
+                .shapes
+                .iter()
+                .map(|clipped| clipped.shape.clone())
+                .collect();
+            texts = shapes_by(&shapes, |shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        texts
+    }
+
+    fn shapes_by<T>(
+        shapes: &[egui::Shape],
+        mut pick: impl FnMut(&egui::Shape) -> Option<T>,
+    ) -> Vec<T> {
+        fn visit<T>(
+            shape: &egui::Shape,
+            pick: &mut impl FnMut(&egui::Shape) -> Option<T>,
+            out: &mut Vec<T>,
+        ) {
+            match shape {
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        visit(child, pick, out);
+                    }
+                }
+                other => {
+                    if let Some(value) = pick(other) {
+                        out.push(value);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for shape in shapes {
+            visit(shape, &mut pick, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn update_banner_shows_in_regular_views_but_not_focus_or_mini() {
+        for view in [View::Main, View::TaskDetails, View::Stats, View::Settings] {
+            let texts = rendered_banner_texts(view, false);
+            for expected in [
+                "Ammolite 0.6.0 is ready to install.",
+                "Restart now",
+                "Later",
+            ] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "missing {expected:?} for {view:?} in {texts:?}"
+                );
+            }
+        }
+        for texts in [
+            rendered_banner_texts(View::FocusMode, false),
+            rendered_banner_texts(View::Main, true),
+        ] {
+            assert!(
+                !texts.iter().any(|text| text.contains("ready to install")),
+                "{texts:?}"
+            );
+        }
     }
 
     #[test]
