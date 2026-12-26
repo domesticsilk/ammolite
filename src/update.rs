@@ -260,6 +260,11 @@ const MAX_CHECKSUM_BYTES: u64 = 1024 * 1024;
 
 fn agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(5)))
@@ -1269,6 +1274,15 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("ammolite-update-helper-")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_config_uses_native_tls() {
+        assert_eq!(
+            agent().config().tls_config().provider(),
+            ureq::tls::TlsProvider::NativeTls
+        );
+        assert_eq!(agent().config().max_redirects(), 0);
     }
 
     #[test]
