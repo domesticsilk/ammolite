@@ -2,9 +2,9 @@ use chrono::{Datelike, NaiveDate};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::LayoutJob;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Pos2, Rect,
-    RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
-    WidgetInfo,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Painter,
+    Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::app::{App, Focus, SESSION_LOG_CAP};
@@ -15,7 +15,7 @@ use crate::stats::{
     TagBucket, TowerDay, WeeklyTowers, HEATMAP_WEEKS,
 };
 use crate::theme::{font, mono, Palette, Weight};
-use crate::timer;
+use crate::timer::{self, Mode};
 use crate::ui::{column_layout, view_entry, widgets};
 use std::collections::HashMap;
 
@@ -38,6 +38,9 @@ const HEAT_MONTH_GAP: f32 = 3.0;
 const LOG_ROW_HEIGHT: f32 = 48.0;
 const LOG_DELETE_WIDTH: f32 = 44.0;
 const LOG_LINE_GAP: f32 = 2.0;
+const MIX_RING_SIZE: f32 = 104.0;
+const MIX_RING_COMPACT: f32 = 88.0;
+const MIX_RING_THICKNESS: f32 = 10.0;
 
 pub(crate) fn bar_height(secs: u64, max_secs: u64) -> f32 {
     if secs == 0 || max_secs == 0 {
@@ -134,6 +137,7 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
     let summary = stats::summarize(&app.state, app.stats_range, now);
     let week = stats::last_seven_days(&app.state, now);
     let highlights = stats::highlights(&app.state, app.stats_range, now);
+    let focus_mix = stats::mode_mix(&app.state, app.stats_range, now);
     let today = local_today(now);
     let reveal = range_reveal(ui.ctx(), app.stats_range);
 
@@ -158,6 +162,8 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
             width,
             p,
         );
+        ui.add_space(20.0);
+        focus_mix_block(ui, &focus_mix, width, entry, p);
     });
     ui.add_space(20.0);
     week_block(ui, &week, now, width, entry, p);
@@ -686,6 +692,345 @@ fn top_tasks_block(ui: &mut Ui, rows: &[stats::TopTaskRow], width: f32, p: &Pale
             WidgetInfo::labeled(Role::Label, true, format!("{}, {duration}", row.label))
         });
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MixLayout {
+    ring: f32,
+    side_by_side: bool,
+}
+
+fn mix_layout(width: f32, widest_legend: f32) -> MixLayout {
+    if width >= MIX_RING_SIZE + 16.0 + widest_legend {
+        MixLayout {
+            ring: MIX_RING_SIZE,
+            side_by_side: true,
+        }
+    } else if width >= MIX_RING_COMPACT + 16.0 + widest_legend {
+        MixLayout {
+            ring: MIX_RING_COMPACT,
+            side_by_side: true,
+        }
+    } else if width >= MIX_RING_SIZE {
+        MixLayout {
+            ring: MIX_RING_SIZE,
+            side_by_side: false,
+        }
+    } else {
+        MixLayout {
+            ring: MIX_RING_COMPACT.min(width.max(0.0)),
+            side_by_side: false,
+        }
+    }
+}
+
+fn mix_percent(secs: u64, total: u64) -> u32 {
+    if total == 0 {
+        return 0;
+    }
+    (((secs as f64 / total as f64) * 100.0).round() as u32).min(100)
+}
+
+fn mix_slice_label(kind: stats::ModeMixKind) -> &'static str {
+    match kind {
+        stats::ModeMixKind::Pomodoro => crate::ui::console::mode_label(Mode::Pomodoro),
+        stats::ModeMixKind::Flowtime => crate::ui::console::mode_label(Mode::Flowtime),
+        stats::ModeMixKind::Countdown => crate::ui::console::mode_label(Mode::Countdown),
+        stats::ModeMixKind::OlderFocus => stats::OLDER_FOCUS_LABEL,
+    }
+}
+
+fn mix_entries(mix: &stats::ModeMix) -> Vec<String> {
+    mix.slices
+        .iter()
+        .map(|slice| {
+            format!(
+                "{} {} {}%",
+                mix_slice_label(slice.kind),
+                timer::fmt_total(slice.secs),
+                mix_percent(slice.secs, mix.total_secs)
+            )
+        })
+        .collect()
+}
+
+fn mix_tooltip(mix: &stats::ModeMix) -> String {
+    mix_entries(mix).join("\n")
+}
+
+fn mix_a11y_label(mix: &stats::ModeMix) -> String {
+    format!("Focus mix, {}", mix_entries(mix).join(", "))
+}
+
+fn mix_tick_style(kind: stats::ModeMixKind, p: &Palette) -> (Color32, bool) {
+    match kind {
+        stats::ModeMixKind::Pomodoro => (p.accent, false),
+        stats::ModeMixKind::Flowtime => (p.ink, false),
+        stats::ModeMixKind::Countdown => (p.ink_muted, false),
+        stats::ModeMixKind::OlderFocus => (p.line, true),
+    }
+}
+
+fn mix_tick_polygon(center: Pos2, ring: f32, index: u32) -> [Pos2; 4] {
+    let r_mid = ring / 2.0 - MIX_RING_THICKNESS / 2.0;
+    let pitch = std::f32::consts::TAU * r_mid / stats::MIX_TICKS as f32;
+    let half_tangent = (pitch - 1.0).max(1.0) / 2.0;
+    let angle = -std::f32::consts::FRAC_PI_2
+        + index as f32 * std::f32::consts::TAU / stats::MIX_TICKS as f32;
+    let (sin, cos) = angle.sin_cos();
+    let radial = Vec2::new(cos, sin);
+    let tangent = Vec2::new(-sin, cos);
+    let inner = ring / 2.0 - MIX_RING_THICKNESS;
+    let outer = ring / 2.0;
+    let corner = |radius: f32, offset: f32| center + radial * radius + tangent * offset;
+    [
+        corner(inner, -half_tangent),
+        corner(outer, -half_tangent),
+        corner(outer, half_tangent),
+        corner(inner, half_tangent),
+    ]
+}
+
+// Clips a diagonal segment to a convex tick quad using per-edge half-planes.
+fn mix_hatch_clip(start: Pos2, end: Pos2, quad: &[Pos2; 4]) -> Option<[Pos2; 2]> {
+    let centroid = Pos2::new(
+        quad.iter().map(|corner| corner.x).sum::<f32>() / quad.len() as f32,
+        quad.iter().map(|corner| corner.y).sum::<f32>() / quad.len() as f32,
+    );
+    let mut t_min = 0.0f32;
+    let mut t_max = 1.0f32;
+    for edge in 0..quad.len() {
+        let a = quad[edge];
+        let b = quad[(edge + 1) % quad.len()];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let side = |point: Pos2| dx * (point.y - a.y) - dy * (point.x - a.x);
+        let center_side = side(centroid);
+        if center_side == 0.0 {
+            continue;
+        }
+        let inside = center_side.signum();
+        let f0 = inside * side(start);
+        let f1 = inside * side(end);
+        if f0 < 0.0 && f1 < 0.0 {
+            return None;
+        }
+        if (f0 < 0.0) != (f1 < 0.0) {
+            let t = f0 / (f0 - f1);
+            if f0 < 0.0 {
+                t_min = t_min.max(t);
+            } else {
+                t_max = t_max.min(t);
+            }
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    let at = |t: f32| {
+        Pos2::new(
+            start.x + (end.x - start.x) * t,
+            start.y + (end.y - start.y) * t,
+        )
+    };
+    Some([at(t_min), at(t_max)])
+}
+
+fn paint_mix_hatch(painter: &Painter, quad: &[Pos2; 4], color: Color32) {
+    const SPACING: f32 = 5.0;
+    let min_x = quad
+        .iter()
+        .map(|corner| corner.x)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = quad
+        .iter()
+        .map(|corner| corner.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = quad
+        .iter()
+        .map(|corner| corner.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = quad
+        .iter()
+        .map(|corner| corner.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let step = SPACING;
+    let mut c = ((min_x + min_y) / step).ceil() * step;
+    let c_max = max_x + max_y;
+    while c <= c_max {
+        let start = Pos2::new(min_x - SPACING, c - (min_x - SPACING));
+        let end = Pos2::new(max_x + SPACING, c - (max_x + SPACING));
+        if let Some([from, to]) = mix_hatch_clip(start, end, quad) {
+            painter.line_segment([from, to], Stroke::new(1.0, color));
+        }
+        c += step;
+    }
+}
+
+fn focus_mix_block(ui: &mut Ui, mix: &stats::ModeMix, width: f32, entry: f32, p: &Palette) {
+    let entry = entry.clamp(0.0, 1.0);
+    let (caption_rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(caption_rect.left(), caption_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Focus mix",
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    painter.text(
+        Pos2::new(caption_rect.right(), caption_rect.center().y),
+        Align2::RIGHT_CENTER,
+        "By timer mode",
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    ui.add_space(8.0);
+    if mix.slices.is_empty() {
+        empty_note(ui, "No focus mix in this range yet.", p);
+        return;
+    }
+
+    let slice_secs: Vec<u64> = mix.slices.iter().map(|slice| slice.secs).collect();
+    let counts = stats::apportion_mix_ticks(&slice_secs, stats::MIX_TICKS);
+    let mut tick_kinds: Vec<stats::ModeMixKind> = Vec::with_capacity(stats::MIX_TICKS as usize);
+    for (slice, &count) in mix.slices.iter().zip(counts.iter()) {
+        for _ in 0..count {
+            tick_kinds.push(slice.kind);
+        }
+    }
+
+    let mut legend_items = Vec::with_capacity(mix.slices.len());
+    let mut widest_legend = 0.0f32;
+    for slice in &mix.slices {
+        let (final_fill, hatched) = mix_tick_style(slice.kind, p);
+        let label_galley = ui.painter().layout_no_wrap(
+            mix_slice_label(slice.kind).to_owned(),
+            font(Weight::Medium, 12.5),
+            p.ink,
+        );
+        let share_text = format!(
+            "{} \u{b7} {}%",
+            timer::fmt_total(slice.secs),
+            mix_percent(slice.secs, mix.total_secs)
+        );
+        let share_galley =
+            ui.painter()
+                .layout_no_wrap(share_text, mono(Weight::Medium, 11.5), p.ink_muted);
+        let item_width = 10.0 + 6.0 + label_galley.size().x + 4.0 + share_galley.size().x;
+        widest_legend = widest_legend.max(item_width);
+        legend_items.push((final_fill, hatched, label_galley, share_galley, item_width));
+    }
+
+    let layout = mix_layout(width, widest_legend);
+    let legend_width = if layout.side_by_side {
+        width - layout.ring - 16.0
+    } else {
+        width
+    };
+    let mut rows = 1usize;
+    let mut pen = 0.0f32;
+    for item in &legend_items {
+        if pen > 0.0 && pen + item.4 > legend_width {
+            rows += 1;
+            pen = 0.0;
+        }
+        pen += item.4 + 8.0;
+    }
+    let legend_height = rows as f32 * 20.0 + (rows - 1) as f32 * 6.0;
+    let block_height = if layout.side_by_side {
+        layout.ring.max(legend_height)
+    } else {
+        layout.ring + 12.0 + legend_height
+    };
+    let (block_rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, block_height), Sense::hover());
+
+    let (ring_center, legend_left, legend_top) = if layout.side_by_side {
+        (
+            Pos2::new(block_rect.left() + layout.ring / 2.0, block_rect.center().y),
+            block_rect.left() + layout.ring + 16.0,
+            block_rect.center().y - legend_height / 2.0,
+        )
+    } else {
+        (
+            Pos2::new(block_rect.center().x, block_rect.top() + layout.ring / 2.0),
+            block_rect.left(),
+            block_rect.top() + layout.ring + 12.0,
+        )
+    };
+
+    let painter = ui.painter();
+    painter.circle_filled(ring_center, layout.ring / 2.0, p.bg);
+    for (index, &kind) in tick_kinds.iter().enumerate() {
+        let (final_fill, hatched) = mix_tick_style(kind, p);
+        let fill = widgets::mix(p.line, final_fill, entry);
+        let polygon = mix_tick_polygon(ring_center, layout.ring, index as u32);
+        painter.add(Shape::convex_polygon(polygon.to_vec(), fill, Stroke::NONE));
+        if hatched {
+            let hatch = widgets::mix(p.line, p.ink_muted, entry);
+            paint_mix_hatch(painter, &polygon, hatch);
+        }
+    }
+
+    if let Some(top) = mix.top_slice() {
+        let percent_galley = painter.layout_no_wrap(
+            format!("{}%", mix_percent(top.secs, mix.total_secs)),
+            mono(Weight::Semibold, 20.0),
+            p.ink,
+        );
+        let label_galley = painter.layout_no_wrap(
+            mix_slice_label(top.kind).to_owned(),
+            font(Weight::Medium, 11.0),
+            p.ink_muted,
+        );
+        let total_height = percent_galley.size().y + 2.0 + label_galley.size().y;
+        let top_y = ring_center.y - total_height / 2.0;
+        let percent_x = ring_center.x - percent_galley.size().x / 2.0;
+        let label_y = top_y + percent_galley.size().y + 2.0;
+        let label_x = ring_center.x - label_galley.size().x / 2.0;
+        painter.galley(Pos2::new(percent_x, top_y), percent_galley, p.ink);
+        painter.galley(Pos2::new(label_x, label_y), label_galley, p.ink_muted);
+    }
+
+    let mut row = 0usize;
+    let mut pen = 0.0f32;
+    for (final_fill, hatched, label_galley, share_galley, item_width) in legend_items {
+        if pen > 0.0 && pen + item_width > legend_width {
+            row += 1;
+            pen = 0.0;
+        }
+        let item_left = legend_left + pen;
+        let item_top = legend_top + row as f32 * (20.0 + 6.0);
+        let swatch_rect =
+            Rect::from_min_size(Pos2::new(item_left, item_top + 5.0), Vec2::splat(10.0));
+        if hatched {
+            widgets::hatch_swatch(painter, swatch_rect, p);
+        } else {
+            painter.rect_filled(swatch_rect, CornerRadius::same(2), final_fill);
+        }
+        let text_x = swatch_rect.right() + 6.0;
+        let label_width = label_galley.size().x;
+        let label_height = label_galley.size().y;
+        let share_height = share_galley.size().y;
+        painter.galley(
+            Pos2::new(text_x, item_top + (20.0 - label_height) / 2.0),
+            label_galley,
+            p.ink,
+        );
+        painter.galley(
+            Pos2::new(
+                text_x + label_width + 4.0,
+                item_top + (20.0 - share_height) / 2.0,
+            ),
+            share_galley,
+            p.ink_muted,
+        );
+        pen += item_width + 8.0;
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, mix_a11y_label(mix)));
+    let _ = response.on_hover_text(mix_tooltip(mix));
 }
 
 fn week_block(ui: &mut Ui, week: &[stats::DayBar], now: i64, width: f32, entry: f32, p: &Palette) {
@@ -1736,17 +2081,20 @@ mod tests {
     use super::{
         active_days_label, bar_height, best_day_value, bucket_label, comparison_label,
         comparison_value, empty_week_note, heat_cell_at, heat_fill, heat_layout,
-        heatmap_a11y_label, next_month_label_x, notes, range_reveal_at, session_count_label,
-        streak_value, top_task_fraction, tower_color, tower_day_a11y_label, tower_day_tooltip,
-        tower_label_fits, tower_plot_height, tower_width_for, truncate_legend_label,
+        heatmap_a11y_label, mix_a11y_label, mix_layout, mix_percent, mix_tick_style, mix_tooltip,
+        next_month_label_x, notes, range_reveal_at, session_count_label, streak_value,
+        top_task_fraction, tower_color, tower_day_a11y_label, tower_day_tooltip, tower_label_fits,
+        tower_plot_height, tower_width_for, truncate_legend_label, MixLayout,
     };
-    use crate::model::{StateFile, Theme};
+    use crate::app::App;
+    use crate::model::{FocusSession, StateFile, Store, Theme};
     use crate::motion;
     use crate::stats::{
         self, past_year_heatmap, StatsRange, StatsSummary, TagBucket, TagRow, TowerDay,
         TowerSegment, WeeklyTowers,
     };
     use crate::theme::{contrast, palette};
+    use crate::timer::Mode;
     use chrono::NaiveDate;
     use egui::Pos2;
 
@@ -2248,5 +2596,176 @@ mod tests {
         assert_eq!(top_task_fraction(200, 200), 1.0);
         assert_eq!(top_task_fraction(0, 200), 0.0);
         assert_eq!(top_task_fraction(10, 0), 0.0);
+    }
+
+    fn focus_session(id: u64, day: &str, secs: u64, mode: Mode) -> FocusSession {
+        FocusSession {
+            id,
+            day: day.to_owned(),
+            secs,
+            task_id: None,
+            tags: Vec::new(),
+            mode,
+            counted_pomodoro: false,
+            repeat_closed: false,
+        }
+    }
+
+    fn text_app(name: &str, now: i64) -> (App, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "ammolite-test-ui-stats-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        (App::new(Store::from_dir(root.clone()), now), root)
+    }
+
+    fn render_stats_texts(app: &mut App, now: i64, width: f32) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        motion::set_reduced(&ctx, true);
+        let p = palette(app.state.settings.theme);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::unique("stats-content-test")).show(ctx, |ui| {
+                    ui.set_width(width);
+                    super::content(ui, app, now, width, &p, 1.0);
+                });
+            });
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    #[test]
+    fn focus_mix_helpers_format_percent_labels_and_layout() {
+        let mix = stats::ModeMix {
+            slices: vec![
+                stats::ModeMixSlice {
+                    kind: stats::ModeMixKind::Pomodoro,
+                    secs: 1800,
+                },
+                stats::ModeMixSlice {
+                    kind: stats::ModeMixKind::Flowtime,
+                    secs: 600,
+                },
+                stats::ModeMixSlice {
+                    kind: stats::ModeMixKind::OlderFocus,
+                    secs: 1200,
+                },
+            ],
+            total_secs: 3600,
+        };
+        assert_eq!(mix_percent(1800, 3600), 50);
+        assert_eq!(mix_percent(1, 3), 33);
+        assert_eq!(mix_percent(2, 3), 67);
+        assert_eq!(mix_percent(5, 0), 0);
+        assert_eq!(mix_percent(3700, 3600), 100);
+        assert_eq!(
+            mix_tooltip(&mix),
+            "Pomodoro 30m 50%\nFlowtime 10m 17%\nOlder focus 20m 33%"
+        );
+        assert_eq!(
+            mix_a11y_label(&mix),
+            "Focus mix, Pomodoro 30m 50%, Flowtime 10m 17%, Older focus 20m 33%"
+        );
+        assert_eq!(
+            mix_layout(560.0, 180.0),
+            MixLayout {
+                ring: 104.0,
+                side_by_side: true
+            }
+        );
+        assert_eq!(
+            mix_layout(320.0, 200.0),
+            MixLayout {
+                ring: 104.0,
+                side_by_side: true
+            }
+        );
+        assert_eq!(
+            mix_layout(320.0, 201.0),
+            MixLayout {
+                ring: 88.0,
+                side_by_side: true
+            }
+        );
+        assert_eq!(
+            mix_layout(390.0, 200.0),
+            MixLayout {
+                ring: 104.0,
+                side_by_side: true
+            }
+        );
+        assert_eq!(
+            mix_layout(320.0, 220.0),
+            MixLayout {
+                ring: 104.0,
+                side_by_side: false
+            }
+        );
+        assert_eq!(
+            mix_layout(90.0, 0.0),
+            MixLayout {
+                ring: 88.0,
+                side_by_side: false
+            }
+        );
+    }
+
+    #[test]
+    fn focus_mix_uses_theme_tokens_without_rest() {
+        for theme in Theme::ALL {
+            let p = palette(theme);
+            for kind in stats::ModeMixKind::ALL {
+                let (fill, hatched) = mix_tick_style(kind, &p);
+                assert_ne!(fill, p.rest, "{theme:?} {kind:?} uses rest");
+                if kind == stats::ModeMixKind::OlderFocus {
+                    assert_eq!(fill, p.line);
+                    assert!(hatched);
+                } else {
+                    assert!(!hatched);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn focus_mix_renders_legend_center_and_empty_state() {
+        let now = local_ts(2026, 1, 3);
+        let (mut app, root) = text_app("focus-mix", now);
+        let empty = render_stats_texts(&mut app, now, 390.0);
+        for expected in [
+            "Focus mix",
+            "By timer mode",
+            "No focus mix in this range yet.",
+        ] {
+            assert!(
+                empty.iter().any(|text| text == expected),
+                "missing {expected:?} in {empty:?}"
+            );
+        }
+        app.state.day_log.insert("2026-01-03".into(), 3600);
+        app.state
+            .sessions
+            .push(focus_session(1, "2026-01-03", 3600, Mode::Pomodoro));
+        let full = render_stats_texts(&mut app, now, 390.0);
+        for expected in ["Focus mix", "Pomodoro", "1h 00m \u{b7} 100%", "100%"] {
+            assert!(
+                full.iter().any(|text| text == expected),
+                "missing {expected:?} in {full:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }
