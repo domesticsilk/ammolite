@@ -3436,34 +3436,46 @@ impl App {
             actions.push(action);
         }
         for action in actions {
-            match action {
-                crate::tray::TrayAction::ToggleWindow => self.toggle_window(ctx),
-                crate::tray::TrayAction::ToggleTimer => self.toggle_primary(now),
-                crate::tray::TrayAction::Stop => self.stop_timer(now),
-                crate::tray::TrayAction::TakeBreak => {
-                    if self.state.timer.mode == Mode::Flowtime
-                        && self.state.timer.break_prompt_due(now)
-                    {
-                        self.take_break(now);
-                    } else if self.idle_pomodoro_break() {
-                        self.toggle_primary(now);
-                    }
-                }
-                crate::tray::TrayAction::ToggleMini => {
-                    if self.mini {
-                        self.exit_mini(ctx);
-                        self.show_window(ctx);
-                    } else {
-                        self.show_window(ctx);
-                        self.enter_mini(ctx, now);
-                    }
-                }
-                crate::tray::TrayAction::Quit => {
-                    self.allow_quit = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.handle_tray_action(ctx, action, now);
+        }
+    }
+
+    fn handle_tray_action(&mut self, ctx: &Context, action: crate::tray::TrayAction, now: i64) {
+        match action {
+            crate::tray::TrayAction::ToggleWindow => self.toggle_window(ctx),
+            crate::tray::TrayAction::ToggleTimer => self.toggle_primary(now),
+            crate::tray::TrayAction::Stop => self.stop_timer(now),
+            crate::tray::TrayAction::TakeBreak => {
+                if self.state.timer.mode == Mode::Flowtime && self.state.timer.break_prompt_due(now)
+                {
+                    self.take_break(now);
+                } else if self.idle_pomodoro_break() {
+                    self.toggle_primary(now);
                 }
             }
+            crate::tray::TrayAction::ToggleMini => {
+                if self.mini {
+                    self.exit_mini(ctx);
+                    self.show_window(ctx);
+                } else {
+                    self.show_window(ctx);
+                    self.enter_mini(ctx, now);
+                }
+            }
+            crate::tray::TrayAction::Quit => {
+                self.prepare_quit_update();
+                self.allow_quit = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
+    }
+
+    fn prepare_quit_update(&mut self) {
+        if self.quit_update_handled {
+            return;
+        }
+        self.quit_update_handled = true;
+        let _ = self.install_on_exit(false);
     }
 }
 
@@ -3476,9 +3488,8 @@ impl eframe::App for App {
                 self.window_hidden = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            } else if !self.quit_update_handled {
-                self.quit_update_handled = true;
-                let _ = self.install_on_exit(false);
+            } else {
+                self.prepare_quit_update();
             }
         }
         if self.take_activation() {
@@ -3769,6 +3780,18 @@ mod tests {
         };
         app.check_now(&ctx);
         assert!(app.update_rx.is_none());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn tray_quit_runs_the_quit_update_handler() {
+        let (mut app, root) = app_with_task("update-tray-quit");
+        let ctx = Context::default();
+        app.allow_quit = false;
+        app.quit_update_handled = false;
+        app.handle_tray_action(&ctx, crate::tray::TrayAction::Quit, T0);
+        assert!(app.allow_quit);
+        assert!(app.quit_update_handled);
         cleanup(&root);
     }
 
