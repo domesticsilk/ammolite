@@ -1,6 +1,11 @@
+use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API: &str = "https://api.github.com/repos/domesticsilk/ammolite/releases/latest";
@@ -204,14 +209,7 @@ pub fn parse_checksum(text: &str, asset: &str) -> Result<String, String> {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    hex_digest(&Sha256::digest(bytes))
 }
 
 pub fn parse_release_for(
@@ -254,6 +252,290 @@ pub fn parse_release(json: &str) -> Result<ReleaseInfo, String> {
     let asset = platform_asset()
         .ok_or_else(|| "In-app updates are not supported on this platform.".to_owned())?;
     parse_release_for(json, asset, &validate_download_url)
+}
+
+const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CHECKSUM_BYTES: u64 = 1024 * 1024;
+
+fn agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+fn resolve_redirect(current: &str, location: &str) -> Result<String, String> {
+    if location.starts_with("https://") || location.starts_with("http://") {
+        return Ok(location.to_owned());
+    }
+    let scheme_end = current
+        .find("://")
+        .ok_or_else(|| "GitHub sent an invalid redirect.".to_owned())?;
+    let scheme = &current[..scheme_end];
+    let after_scheme = &current[scheme_end + 3..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let origin = &current[..scheme_end + 3 + authority_end];
+    if let Some(rest) = location.strip_prefix("//") {
+        return Ok(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with('/') {
+        return Ok(format!("{origin}{location}"));
+    }
+    Err("GitHub sent an invalid redirect.".to_owned())
+}
+
+fn fetch_following(
+    agent: &ureq::Agent,
+    start: &str,
+    validate_start: &dyn Fn(&str) -> Result<(), String>,
+    validate_hop: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    validate_start(start)?;
+    let mut url = start.to_owned();
+    let mut redirects = 0;
+    loop {
+        let response = agent
+            .get(&url)
+            .header("User-Agent", format!("ammolite/{CURRENT_VERSION}"))
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|err| format!("Could not reach GitHub: {err}"))?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if redirects >= MAX_REDIRECTS {
+                return Err("GitHub sent too many redirects.".to_owned());
+            }
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "GitHub sent a redirect without a location.".to_owned())?;
+            let next = resolve_redirect(&url, location)?;
+            validate_hop(&next)?;
+            url = next;
+            redirects += 1;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("GitHub returned HTTP {status}."));
+        }
+        return Ok(response);
+    }
+}
+
+fn read_limited(
+    response: &mut ureq::http::Response<ureq::Body>,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    let mut reader = response.body_mut().with_config().limit(limit + 1).reader();
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Could not read GitHub response: {err}"))?;
+    if bytes.len() as u64 > limit {
+        return Err("GitHub response was too large.".to_owned());
+    }
+    Ok(bytes)
+}
+
+fn hex_digest(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_asset(
+    agent: &ureq::Agent,
+    url: &str,
+    asset: &str,
+    expected: &str,
+    version: &str,
+    data_dir: &Path,
+    validate_start: &dyn Fn(&str) -> Result<(), String>,
+    validate_hop: &dyn Fn(&str) -> Result<(), String>,
+    send: &mut dyn FnMut(UpdateEvent),
+) -> Result<PathBuf, String> {
+    let mut response = fetch_following(agent, url, validate_start, validate_hop)?;
+    let total = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if total.is_some_and(|total| total > MAX_ASSET_BYTES) {
+        return Err("The update file is larger than 100 MB.".to_owned());
+    }
+    let dir = data_dir.join("updates").join(version);
+    fs::create_dir_all(&dir).map_err(|err| format!("Could not create the update folder: {err}"))?;
+    let part = dir.join(format!("{asset}.part"));
+    let final_path = dir.join(asset);
+    let result = (|| -> Result<PathBuf, String> {
+        let mut file =
+            fs::File::create(&part).map_err(|err| format!("Could not save the update: {err}"))?;
+        let mut reader = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ASSET_BYTES + 1)
+            .reader();
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut downloaded: u64 = 0;
+        let mut last_sent: u64 = 0;
+        let mut last_pct: Option<u64> = None;
+        send(UpdateEvent::Downloading {
+            version: version.to_owned(),
+            downloaded: 0,
+            total,
+        });
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|err| format!("Could not download the update: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            downloaded += read as u64;
+            if downloaded > MAX_ASSET_BYTES {
+                return Err("The update file is larger than 100 MB.".to_owned());
+            }
+            file.write_all(&buffer[..read])
+                .map_err(|err| format!("Could not save the update: {err}"))?;
+            hasher.update(&buffer[..read]);
+            let pct = total.map(|total| (downloaded.saturating_mul(100) / total.max(1)).min(100));
+            if pct != last_pct || downloaded - last_sent >= 512 * 1024 || Some(downloaded) == total
+            {
+                send(UpdateEvent::Downloading {
+                    version: version.to_owned(),
+                    downloaded,
+                    total,
+                });
+                last_pct = pct;
+                last_sent = downloaded;
+            }
+        }
+        if last_sent != downloaded {
+            send(UpdateEvent::Downloading {
+                version: version.to_owned(),
+                downloaded,
+                total,
+            });
+        }
+        file.flush()
+            .map_err(|err| format!("Could not save the update: {err}"))?;
+        drop(file);
+        let actual = hex_digest(&hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("Downloaded update did not match its checksum.".to_owned());
+        }
+        let _ = fs::remove_file(&final_path);
+        fs::rename(&part, &final_path)
+            .map_err(|err| format!("Could not finish saving the update: {err}"))?;
+        Ok(final_path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+fn check_and_download_with(
+    api_url: &str,
+    asset: &str,
+    validate_start: &dyn Fn(&str) -> Result<(), String>,
+    validate_hop: &dyn Fn(&str) -> Result<(), String>,
+    data_dir: &Path,
+    send: &mut dyn FnMut(UpdateEvent),
+) -> Result<(), String> {
+    let agent = agent();
+    let mut response = fetch_following(&agent, api_url, &|_| Ok(()), validate_hop)?;
+    let json = read_limited(&mut response, MAX_JSON_BYTES)?;
+    let json = String::from_utf8(json)
+        .map_err(|_| "GitHub release data was not valid text.".to_owned())?;
+    let info = parse_release_for(&json, asset, validate_start)?;
+    if !is_newer(&info.version, CURRENT_VERSION)? {
+        send(UpdateEvent::UpToDate);
+        return Ok(());
+    }
+    let mut checksum_response =
+        fetch_following(&agent, &info.checksum_url, validate_start, validate_hop)?;
+    let checksum_bytes = read_limited(&mut checksum_response, MAX_CHECKSUM_BYTES)?;
+    let checksum_text = String::from_utf8(checksum_bytes)
+        .map_err(|_| "The update checksum file was not valid text.".to_owned())?;
+    let expected = parse_checksum(&checksum_text, asset)?;
+    let path = download_asset(
+        &agent,
+        &info.asset_url,
+        asset,
+        &expected,
+        &info.version,
+        data_dir,
+        validate_start,
+        validate_hop,
+        send,
+    )?;
+    send(UpdateEvent::Ready {
+        version: info.version,
+        path,
+    });
+    Ok(())
+}
+
+pub fn check_and_download(
+    data_dir: &Path,
+    send: &mut dyn FnMut(UpdateEvent),
+) -> Result<(), String> {
+    let asset = platform_asset()
+        .ok_or_else(|| "In-app updates are not supported on this platform.".to_owned())?;
+    check_and_download_with(
+        RELEASES_API,
+        asset,
+        &validate_download_url,
+        &validate_url,
+        data_dir,
+        send,
+    )
+}
+
+type CheckFn = fn(&Path, &mut dyn FnMut(UpdateEvent)) -> Result<(), String>;
+
+fn spawn_worker_with(
+    ctx: egui::Context,
+    tx: Sender<UpdateEvent>,
+    data_dir: PathBuf,
+    check: CheckFn,
+) {
+    std::thread::spawn(move || {
+        let mut send = |event: UpdateEvent| {
+            if tx.send(event).is_ok() {
+                ctx.request_repaint();
+            }
+        };
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&data_dir, &mut send)));
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => send(UpdateEvent::Error(message)),
+            Err(_) => send(UpdateEvent::Error(
+                "The update check stopped unexpectedly.".to_owned(),
+            )),
+        }
+    });
+}
+
+pub fn spawn_worker(ctx: egui::Context, tx: Sender<UpdateEvent>, data_dir: PathBuf) {
+    spawn_worker_with(ctx, tx, data_dir, check_and_download);
+}
+
+pub fn cleanup_stale(data_dir: &Path) {
+    let _ = fs::remove_dir_all(data_dir.join("updates"));
 }
 
 #[cfg(test)]
@@ -434,6 +716,305 @@ mod tests {
         );
         assert!(parse_release_for(&bad_url, asset, &validate_download_url).is_err());
         assert!(parse_release_for("not json", asset, &validate_download_url).is_err());
+    }
+
+    struct ResponseSpec {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl ResponseSpec {
+        fn ok(body: impl Into<Vec<u8>>) -> Self {
+            ResponseSpec {
+                status: 200,
+                headers: Vec::new(),
+                body: body.into(),
+            }
+        }
+
+        fn redirect(location: String) -> Self {
+            ResponseSpec {
+                status: 302,
+                headers: vec![("Location".to_owned(), location)],
+                body: Vec::new(),
+            }
+        }
+    }
+
+    struct Server {
+        base: String,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(
+                self.base.strip_prefix("http://").unwrap_or(&self.base),
+            );
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn spawn_server(
+        handler: impl Fn(&str, &str) -> ResponseSpec + Send + Sync + 'static,
+    ) -> Server {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let handler = std::sync::Arc::new(handler);
+        let handle = std::thread::spawn(move || {
+            while !stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 4096];
+                        let read = stream.read(&mut buf).unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buf[..read]);
+                        let path = request
+                            .lines()
+                            .next()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .unwrap_or("/")
+                            .to_owned();
+                        let spec = handler(&path, &format!("http://{addr}"));
+                        let mut out = format!(
+                            "HTTP/1.1 {} {}\r\n",
+                            spec.status,
+                            if spec.status == 200 { "OK" } else { "Other" }
+                        );
+                        for (key, value) in &spec.headers {
+                            out.push_str(&format!("{key}: {value}\r\n"));
+                        }
+                        if !spec
+                            .headers
+                            .iter()
+                            .any(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                        {
+                            out.push_str(&format!("Content-Length: {}\r\n", spec.body.len()));
+                        }
+                        out.push_str("Connection: close\r\n\r\n");
+                        let _ = stream.write_all(out.as_bytes());
+                        let _ = stream.write_all(&spec.body);
+                        let _ = stream.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Server {
+            base: format!("http://{addr}"),
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ammolite-update-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn release_for(base: &str, asset: &str) -> String {
+        format!(
+            r#"{{"tag_name":"v99.0.0","assets":[{{"name":"{asset}","browser_download_url":"{base}/download/{asset}"}},{{"name":"SHA256SUMS","browser_download_url":"{base}/download/SHA256SUMS"}}]}}"#
+        )
+    }
+
+    #[test]
+    fn worker_downloads_and_stages_verified_asset() {
+        let Some(asset) = platform_asset() else {
+            return;
+        };
+        let bytes = b"new binary bytes".to_vec();
+        let digest = sha256_hex(&bytes);
+        let asset_owned = asset.to_owned();
+        let served = bytes.clone();
+        let server = spawn_server(move |path, base| match path {
+            "/api" => ResponseSpec::ok(release_for(base, &asset_owned)),
+            "/download/SHA256SUMS" => ResponseSpec::ok(format!("{digest}  {asset_owned}\n")),
+            "/download/ammolite-linux-x86_64" | "/download/ammolite-windows-x86_64.exe" => {
+                ResponseSpec::ok(served.clone())
+            }
+            _ => ResponseSpec {
+                status: 404,
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+        });
+        let dir = temp_dir("full");
+        let mut events = Vec::new();
+        check_and_download_with(
+            &format!("{}/api", server.base),
+            asset,
+            &|_| Ok(()),
+            &|_| Ok(()),
+            &dir,
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            UpdateEvent::Downloading { version, .. } if version == "99.0.0"
+        )));
+        let ready = events
+            .iter()
+            .find_map(|event| match event {
+                UpdateEvent::Ready { version, path } => Some((version.clone(), path.clone())),
+                _ => None,
+            })
+            .expect("ready event");
+        assert_eq!(ready.0, "99.0.0");
+        assert_eq!(std::fs::read(&ready.1).unwrap(), bytes);
+        assert!(!dir
+            .join("updates/99.0.0")
+            .join(format!("{asset}.part"))
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_rejects_checksum_mismatch_and_removes_partial() {
+        let Some(asset) = platform_asset() else {
+            return;
+        };
+        let asset_owned = asset.to_owned();
+        let server = spawn_server(move |path, base| match path {
+            "/api" => ResponseSpec::ok(release_for(base, &asset_owned)),
+            "/download/SHA256SUMS" => {
+                ResponseSpec::ok(format!("{}  {asset_owned}\n", "0".repeat(64)))
+            }
+            _ => ResponseSpec::ok(b"tampered".to_vec()),
+        });
+        let dir = temp_dir("mismatch");
+        let mut events = Vec::new();
+        let result = check_and_download_with(
+            &format!("{}/api", server.base),
+            asset,
+            &|_| Ok(()),
+            &|_| Ok(()),
+            &dir,
+            &mut |event| events.push(event),
+        );
+        assert!(result.is_err());
+        assert!(!dir.join("updates/99.0.0").join(asset).exists());
+        assert!(!dir
+            .join("updates/99.0.0")
+            .join(format!("{asset}.part"))
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_following_follows_one_redirect_and_rejects_loops() {
+        let server = spawn_server(|path, base| match path {
+            "/start" => ResponseSpec::redirect(format!("{base}/final")),
+            "/final" => ResponseSpec::ok("ok".to_owned()),
+            "/loop" => ResponseSpec::redirect(format!("{base}/loop")),
+            _ => ResponseSpec {
+                status: 404,
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+        });
+        let agent = agent();
+        let mut response = fetch_following(
+            &agent,
+            &format!("{}/start", server.base),
+            &|_| Ok(()),
+            &|_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(read_limited(&mut response, 1024).unwrap(), b"ok");
+        let error = fetch_following(
+            &agent,
+            &format!("{}/loop", server.base),
+            &|_| Ok(()),
+            &|_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.contains("too many redirects"), "{error}");
+    }
+
+    #[test]
+    fn worker_rejects_oversize_content_length() {
+        let Some(asset) = platform_asset() else {
+            return;
+        };
+        let asset_owned = asset.to_owned();
+        let server = spawn_server(move |path, base| match path {
+            "/api" => ResponseSpec::ok(release_for(base, &asset_owned)),
+            "/download/SHA256SUMS" => {
+                ResponseSpec::ok(format!("{}  {asset_owned}\n", "0".repeat(64)))
+            }
+            _ => ResponseSpec {
+                status: 200,
+                headers: vec![(
+                    "Content-Length".to_owned(),
+                    (MAX_ASSET_BYTES + 1).to_string(),
+                )],
+                body: Vec::new(),
+            },
+        });
+        let dir = temp_dir("oversize");
+        let result = check_and_download_with(
+            &format!("{}/api", server.base),
+            asset,
+            &|_| Ok(()),
+            &|_| Ok(()),
+            &dir,
+            &mut |_| {},
+        );
+        assert!(result.is_err());
+        assert!(!dir.join("updates/99.0.0").join(asset).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_stale_removes_updates_directory() {
+        let dir = temp_dir("cleanup");
+        let updates = dir.join("updates/0.6.0");
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(updates.join("ammolite-linux-x86_64.part"), b"partial").unwrap();
+        cleanup_stale(&dir);
+        assert!(!dir.join("updates").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_worker_sends_events_and_maps_panics_to_errors() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_worker_with(ctx.clone(), tx, PathBuf::from("unused"), |_, send| {
+            send(UpdateEvent::UpToDate);
+            Ok(())
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            UpdateEvent::UpToDate
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_worker_with(ctx, tx, PathBuf::from("unused"), |_, _| {
+            panic!("boom");
+        });
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            UpdateEvent::Error(_)
+        ));
     }
 
     #[test]
