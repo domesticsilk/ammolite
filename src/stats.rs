@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 
 use crate::model::StateFile;
+use crate::timer::Mode;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatsRange {
@@ -310,6 +311,151 @@ pub const HEATMAP_WEEKS: usize = 53;
 pub const OLDER_FOCUS_LABEL: &str = "Older focus";
 pub const NO_TASK_LABEL: &str = "No task";
 pub const DELETED_TASK_LABEL: &str = "Deleted task";
+
+pub const MIX_TICKS: u32 = 48;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeMixKind {
+    Pomodoro,
+    Flowtime,
+    Countdown,
+    OlderFocus,
+}
+
+impl ModeMixKind {
+    pub const ALL: [ModeMixKind; 4] = [
+        ModeMixKind::Pomodoro,
+        ModeMixKind::Flowtime,
+        ModeMixKind::Countdown,
+        ModeMixKind::OlderFocus,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ModeMixKind::Pomodoro => "Pomodoro",
+            ModeMixKind::Flowtime => "Flowtime",
+            ModeMixKind::Countdown => "Countdown",
+            ModeMixKind::OlderFocus => OLDER_FOCUS_LABEL,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeMixSlice {
+    pub kind: ModeMixKind,
+    pub secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeMix {
+    pub slices: Vec<ModeMixSlice>,
+    pub total_secs: u64,
+}
+
+impl ModeMix {
+    pub fn top_slice(&self) -> Option<&ModeMixSlice> {
+        let mut top: Option<&ModeMixSlice> = None;
+        for slice in &self.slices {
+            match top {
+                Some(current) if slice.secs <= current.secs => {}
+                _ => top = Some(slice),
+            }
+        }
+        top
+    }
+}
+
+pub fn mode_mix(state: &StateFile, range: StatsRange, now: i64) -> ModeMix {
+    let days = range_days(range, now);
+    let in_range = |day: &str| days.as_ref().is_none_or(|set| set.contains(day));
+    let mut by_mode = [0u64; 3];
+    for session in &state.sessions {
+        if session.secs == 0 || !in_range(&session.day) {
+            continue;
+        }
+        let index = match session.mode {
+            Mode::Pomodoro => 0,
+            Mode::Flowtime => 1,
+            Mode::Countdown => 2,
+        };
+        by_mode[index] = by_mode[index].saturating_add(session.secs);
+    }
+    let legacy_secs = summarize(state, range, now).legacy_secs;
+    let mut slices = Vec::new();
+    for kind in ModeMixKind::ALL {
+        let secs = match kind {
+            ModeMixKind::Pomodoro => by_mode[0],
+            ModeMixKind::Flowtime => by_mode[1],
+            ModeMixKind::Countdown => by_mode[2],
+            ModeMixKind::OlderFocus => legacy_secs,
+        };
+        if secs > 0 {
+            slices.push(ModeMixSlice { kind, secs });
+        }
+    }
+    let total_secs = slices
+        .iter()
+        .fold(0u64, |total, slice| total.saturating_add(slice.secs));
+    ModeMix { slices, total_secs }
+}
+
+pub fn apportion_mix_ticks(secs: &[u64], total_ticks: u32) -> Vec<u32> {
+    let mut ticks = vec![0u32; secs.len()];
+    if total_ticks == 0 {
+        return ticks;
+    }
+    let total: u128 = secs.iter().fold(0u128, |sum, &slice_secs| {
+        sum.saturating_add(slice_secs as u128)
+    });
+    if total == 0 {
+        return ticks;
+    }
+    let target = total_ticks as u128;
+    let mut counts = Vec::with_capacity(secs.len());
+    let mut remainders = Vec::with_capacity(secs.len());
+    let mut ceils = Vec::with_capacity(secs.len());
+    let mut sum = 0u128;
+    for &slice_secs in secs {
+        let numerator = slice_secs as u128 * target;
+        let floor = (numerator / total) as u32;
+        remainders.push(numerator % total);
+        ceils.push(numerator.div_ceil(total) as u64);
+        let count = if slice_secs > 0 { floor.max(1) } else { 0 };
+        counts.push(count);
+        sum += count as u128;
+    }
+    while sum > target {
+        let mut donor: Option<usize> = None;
+        for (index, &count) in counts.iter().enumerate() {
+            if count > 1 && donor.is_none_or(|best| count > counts[best]) {
+                donor = Some(index);
+            }
+        }
+        let Some(donor) = donor else {
+            break;
+        };
+        counts[donor] -= 1;
+        sum -= 1;
+    }
+    while sum < target {
+        let mut best: Option<usize> = None;
+        for (index, &count) in counts.iter().enumerate() {
+            if secs[index] == 0 || count as u64 >= ceils[index] {
+                continue;
+            }
+            if best.is_none_or(|current| remainders[index] > remainders[current]) {
+                best = Some(index);
+            }
+        }
+        let Some(best) = best else {
+            break;
+        };
+        counts[best] += 1;
+        sum += 1;
+    }
+    ticks.copy_from_slice(&counts);
+    ticks
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeatCell {
@@ -1448,6 +1594,117 @@ mod tests {
         assert_eq!(all[0].label, "Alpha");
         assert_eq!(all[0].secs, 650);
         assert_eq!(all.len(), 4);
+    }
+
+    fn mode_session(day: &str, secs: u64, mode: Mode) -> FocusSession {
+        let mut session = session(day, secs, &[]);
+        session.mode = mode;
+        session
+    }
+
+    #[test]
+    fn mode_mix_groups_fixed_order_ties_and_legacy() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile::default();
+        state.day_log.insert("2026-01-03".into(), 1500);
+        state.sessions = vec![
+            mode_session("2026-01-03", 600, Mode::Flowtime),
+            mode_session("2026-01-03", 600, Mode::Pomodoro),
+            mode_session("2026-01-03", 0, Mode::Countdown),
+            mode_session("2026-01-02", 900, Mode::Pomodoro),
+        ];
+        let mix = mode_mix(&state, StatsRange::Today, now);
+        assert_eq!(
+            mix.slices,
+            vec![
+                ModeMixSlice {
+                    kind: ModeMixKind::Pomodoro,
+                    secs: 600
+                },
+                ModeMixSlice {
+                    kind: ModeMixKind::Flowtime,
+                    secs: 600
+                },
+                ModeMixSlice {
+                    kind: ModeMixKind::OlderFocus,
+                    secs: 300
+                },
+            ]
+        );
+        assert_eq!(mix.total_secs, 1500);
+        assert_eq!(
+            mix.top_slice().map(|slice| slice.kind),
+            Some(ModeMixKind::Pomodoro)
+        );
+        let seven = mode_mix(&state, StatsRange::SevenDays, now);
+        assert_eq!(
+            seven.slices[0],
+            ModeMixSlice {
+                kind: ModeMixKind::Pomodoro,
+                secs: 1500
+            }
+        );
+        assert!(seven
+            .slices
+            .iter()
+            .all(|slice| slice.kind != ModeMixKind::Countdown));
+    }
+
+    #[test]
+    fn mode_mix_empty_legacy_only_and_saturation() {
+        let now = local_ts(2026, 1, 3);
+        let empty = mode_mix(&StateFile::default(), StatsRange::AllTime, now);
+        assert!(empty.slices.is_empty());
+        assert_eq!(empty.total_secs, 0);
+        assert_eq!(empty.top_slice(), None);
+
+        let mut legacy = StateFile::default();
+        legacy.day_log.insert("2026-01-03".into(), 3600);
+        assert_eq!(
+            mode_mix(&legacy, StatsRange::Today, now).slices,
+            vec![ModeMixSlice {
+                kind: ModeMixKind::OlderFocus,
+                secs: 3600
+            }]
+        );
+
+        let mut big = StateFile::default();
+        big.day_log.insert("2026-01-03".into(), u64::MAX);
+        big.sessions = vec![
+            mode_session("2026-01-03", u64::MAX, Mode::Pomodoro),
+            mode_session("2026-01-03", u64::MAX, Mode::Pomodoro),
+        ];
+        let mix = mode_mix(&big, StatsRange::Today, now);
+        assert_eq!(
+            mix.slices,
+            vec![ModeMixSlice {
+                kind: ModeMixKind::Pomodoro,
+                secs: u64::MAX
+            }]
+        );
+        assert_eq!(mix.total_secs, u64::MAX);
+    }
+
+    #[test]
+    fn apportion_mix_ticks_keeps_positive_slices_and_sums_to_48() {
+        assert_eq!(apportion_mix_ticks(&[], 48), Vec::<u32>::new());
+        assert_eq!(apportion_mix_ticks(&[0, 0], 48), vec![0, 0]);
+        assert_eq!(apportion_mix_ticks(&[120], 48), vec![48]);
+        assert_eq!(apportion_mix_ticks(&[50, 25, 25], 48), vec![24, 12, 12]);
+        assert_eq!(apportion_mix_ticks(&[0, 1], 48), vec![0, 48]);
+        assert_eq!(apportion_mix_ticks(&[1, 1, 1, 2], 48), vec![10, 10, 9, 19]);
+        assert_eq!(apportion_mix_ticks(&[u64::MAX, 1], 48), vec![47, 1]);
+        assert_eq!(apportion_mix_ticks(&[4_000_000, 1, 1], 48), vec![46, 1, 1]);
+        assert_eq!(apportion_mix_ticks(&[1, 2, 3], 12), vec![2, 4, 6]);
+        for secs in [vec![u64::MAX, 1], vec![4_000_000, 1, 1], vec![1, 1, 1, 2]] {
+            let ticks = apportion_mix_ticks(&secs, 48);
+            assert_eq!(ticks.iter().sum::<u32>(), 48, "{secs:?} -> {ticks:?}");
+            for (index, &secs) in secs.iter().enumerate() {
+                if secs > 0 {
+                    assert!(ticks[index] >= 1, "{secs:?} -> {ticks:?}");
+                }
+            }
+        }
     }
 }
 
