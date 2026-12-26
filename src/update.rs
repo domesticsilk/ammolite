@@ -1,0 +1,475 @@
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const RELEASES_API: &str = "https://api.github.com/repos/domesticsilk/ammolite/releases/latest";
+pub const DOWNLOAD_PREFIX: &str = "https://github.com/domesticsilk/ammolite/releases/download/";
+pub const CHECKSUM_ASSET: &str = "SHA256SUMS";
+pub const MAX_ASSET_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_REDIRECTS: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Ready {
+        version: String,
+        path: PathBuf,
+    },
+    Error(String),
+}
+
+impl UpdateState {
+    pub fn status_text(&self) -> String {
+        match self {
+            UpdateState::Idle => "Not checked yet.".to_owned(),
+            UpdateState::Checking => "Checking...".to_owned(),
+            UpdateState::UpToDate => "Up to date".to_owned(),
+            UpdateState::Downloading {
+                version,
+                downloaded,
+                total,
+            } => match total {
+                Some(total) if *total > 0 => {
+                    let pct = (downloaded.saturating_mul(100) / total).min(100);
+                    format!("Downloading Ammolite {version}... {pct}%")
+                }
+                _ => format!("Downloading Ammolite {version}..."),
+            },
+            UpdateState::Ready { version, .. } => {
+                format!("Ammolite {version} is ready to install.")
+            }
+            UpdateState::Error(message) => message.clone(),
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            UpdateState::Checking | UpdateState::Downloading { .. }
+        )
+    }
+
+    pub fn ready(&self) -> Option<(&str, &Path)> {
+        match self {
+            UpdateState::Ready { version, path } => Some((version, path)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateEvent {
+    UpToDate,
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Ready {
+        version: String,
+        path: PathBuf,
+    },
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub asset_url: String,
+    pub checksum_url: String,
+}
+
+#[derive(Deserialize)]
+struct ReleaseJson {
+    tag_name: String,
+    assets: Vec<ReleaseAssetJson>,
+}
+
+#[derive(Deserialize)]
+struct ReleaseAssetJson {
+    name: String,
+    browser_download_url: String,
+}
+
+pub fn parse_version(tag: &str) -> Result<(u64, u64, u64), String> {
+    let raw = tag.strip_prefix('v').unwrap_or(tag);
+    let mut parts = raw.split('.');
+    let (Some(major), Some(minor), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!("Release tag {tag} is not a version."));
+    };
+    let parse = |part: &str| -> Result<u64, String> {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!("Release tag {tag} is not a version."));
+        }
+        part.parse::<u64>()
+            .map_err(|_| format!("Release tag {tag} is not a version."))
+    };
+    Ok((parse(major)?, parse(minor)?, parse(patch)?))
+}
+
+pub fn is_newer(tag: &str, current: &str) -> Result<bool, String> {
+    Ok(parse_version(tag)? > parse_version(current)?)
+}
+
+pub fn platform_asset() -> Option<&'static str> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some("ammolite-linux-x86_64")
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some("ammolite-windows-x86_64.exe")
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    {
+        None
+    }
+}
+
+pub fn validate_url(url: &str) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| format!("Update URL is not HTTPS: {url}"))?;
+    if rest
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("Update URL contains invalid characters.".to_owned());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("Update URL has no host.".to_owned());
+    }
+    if authority.contains('@') {
+        return Err("Update URL must not contain credentials.".to_owned());
+    }
+    if authority.contains(':') {
+        return Err("Update URL must not include a port or IP literal.".to_owned());
+    }
+    let host = authority.to_ascii_lowercase();
+    if host
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return Err("Update URL must not use an IP address.".to_owned());
+    }
+    if host == "github.com" || host.ends_with(".githubusercontent.com") {
+        Ok(())
+    } else {
+        Err(format!("Update URL host is not allowed: {host}"))
+    }
+}
+
+pub fn validate_download_url(url: &str) -> Result<(), String> {
+    if !url.starts_with(DOWNLOAD_PREFIX) {
+        return Err("Update URL is not a GitHub release download.".to_owned());
+    }
+    validate_url(url)
+}
+
+pub fn parse_checksum(text: &str, asset: &str) -> Result<String, String> {
+    let mut found: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        if fields.len() < 2 || fields[1] != asset {
+            continue;
+        }
+        if fields.len() != 2 {
+            return Err("Checksum line has extra fields.".to_owned());
+        }
+        let digest = fields[0];
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Checksum digest is not 64 hex characters.".to_owned());
+        }
+        if found.is_some() {
+            return Err("Checksum file has more than one entry for the update.".to_owned());
+        }
+        found = Some(digest.to_ascii_lowercase());
+    }
+    found.ok_or_else(|| "Checksum file has no entry for the update.".to_owned())
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn parse_release_for(
+    json: &str,
+    asset: &str,
+    validate: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<ReleaseInfo, String> {
+    let release: ReleaseJson = serde_json::from_str(json)
+        .map_err(|err| format!("GitHub release data could not be read: {err}"))?;
+    let (major, minor, patch) = parse_version(&release.tag_name)?;
+    let version = format!("{major}.{minor}.{patch}");
+    let mut asset_url = None;
+    let mut checksum_url = None;
+    for entry in &release.assets {
+        if entry.name == asset {
+            if asset_url.is_some() {
+                return Err("GitHub release lists the update asset more than once.".to_owned());
+            }
+            validate(&entry.browser_download_url)?;
+            asset_url = Some(entry.browser_download_url.clone());
+        } else if entry.name == CHECKSUM_ASSET {
+            if checksum_url.is_some() {
+                return Err("GitHub release lists SHA256SUMS more than once.".to_owned());
+            }
+            validate(&entry.browser_download_url)?;
+            checksum_url = Some(entry.browser_download_url.clone());
+        }
+    }
+    let asset_url = asset_url.ok_or_else(|| format!("GitHub release has no {asset} asset."))?;
+    let checksum_url =
+        checksum_url.ok_or_else(|| "GitHub release has no SHA256SUMS asset.".to_owned())?;
+    Ok(ReleaseInfo {
+        version,
+        asset_url,
+        checksum_url,
+    })
+}
+
+pub fn parse_release(json: &str) -> Result<ReleaseInfo, String> {
+    let asset = platform_asset()
+        .ok_or_else(|| "In-app updates are not supported on this platform.".to_owned())?;
+    parse_release_for(json, asset, &validate_download_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_version_accepts_three_numeric_components() {
+        assert_eq!(parse_version("v1.2.3"), Ok((1, 2, 3)));
+        assert_eq!(parse_version("1.2.3"), Ok((1, 2, 3)));
+        assert_eq!(parse_version("v0.10.0"), Ok((0, 10, 0)));
+    }
+
+    #[test]
+    fn parse_version_rejects_malformed_tags() {
+        for tag in [
+            "",
+            "v",
+            "v1",
+            "v1.2",
+            "v1.2.3.4",
+            "v1.2.x",
+            "v1.2.3-beta",
+            "vv1.2.3",
+        ] {
+            assert!(parse_version(tag).is_err(), "expected error for {tag:?}");
+        }
+    }
+
+    #[test]
+    fn is_newer_compares_numerically() {
+        assert_eq!(is_newer("v0.6.0", "0.5.0"), Ok(true));
+        assert_eq!(is_newer("0.10.0", "0.9.9"), Ok(true));
+        assert_eq!(is_newer("v0.5.0", "0.5.0"), Ok(false));
+        assert_eq!(is_newer("v0.4.9", "0.5.0"), Ok(false));
+        assert!(is_newer("nightly", "0.5.0").is_err());
+    }
+
+    #[test]
+    fn validate_url_allows_only_github_https_hosts() {
+        for url in [
+            "https://github.com/domesticsilk/ammolite/releases/download/v0.6.0/ammolite-linux-x86_64",
+            "https://objects.githubusercontent.com/github-production-release-asset/file",
+            "https://release-assets.githubusercontent.com/path",
+        ] {
+            assert_eq!(validate_url(url), Ok(()), "{url}");
+        }
+        for url in [
+            "http://github.com/domesticsilk/ammolite",
+            "https://user:pass@github.com/domesticsilk/ammolite",
+            "https://127.0.0.1/file",
+            "https://[::1]/file",
+            "https://github.com:443/file",
+            "https://evilgithub.com/file",
+            "https://github.com.evil.com/file",
+            "https://githubusercontent.com/file",
+            "https://api.github.com/repos/domesticsilk/ammolite/releases/latest",
+            "https://github.com/file with space",
+        ] {
+            assert!(validate_url(url).is_err(), "expected rejection for {url:?}");
+        }
+    }
+
+    #[test]
+    fn validate_download_url_requires_release_prefix() {
+        let ok = "https://github.com/domesticsilk/ammolite/releases/download/v0.6.0/ammolite-linux-x86_64";
+        assert_eq!(validate_download_url(ok), Ok(()));
+        for url in [
+            "https://github.com/domesticsilk/ammolite/releases/latest/download/ammolite-linux-x86_64",
+            "https://github.com/other/ammolite/releases/download/v0.6.0/ammolite-linux-x86_64",
+            "https://objects.githubusercontent.com/file",
+        ] {
+            assert!(validate_download_url(url).is_err(), "expected rejection for {url:?}");
+        }
+    }
+
+    #[test]
+    fn parse_checksum_requires_one_exact_asset_line() {
+        let digest = "a".repeat(64);
+        let text = format!(
+            "{digest}  ammolite-linux-x86_64\n{}  SHA256SUMS\n",
+            "b".repeat(64)
+        );
+        assert_eq!(
+            parse_checksum(&text, "ammolite-linux-x86_64"),
+            Ok(digest.clone())
+        );
+        let upper = format!("{}  ammolite-linux-x86_64\r\n", "A".repeat(64));
+        assert_eq!(parse_checksum(&upper, "ammolite-linux-x86_64"), Ok(digest));
+    }
+
+    #[test]
+    fn parse_checksum_rejects_missing_duplicate_or_malformed_lines() {
+        let digest = "a".repeat(64);
+        assert!(parse_checksum("", "ammolite-linux-x86_64").is_err());
+        assert!(parse_checksum(&format!("{digest}  other\n"), "ammolite-linux-x86_64").is_err());
+        assert!(parse_checksum(
+            &format!("{digest}  ammolite-linux-x86_64\n{digest}  ammolite-linux-x86_64\n"),
+            "ammolite-linux-x86_64"
+        )
+        .is_err());
+        assert!(parse_checksum("abc  ammolite-linux-x86_64\n", "ammolite-linux-x86_64").is_err());
+        assert!(parse_checksum(
+            &format!("{}  ammolite-linux-x86_64\n", "z".repeat(64)),
+            "ammolite-linux-x86_64"
+        )
+        .is_err());
+        assert!(parse_checksum(
+            &format!("{digest} ammolite-linux-x86_64 extra\n"),
+            "ammolite-linux-x86_64"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_digest() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    fn release_json(tag: &str, asset: &str, checksum: bool) -> String {
+        let base = "https://github.com/domesticsilk/ammolite/releases/download/v9.9.9";
+        let mut assets = vec![format!(
+            r#"{{"name":"{asset}","browser_download_url":"{base}/{asset}"}}"#
+        )];
+        if checksum {
+            assets.push(format!(
+                r#"{{"name":"SHA256SUMS","browser_download_url":"{base}/SHA256SUMS"}}"#
+            ));
+        }
+        format!(r#"{{"tag_name":"{tag}","assets":[{}]}}"#, assets.join(","))
+    }
+
+    #[test]
+    fn parse_release_picks_platform_asset_and_checksum() {
+        for asset in ["ammolite-linux-x86_64", "ammolite-windows-x86_64.exe"] {
+            let info = parse_release_for(
+                &release_json("v9.9.9", asset, true),
+                asset,
+                &validate_download_url,
+            )
+            .unwrap();
+            assert_eq!(info.version, "9.9.9");
+            assert!(info.asset_url.ends_with(asset));
+            assert!(info.checksum_url.ends_with("SHA256SUMS"));
+        }
+    }
+
+    #[test]
+    fn parse_release_rejects_missing_duplicate_or_invalid_entries() {
+        let asset = "ammolite-linux-x86_64";
+        assert!(parse_release_for(
+            &release_json("v9.9.9", asset, false),
+            asset,
+            &validate_download_url
+        )
+        .is_err());
+        assert!(parse_release_for(
+            &release_json("v9.9.9", "other", true),
+            asset,
+            &validate_download_url
+        )
+        .is_err());
+        assert!(parse_release_for(
+            &release_json("nightly", asset, true),
+            asset,
+            &validate_download_url
+        )
+        .is_err());
+        let duplicate = format!(
+            r#"{{"tag_name":"v9.9.9","assets":[{{"name":"{asset}","browser_download_url":"https://github.com/domesticsilk/ammolite/releases/download/v9.9.9/{asset}"}},{{"name":"{asset}","browser_download_url":"https://github.com/domesticsilk/ammolite/releases/download/v9.9.9/{asset}"}},{{"name":"SHA256SUMS","browser_download_url":"https://github.com/domesticsilk/ammolite/releases/download/v9.9.9/SHA256SUMS"}}]}}"#
+        );
+        assert!(parse_release_for(&duplicate, asset, &validate_download_url).is_err());
+        let bad_url = format!(
+            r#"{{"tag_name":"v9.9.9","assets":[{{"name":"{asset}","browser_download_url":"https://evil.example/{asset}"}},{{"name":"SHA256SUMS","browser_download_url":"https://github.com/domesticsilk/ammolite/releases/download/v9.9.9/SHA256SUMS"}}]}}"#
+        );
+        assert!(parse_release_for(&bad_url, asset, &validate_download_url).is_err());
+        assert!(parse_release_for("not json", asset, &validate_download_url).is_err());
+    }
+
+    #[test]
+    fn status_text_covers_every_state() {
+        assert_eq!(UpdateState::Idle.status_text(), "Not checked yet.");
+        assert_eq!(UpdateState::Checking.status_text(), "Checking...");
+        assert_eq!(UpdateState::UpToDate.status_text(), "Up to date");
+        assert_eq!(
+            UpdateState::Downloading {
+                version: "0.6.0".to_owned(),
+                downloaded: 45,
+                total: Some(100),
+            }
+            .status_text(),
+            "Downloading Ammolite 0.6.0... 45%"
+        );
+        assert_eq!(
+            UpdateState::Downloading {
+                version: "0.6.0".to_owned(),
+                downloaded: 45,
+                total: None,
+            }
+            .status_text(),
+            "Downloading Ammolite 0.6.0..."
+        );
+        assert_eq!(
+            UpdateState::Ready {
+                version: "0.6.0".to_owned(),
+                path: std::path::PathBuf::from("/tmp/update"),
+            }
+            .status_text(),
+            "Ammolite 0.6.0 is ready to install."
+        );
+        assert_eq!(
+            UpdateState::Error("Network unavailable.".to_owned()).status_text(),
+            "Network unavailable."
+        );
+    }
+}
