@@ -564,6 +564,13 @@ fn top_task_fraction(secs: u64, max_secs: u64) -> f32 {
     (secs as f32 / max_secs as f32).clamp(0.0, 1.0)
 }
 
+fn highlights_use_grid(width: f32, value_widths: &[f32; 4]) -> bool {
+    width >= 360.0
+        && value_widths
+            .iter()
+            .all(|&value| value <= (width - 16.0) / 2.0 - 8.0)
+}
+
 fn highlights_block(
     ui: &mut Ui,
     range: StatsRange,
@@ -579,35 +586,140 @@ fn highlights_block(
             .color(p.ink),
     ));
     ui.add_space(6.0);
-    // (label, value, muted, mono, larger)
-    let mut rows: Vec<(&'static str, String, bool, bool, bool)> = Vec::new();
     if let (Some(label), Some(previous)) = (comparison_label(range), highlights.previous_secs) {
         let (value, muted) = comparison_value(current_secs, previous);
-        rows.push((label, value, muted, !muted, false));
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
+        let painter = ui.painter();
+        painter.text(
+            Pos2::new(rect.left(), rect.top() + 10.0),
+            Align2::LEFT_CENTER,
+            label,
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+        let (value_font, value_color) = if muted {
+            (font(Weight::Medium, 12.5), p.ink_muted)
+        } else {
+            (mono(Weight::Semibold, 24.0), p.ink)
+        };
+        painter.text(
+            Pos2::new(rect.left(), rect.top() + 40.0),
+            Align2::LEFT_CENTER,
+            &value,
+            value_font,
+            value_color,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), rect.bottom() - 0.5),
+                Pos2::new(rect.right(), rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, p.line),
+        );
+        response
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{label}, {value}")));
     }
+    let value_style = |muted: bool, mono_value: bool, larger: bool| {
+        let value_font = if mono_value && !muted {
+            mono(Weight::Medium, 12.5)
+        } else {
+            font(Weight::Medium, if larger && !muted { 13.5 } else { 12.5 })
+        };
+        (value_font, if muted { p.ink_muted } else { p.ink })
+    };
     let (best, best_muted) = best_day_value(highlights.best_day.as_ref(), today);
-    rows.push(("Best day", best, best_muted, false, !best_muted));
-    if highlights.active_days > 0 {
-        rows.push((
-            "Daily average",
-            timer::fmt_total(highlights.average_secs),
+    let (average, average_muted, average_mono) = if highlights.active_days > 0 {
+        (timer::fmt_total(highlights.average_secs), false, true)
+    } else {
+        ("None yet".to_owned(), true, false)
+    };
+    let (streak, streak_muted) = streak_value(highlights.current_streak, highlights.longest_streak);
+    // (label, value, muted, mono, larger)
+    let metrics: [(&'static str, String, bool, bool, bool); 4] = [
+        ("Best day", best, best_muted, false, !best_muted),
+        ("Daily average", average, average_muted, average_mono, false),
+        ("Streak", streak, streak_muted, false, !streak_muted),
+        (
+            "Pomodoros",
+            highlights.pomodoros.to_string(),
             false,
             true,
             false,
-        ));
-    } else {
-        rows.push(("Daily average", "None yet".to_owned(), true, false, false));
+        ),
+    ];
+    let widths: [f32; 4] = std::array::from_fn(|i| {
+        let (_, value, muted, mono_value, larger) = &metrics[i];
+        let (value_font, value_color) = value_style(*muted, *mono_value, *larger);
+        ui.painter()
+            .layout_no_wrap(value.clone(), value_font, value_color)
+            .size()
+            .x
+    });
+    if highlights_use_grid(width, &widths) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::hover());
+        let cell_width = (width - 16.0) / 2.0;
+        for (i, (label, value, muted, mono_value, larger)) in metrics.iter().enumerate() {
+            let col = i % 2;
+            let row = i / 2;
+            let row_top = rect.top() + row as f32 * 48.0;
+            let content_x = if col == 0 {
+                rect.left() + 4.0
+            } else {
+                rect.left() + cell_width + 16.0 + 4.0
+            };
+            let (value_font, value_color) = value_style(*muted, *mono_value, *larger);
+            let painter = ui.painter();
+            painter.text(
+                Pos2::new(content_x, row_top + 13.0),
+                Align2::LEFT_CENTER,
+                *label,
+                font(Weight::Medium, 12.5),
+                p.ink_muted,
+            );
+            painter.text(
+                Pos2::new(content_x, row_top + 31.0),
+                Align2::LEFT_CENTER,
+                value.as_str(),
+                value_font,
+                value_color,
+            );
+            let cell_rect = if col == 0 {
+                Rect::from_min_max(
+                    Pos2::new(rect.left(), row_top),
+                    Pos2::new(rect.left() + cell_width, row_top + 48.0),
+                )
+            } else {
+                Rect::from_min_max(
+                    Pos2::new(rect.left() + cell_width + 16.0, row_top),
+                    Pos2::new(rect.right(), row_top + 48.0),
+                )
+            };
+            let response = ui.interact(
+                cell_rect,
+                ui.scope_id().with(("highlights-grid-cell", i)),
+                Sense::hover(),
+            );
+            response.widget_info(|| {
+                WidgetInfo::labeled(Role::Label, true, format!("{label}, {value}"))
+            });
+        }
+        let painter = ui.painter();
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + cell_width + 8.0, rect.top()),
+                Pos2::new(rect.left() + cell_width + 8.0, rect.bottom()),
+            ],
+            Stroke::new(1.0, p.line),
+        );
+        for y in [rect.top() + 47.5, rect.top() + 95.5] {
+            painter.line_segment(
+                [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                Stroke::new(1.0, p.line),
+            );
+        }
+        return;
     }
-    let (streak, streak_muted) = streak_value(highlights.current_streak, highlights.longest_streak);
-    rows.push(("Streak", streak, streak_muted, false, !streak_muted));
-    rows.push((
-        "Pomodoros",
-        highlights.pomodoros.to_string(),
-        false,
-        true,
-        false,
-    ));
-    for (label, value, muted, mono_value, larger) in rows {
+    for (label, value, muted, mono_value, larger) in metrics {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
         let painter = ui.painter();
         painter.text(
@@ -617,12 +729,7 @@ fn highlights_block(
             font(Weight::Medium, 12.5),
             p.ink_muted,
         );
-        let value_font = if mono_value && !muted {
-            mono(Weight::Medium, 12.5)
-        } else {
-            font(Weight::Medium, if larger { 13.5 } else { 12.5 })
-        };
-        let value_color = if muted { p.ink_muted } else { p.ink };
+        let (value_font, value_color) = value_style(muted, mono_value, larger);
         painter.text(
             Pos2::new(rect.right(), rect.center().y),
             Align2::RIGHT_CENTER,
@@ -2391,12 +2498,13 @@ mod tests {
     use super::{
         active_days_label, best_day_value, bucket_label, comparison_label, comparison_value,
         empty_week_note, goal_a11y_label, goal_cell_fill, goal_cell_rect, heat_cell_at, heat_fill,
-        heat_layout, heatmap_a11y_label, mix_a11y_label, mix_layout, mix_percent, mix_tick_style,
-        mix_tooltip, next_month_label_x, notes, range_reveal_at, session_axis_center_fits,
-        session_count_label, session_row_a11y, session_span_x, streak_value, top_task_fraction,
-        tower_color, tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
-        tower_width_for, truncate_legend_label, weekday_a11y_label, weekday_bar_height,
-        weekday_column_width, weekday_duration_fits, weekday_leading_index, MixLayout,
+        heat_layout, heatmap_a11y_label, highlights_use_grid, local_today, mix_a11y_label,
+        mix_layout, mix_percent, mix_tick_style, mix_tooltip, next_month_label_x, notes,
+        range_reveal_at, session_axis_center_fits, session_count_label, session_row_a11y,
+        session_span_x, streak_value, top_task_fraction, tower_color, tower_day_a11y_label,
+        tower_day_tooltip, tower_label_fits, tower_plot_height, tower_width_for,
+        truncate_legend_label, weekday_a11y_label, weekday_bar_height, weekday_column_width,
+        weekday_duration_fits, weekday_leading_index, MixLayout,
     };
     use crate::app::App;
     use crate::model::{FocusSession, StateFile, Store, Theme};
@@ -3371,6 +3479,79 @@ mod tests {
         }
         assert_eq!(count_cells(p.rest, &reached), 12);
         assert_eq!(count_cells(p.accent, &reached), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn highlights_grid_requires_width_and_fitting_values() {
+        assert!(!highlights_use_grid(359.9, &[50.0; 4]));
+        assert!(highlights_use_grid(360.0, &[50.0; 4]));
+        assert!(highlights_use_grid(360.0, &[164.0; 4]));
+        assert!(!highlights_use_grid(360.0, &[164.1, 0.0, 0.0, 0.0]));
+        assert!(highlights_use_grid(560.0, &[264.0; 4]));
+        assert!(!highlights_use_grid(560.0, &[264.1, 0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn highlights_block_uses_grid_at_390_and_rows_at_320() {
+        let now = local_ts(2026, 1, 3);
+        let (mut app, root) = text_app("highlights-layout", now);
+        app.state.day_log.insert("2026-01-03".into(), 3600);
+        app.state.day_log.insert("2026-01-02".into(), 3000);
+        let render = |width: f32| {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            motion::set_reduced(&ctx, true);
+            let p = palette(app.state.settings.theme);
+            let summary = stats::summarize(&app.state, StatsRange::Today, now);
+            let highlights = stats::highlights(&app.state, StatsRange::Today, now);
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                    egui::Area::new(egui::Id::unique("highlights-test")).show(ctx, |ui| {
+                        ui.set_width(width);
+                        super::highlights_block(
+                            ui,
+                            StatsRange::Today,
+                            summary.general_secs,
+                            &highlights,
+                            local_today(now),
+                            width,
+                            &p,
+                        );
+                    });
+                });
+                texts = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
+                        _ => None,
+                    })
+                    .collect();
+                output.drop_without_applying_deltas();
+            }
+            texts
+        };
+        let grid = render(390.0);
+        let best = grid.iter().find(|(text, _)| text == "Best day").unwrap().1;
+        let average = grid
+            .iter()
+            .find(|(text, _)| text == "Daily average")
+            .unwrap()
+            .1;
+        assert!((best.y - average.y).abs() < 0.01, "{best:?} {average:?}");
+        assert!(average.x > best.x + 100.0, "{best:?} {average:?}");
+
+        let rows = render(320.0);
+        let best = rows.iter().find(|(text, _)| text == "Best day").unwrap().1;
+        let average = rows
+            .iter()
+            .find(|(text, _)| text == "Daily average")
+            .unwrap()
+            .1;
+        assert!(average.y > best.y, "{best:?} {average:?}");
+        assert!((average.x - best.x).abs() < 0.01, "{best:?} {average:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 }
