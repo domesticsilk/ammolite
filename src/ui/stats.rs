@@ -312,6 +312,33 @@ fn general_block(ui: &mut Ui, summary: &StatsSummary, width: f32, p: &Palette) {
     ));
 }
 
+fn goal_cell_fill(fraction: f32, index: usize) -> f32 {
+    (fraction * 12.0 - index as f32).clamp(0.0, 1.0)
+}
+
+fn goal_cell_rect(track: Rect, index: usize) -> Rect {
+    let cell_width = ((track.width() - 22.0) / 12.0).max(0.0);
+    let left = track.left() + index as f32 * (cell_width + 2.0);
+    Rect::from_min_size(Pos2::new(left, track.top()), Vec2::new(cell_width, 8.0))
+}
+
+fn goal_a11y_label(reached: bool, today_secs: u64, goal_secs: u64, percent: u32) -> String {
+    if reached {
+        format!(
+            "Daily goal reached, {} of {}",
+            timer::fmt_total(today_secs),
+            timer::fmt_total(goal_secs)
+        )
+    } else {
+        format!(
+            "Daily goal, {} of {}, {percent}%, {} to go",
+            timer::fmt_total(today_secs),
+            timer::fmt_total(goal_secs),
+            timer::fmt_total(goal_secs - today_secs)
+        )
+    }
+}
+
 fn goal_block(ui: &mut Ui, app: &App, now: i64, width: f32, p: &Palette) {
     let goal_secs = app.state.settings.daily_goal_mins as u64 * 60;
     let today_secs = app.state.day_log.get(&today_key(now)).copied().unwrap_or(0);
@@ -349,25 +376,16 @@ fn goal_block(ui: &mut Ui, app: &App, now: i64, width: f32, p: &Palette) {
     ui.add_space(8.0);
     let (track, track_response) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(track, 1.0, p.line);
-    if fraction > 0.0 {
-        let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * fraction, 8.0));
-        painter.rect_filled(fill, 1.0, if reached { p.rest } else { p.accent });
+    for index in 0..12 {
+        let cell = goal_cell_rect(track, index);
+        painter.rect_filled(cell, 1.0, p.line);
+        let fill = goal_cell_fill(fraction, index);
+        if fill > 0.0 {
+            let filled = Rect::from_min_size(cell.min, Vec2::new(cell.width() * fill, 8.0));
+            painter.rect_filled(filled, 1.0, if reached { p.rest } else { p.accent });
+        }
     }
-    let a11y = if reached {
-        format!(
-            "Daily goal reached, {} of {}",
-            timer::fmt_total(today_secs),
-            timer::fmt_total(goal_secs)
-        )
-    } else {
-        format!(
-            "Daily goal, {} of {}, {percent}%, {} to go",
-            timer::fmt_total(today_secs),
-            timer::fmt_total(goal_secs),
-            timer::fmt_total(goal_secs - today_secs)
-        )
-    };
+    let a11y = goal_a11y_label(reached, today_secs, goal_secs, percent);
     track_response.widget_info(|| WidgetInfo::labeled(Role::Label, true, a11y.clone()));
 
     ui.add_space(8.0);
@@ -2372,13 +2390,13 @@ fn inline_session_edit(ui: &mut Ui, app: &mut App, now: i64, rect: Rect, p: &Pal
 mod tests {
     use super::{
         active_days_label, best_day_value, bucket_label, comparison_label, comparison_value,
-        empty_week_note, heat_cell_at, heat_fill, heat_layout, heatmap_a11y_label, mix_a11y_label,
-        mix_layout, mix_percent, mix_tick_style, mix_tooltip, next_month_label_x, notes,
-        range_reveal_at, session_axis_center_fits, session_count_label, session_row_a11y,
-        session_span_x, streak_value, top_task_fraction, tower_color, tower_day_a11y_label,
-        tower_day_tooltip, tower_label_fits, tower_plot_height, tower_width_for,
-        truncate_legend_label, weekday_a11y_label, weekday_bar_height, weekday_column_width,
-        weekday_duration_fits, weekday_leading_index, MixLayout,
+        empty_week_note, goal_a11y_label, goal_cell_fill, goal_cell_rect, heat_cell_at, heat_fill,
+        heat_layout, heatmap_a11y_label, mix_a11y_label, mix_layout, mix_percent, mix_tick_style,
+        mix_tooltip, next_month_label_x, notes, range_reveal_at, session_axis_center_fits,
+        session_count_label, session_row_a11y, session_span_x, streak_value, top_task_fraction,
+        tower_color, tower_day_a11y_label, tower_day_tooltip, tower_label_fits, tower_plot_height,
+        tower_width_for, truncate_legend_label, weekday_a11y_label, weekday_bar_height,
+        weekday_column_width, weekday_duration_fits, weekday_leading_index, MixLayout,
     };
     use crate::app::App;
     use crate::model::{FocusSession, StateFile, Store, Theme};
@@ -2390,7 +2408,7 @@ mod tests {
     use crate::theme::{contrast, palette};
     use crate::timer::Mode;
     use chrono::NaiveDate;
-    use egui::Pos2;
+    use egui::{Pos2, Rect, Vec2};
 
     fn summary(rows: Vec<TagRow>, overlap: bool, legacy: bool) -> StatsSummary {
         StatsSummary {
@@ -3230,6 +3248,129 @@ mod tests {
                 "missing {expected:?} in {full:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn goal_cells_graduate_and_preserve_accessibility_text() {
+        assert_eq!(
+            (0..12)
+                .map(|index| goal_cell_fill(0.0, index))
+                .collect::<Vec<_>>(),
+            vec![0.0; 12]
+        );
+        assert_eq!(
+            (0..12)
+                .map(|index| goal_cell_fill(0.5, index))
+                .collect::<Vec<_>>(),
+            vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        let tiny = goal_cell_fill(0.5 / 12.0, 0);
+        assert!((tiny - 0.5).abs() < 1e-6, "{tiny}");
+        assert_eq!(goal_cell_fill(1.0, 11), 1.0);
+        assert_eq!(goal_cell_fill(1.2, 0), 1.0);
+        assert_eq!(goal_cell_fill(0.5, 12), 0.0);
+        assert_eq!(
+            goal_a11y_label(false, 1800, 3600, 50),
+            "Daily goal, 30m of 1h 00m, 50%, 30m to go"
+        );
+        assert_eq!(
+            goal_a11y_label(true, 3600, 3600, 100),
+            "Daily goal reached, 1h 00m of 1h 00m"
+        );
+        for width in [320.0, 390.0, 560.0] {
+            let track = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 8.0));
+            let cell_width = (width - 22.0) / 12.0;
+            for index in 0..12 {
+                let cell = goal_cell_rect(track, index);
+                assert!((cell.width() - cell_width).abs() < 1e-4);
+                assert!((cell.left() - index as f32 * (cell_width + 2.0)).abs() < 1e-4);
+                assert_eq!(cell.height(), 8.0);
+            }
+            assert!((goal_cell_rect(track, 11).right() - width).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn goal_block_draws_twelve_cells_and_preserves_copy() {
+        let now = local_ts(2026, 1, 3);
+        let (mut app, root) = text_app("goal", now);
+        app.state.settings.daily_goal_mins = 60;
+        let key = crate::model::today_key(now);
+        app.state.day_log.insert(key.clone(), 1800);
+        let p = palette(app.state.settings.theme);
+        let cell_width = (320.0 - 22.0) / 12.0;
+        let render = |app: &App| {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                    egui::Area::new(egui::Id::unique("goal-test"))
+                        .fade_in(false)
+                        .show(ctx, |ui| {
+                            ui.set_width(320.0);
+                            super::goal_block(ui, app, now, 320.0, &p);
+                        });
+                });
+                shapes = output
+                    .shapes
+                    .iter()
+                    .map(|clipped| clipped.shape.clone())
+                    .collect();
+                output.drop_without_applying_deltas();
+            }
+            shapes
+        };
+        let shapes = render(&app);
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(_) => None,
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Daily goal", "50%", "30m of 1h 00m", "30m to go"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "missing {expected:?} in {texts:?}"
+            );
+        }
+        let count_cells = |fill: egui::Color32, shapes: &[egui::Shape]| {
+            shapes
+                .iter()
+                .filter(|shape| match shape {
+                    egui::Shape::Rect(rect) => {
+                        rect.fill == fill
+                            && (rect.rect.width() - cell_width).abs() < 1e-3
+                            && (rect.rect.height() - 8.0).abs() < 1e-4
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!(count_cells(p.line, &shapes), 12);
+        assert_eq!(count_cells(p.accent, &shapes), 6);
+        assert_eq!(count_cells(p.rest, &shapes), 0);
+
+        app.state.day_log.insert(key, 3600);
+        let reached = render(&app);
+        let texts: Vec<_> = reached
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Goal reached", "On target", "1h 00m of 1h 00m"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "missing {expected:?} in {texts:?}"
+            );
+        }
+        assert_eq!(count_cells(p.rest, &reached), 12);
+        assert_eq!(count_cells(p.accent, &reached), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }
