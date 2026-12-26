@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A quiet, tactile focus timer and task ledger for deep work.</strong><br>
-  One borderless native window. Local JSON storage. No account, no network.
+  One borderless native window. Local JSON storage. No account, and network access only for GitHub update checks and downloads.
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@ Ammolite keeps the timer and the work in one quiet window. Built with Rust and e
 - **A task ledger that stays out of the way.** Add tasks with inline syntax for tags, estimates, due dates, repetition, and reminders. Notes and checklists, search, Done and Archived folds, inline editing, and ten-second undo live in the same view.
 - **Stats from real sessions.** Today, 7 days, 30 days, and All time ranges total focus time and sessions, with comparisons, streaks, Top tasks, estimate accuracy, and a Focus log for correcting recorded time. Weekly task towers, tag rows, and a trailing-year heatmap sit alongside them.
 - **Desktop-native details.** System tray with a live clock title, close-to-tray, launch at login, reminders with a 10-minute snooze, synthesized chimes, native notifications, idle pause, and a compact always-on-top mini player.
-- **Private by construction.** Atomic local saves, a recovery backup for unreadable state, one-file JSON export and import with a timestamped backup before replacing data, and no network calls.
+- **Private by construction.** Atomic local saves, a recovery backup for unreadable state, one-file JSON export and import with a timestamped backup before replacing data, and no account. The only network calls check and download updates from GitHub, and automatic checks can be turned off in Settings.
 - **Visually yours.** 124 built-in themes (44 light, 80 dark) with a searchable picker, warm-paper and dim-room base palettes, rectilinear hairline controls, and a two-pixel corner language around the circular dial.
 
 ## A closer look
@@ -112,6 +112,9 @@ Prebuilt binaries for Linux x86_64 and Windows x86_64 are attached to each [rele
 - `ammolite-linux-x86_64`
 - `ammolite-windows-x86_64.exe` (portable executable)
 - `Ammolite-Setup-<version>.exe` (Windows installer)
+- `SHA256SUMS` (checksums used by the in-app updater)
+
+With `Check for updates automatically` on in Settings, Ammolite checks GitHub at launch, downloads a newer release in the background, verifies its SHA-256 checksum, and installs it on `Restart now` or when you quit normally. Release binaries are not code-signed, releases without `SHA256SUMS` report an error, read-only install locations cannot be replaced, and the updater is Linux and Windows only.
 
 ### Build from source
 
@@ -178,11 +181,12 @@ Shortcuts work from neutral focus on the Main view and require no modifiers. Pre
 
 ## Your data
 
-Ammolite stores everything in one local JSON file and never uses the network. Settings shows the active folder and can copy it to the clipboard.
+Ammolite stores everything in one local JSON file and makes no network calls except checking and downloading updates from GitHub. Automatic checks can be disabled in Settings. Settings shows the active folder and can copy it to the clipboard.
 
 - Linux: `$XDG_DATA_HOME/ammolite/state.json`, defaulting to `~/.local/share/ammolite/state.json`
 - Windows: `%APPDATA%\ammolite\data\state.json`
 - Override: set `AMMOLITE_DATA_DIR` to a directory, and Ammolite reads and writes `state.json` there
+- Staged update downloads live under `updates/` inside the data directory and are removed at the next launch if unused
 
 `state.json` is written atomically through `state.json.tmp` and a rename. If the file is unreadable or has an unsupported version, it is moved to `state.json.bak`, the app starts fresh, and a recovery banner explains what happened. A failed save keeps the app usable and retries on the next change.
 
