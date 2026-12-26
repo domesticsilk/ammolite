@@ -64,15 +64,15 @@ Ammolite keeps the timer and the work in one quiet window. Built with Rust and e
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/readme/stats-light.png" width="320" alt="Ammolite Stats view showing today's focus total, daily goal progress, comparisons, streaks, and seven-day bars">
+      <img src="docs/readme/stats-light.png" width="320" alt="Ammolite Stats view showing range totals, daily goal progress, highlights, and tags in an earlier layout">
     </td>
     <td align="center" width="50%">
       <img src="docs/readme/stats-charts.png" width="320" alt="Ammolite Stats charts showing weekly task towers, a trailing-year heatmap, tag rows, and Top tasks">
     </td>
   </tr>
   <tr>
-    <td align="center"><sub><strong>Stats.</strong> Range totals, daily goal, highlights, and seven-day bars.</sub></td>
-    <td align="center"><sub><strong>Stats charts.</strong> Weekly towers, trailing-year heatmap, tags, and Top tasks.</sub></td>
+    <td align="center"><sub><strong>Stats.</strong> Range totals, daily goal, highlights, and tags; the current Stats view adds focus mix, session lengths, and weekday rhythm.</sub></td>
+    <td align="center"><sub><strong>Stats charts.</strong> Weekly task towers, a trailing-year heatmap, tag rows, and Top tasks.</sub></td>
   </tr>
   <tr>
     <td align="center" width="50%">

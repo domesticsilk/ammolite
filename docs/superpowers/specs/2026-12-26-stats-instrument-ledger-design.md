@@ -1,7 +1,7 @@
 # Ammolite: Stats Instrument Ledger
 
 Date: 2026-12-26
-Status: approved
+Status: approved and implemented
 
 ## Why
 
