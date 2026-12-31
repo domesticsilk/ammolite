@@ -10,6 +10,7 @@ use egui::{
 use crate::app::{App, Focus, SESSION_LOG_CAP};
 use crate::model::{today_key, FocusSession};
 use crate::motion;
+use crate::plan;
 use crate::stats::{
     self, past_year_heatmap, stack_heights, weekly_towers, Heatmap, StatsRange, StatsSummary,
     TagBucket, TowerDay, WeeklyTowers, HEATMAP_WEEKS,
@@ -28,6 +29,14 @@ const TOWER_LABEL_MIN_HEIGHT: f32 = 13.0;
 const WEEKDAY_PLOT_HEIGHT: f32 = 96.0;
 const WEEKDAY_BASELINE_GAP: f32 = 7.0;
 const WEEKDAY_LABEL_GAP: f32 = 2.0;
+const PLAN_PLOT_HEIGHT: f32 = 84.0;
+const PLAN_TICK_HEIGHT: f32 = 52.0;
+const PLAN_TODAY_BAR_HEIGHT: f32 = 18.0;
+const PLAN_BASELINE_GAP: f32 = 7.0;
+const PLAN_LABEL_GAP: f32 = 2.0;
+const PLAN_LEGEND_SWATCH: f32 = 10.0;
+const PLAN_ALL_TIME_STRIP_DAYS: usize = 30;
+const PLAN_MIN_VISIBLE_HEIGHT: f32 = 2.0;
 const TOWER_COLOR_COUNT: usize = 6;
 const TOWER_LEGEND_CHARS: usize = 24;
 const HEAT_GAP_WIDE: f32 = 2.0;
@@ -199,6 +208,11 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
     ui.add_space(20.0);
     let towers = weekly_towers(&app.state, now);
     tower_block(ui, &towers, now, width, entry, p);
+    ui.add_space(20.0);
+    let plan_actual = stats::plan_vs_actual(&app.state, app.stats_range, now);
+    with_reveal(ui, reveal, |ui| {
+        plan_actual_block(ui, &plan_actual, app.stats_range, now, width, entry, p);
+    });
     ui.add_space(20.0);
     weekday_rhythm_block(ui, &weekday, now, width, entry, p);
     ui.add_space(20.0);
@@ -1634,6 +1648,640 @@ fn weekday_a11y_label(day: &stats::WeekdayBar) -> String {
     )
 }
 
+fn plan_day_planned_secs(day: &stats::PlanActualDay) -> Option<u64> {
+    day.planned
+        .as_ref()
+        .map(|planned| u64::from(planned.planned_mins).saturating_mul(60))
+}
+
+fn plan_max_secs(days: &[&stats::PlanActualDay]) -> u64 {
+    days.iter()
+        .map(|day| plan_day_planned_secs(day).unwrap_or(0).max(day.actual_secs))
+        .max()
+        .unwrap_or(0)
+}
+
+fn plan_bar_height(secs: u64, max_secs: u64, plot_height: f32, entry: f32) -> f32 {
+    if secs == 0 || max_secs == 0 || plot_height <= 0.0 || entry <= 0.0 {
+        return 0.0;
+    }
+    let ratio = (secs as f32 / max_secs as f32).clamp(0.0, 1.0);
+    let raw = (ratio * plot_height).clamp(PLAN_MIN_VISIBLE_HEIGHT.min(plot_height), plot_height);
+    raw * entry.clamp(0.0, 1.0)
+}
+
+fn plan_bar_width(secs: u64, max_secs: u64, track_width: f32, entry: f32) -> f32 {
+    if secs == 0 || max_secs == 0 || track_width <= 0.0 || entry <= 0.0 {
+        return 0.0;
+    }
+    let ratio = (secs as f32 / max_secs as f32).clamp(0.0, 1.0);
+    (ratio * track_width).min(track_width) * entry.clamp(0.0, 1.0)
+}
+
+fn plan_column_width(slot: f32) -> f32 {
+    (slot * 0.46).clamp(10.0, 24.0)
+}
+
+fn plan_actual_column_width(planned_width: f32) -> f32 {
+    (planned_width - 4.0).max(4.0)
+}
+
+fn plan_actual_duration_fits(label_width: f32, slot: f32) -> bool {
+    label_width <= slot - 4.0
+}
+
+fn plan_strip_slice<T>(items: &[T], cap: usize) -> &[T] {
+    if items.len() > cap {
+        &items[items.len() - cap..]
+    } else {
+        items
+    }
+}
+
+fn plan_day_a11y(day: &stats::PlanActualDay) -> String {
+    let date = day.date.format("%a %b %-d");
+    let done = timer::fmt_total(day.actual_secs);
+    match &day.planned {
+        Some(planned) => format!(
+            "{date} \u{b7} planned {} \u{b7} done {done}",
+            plan::fmt_mins(planned.planned_mins)
+        ),
+        None => format!("{date} \u{b7} planned not recorded \u{b7} done {done}"),
+    }
+}
+
+fn plan_actual_a11y_summary(pa: &stats::PlanActual) -> String {
+    let mut parts = vec![
+        "Plan vs actual".to_owned(),
+        format!("{} planned", plan::fmt_mins(pa.planned_mins)),
+        format!("{} done", timer::fmt_total(pa.actual_secs)),
+    ];
+    if let Some(pct) = pa.adherence_percent {
+        parts.push(format!("{pct}%"));
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn plan_actual_summary_job(pa: &stats::PlanActual, p: &Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let num_fmt = egui::TextFormat {
+        font_id: mono(Weight::Medium, 12.0),
+        color: p.ink_muted,
+        ..Default::default()
+    };
+    let text_fmt = egui::TextFormat {
+        font_id: font(Weight::Medium, 12.0),
+        color: p.ink_muted,
+        ..Default::default()
+    };
+    job.append(&plan::fmt_mins(pa.planned_mins), 0.0, num_fmt.clone());
+    job.append(" planned \u{b7} ", 0.0, text_fmt.clone());
+    job.append(&timer::fmt_total(pa.actual_secs), 0.0, num_fmt.clone());
+    job.append(" done", 0.0, text_fmt.clone());
+    if let Some(pct) = pa.adherence_percent {
+        job.append(" \u{b7} ", 0.0, text_fmt);
+        job.append(&format!("{pct}%"), 0.0, num_fmt);
+    }
+    job
+}
+
+fn plan_actual_notes(pa: &stats::PlanActual, range: StatsRange, today: NaiveDate) -> Vec<String> {
+    let mut notes = Vec::new();
+    if pa.planned_mins == 0 && pa.actual_secs > 0 {
+        notes.push("No planned time recorded.".to_owned());
+    }
+    if range != StatsRange::AllTime && pa.recorded_days < pa.window_days {
+        notes.push(format!(
+            "Planned recorded for {} of {} days.",
+            pa.recorded_days, pa.window_days
+        ));
+    }
+    if pa.without_estimate > 0 {
+        if pa.without_estimate == 1 {
+            notes.push("1 task without estimate.".to_owned());
+        } else {
+            notes.push(format!("{} tasks without estimate.", pa.without_estimate));
+        }
+    }
+    let has_past_recorded = pa
+        .days
+        .iter()
+        .any(|day| day.planned.is_some() && day.date < today);
+    if has_past_recorded {
+        notes.push("Past days show the plan as last saved that day.".to_owned());
+    }
+    notes
+}
+
+fn plan_actual_legend(ui: &mut Ui, width: f32, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::hover());
+    let painter = ui.painter();
+    let cy = rect.center().y;
+    let swatch_y = cy - PLAN_LEGEND_SWATCH / 2.0;
+
+    let planned_swatch = Rect::from_min_size(
+        Pos2::new(rect.left(), swatch_y),
+        Vec2::splat(PLAN_LEGEND_SWATCH),
+    );
+    painter.rect_filled(planned_swatch, CornerRadius::same(1), p.surface);
+    painter.rect_stroke(
+        planned_swatch,
+        CornerRadius::same(1),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    let planned_galley = painter.layout_no_wrap(
+        "Planned".to_owned(),
+        font(Weight::Medium, 11.5),
+        p.ink_muted,
+    );
+    let planned_text_x = planned_swatch.right() + 5.0;
+    let planned_text_right = planned_text_x + planned_galley.size().x;
+    painter.galley(
+        Pos2::new(planned_text_x, cy - planned_galley.size().y / 2.0),
+        planned_galley,
+        p.ink_muted,
+    );
+
+    let done_swatch = Rect::from_min_size(
+        Pos2::new(planned_text_right + 14.0, swatch_y),
+        Vec2::splat(PLAN_LEGEND_SWATCH),
+    );
+    painter.rect_filled(done_swatch, CornerRadius::same(1), p.ink_muted);
+    let done_galley =
+        painter.layout_no_wrap("Done".to_owned(), font(Weight::Medium, 11.5), p.ink_muted);
+    painter.galley(
+        Pos2::new(done_swatch.right() + 5.0, cy - done_galley.size().y / 2.0),
+        done_galley,
+        p.ink_muted,
+    );
+}
+
+fn plan_actual_today_bar(
+    ui: &mut Ui,
+    day: &stats::PlanActualDay,
+    width: f32,
+    entry: f32,
+    p: &Palette,
+) {
+    let planned_secs = plan_day_planned_secs(day);
+    let max_secs = planned_secs.unwrap_or(0).max(day.actual_secs);
+
+    let (bar_rect, bar_resp) =
+        ui.allocate_exact_size(Vec2::new(width, PLAN_TODAY_BAR_HEIGHT), Sense::hover());
+    let painter = ui.painter();
+    let planned_w = planned_secs
+        .map(|secs| plan_bar_width(secs, max_secs, width, entry))
+        .unwrap_or(0.0);
+    let planned_rect = (planned_w > 0.0)
+        .then(|| Rect::from_min_size(bar_rect.min, Vec2::new(planned_w, PLAN_TODAY_BAR_HEIGHT)));
+    if let Some(rect) = planned_rect {
+        painter.rect_filled(rect, CornerRadius::same(2), p.surface);
+    }
+
+    let actual_w = plan_bar_width(day.actual_secs, max_secs, width, entry);
+    if actual_w > 0.0 {
+        let inset_y = if planned_rect.is_some() { 3.0 } else { 2.0 };
+        let actual_rect = Rect::from_min_size(
+            Pos2::new(bar_rect.left(), bar_rect.top() + inset_y),
+            Vec2::new(actual_w, PLAN_TODAY_BAR_HEIGHT - inset_y * 2.0),
+        );
+        painter.rect_filled(actual_rect, CornerRadius::same(1), p.accent);
+    }
+
+    if let Some(rect) = planned_rect {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+    }
+
+    let a11y = plan_day_a11y(day);
+    bar_resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, a11y.clone()));
+    let _ = bar_resp.on_hover_text(&a11y);
+
+    ui.add_space(6.0);
+    let mut left_job = LayoutJob::default();
+    let label_fmt = egui::TextFormat {
+        font_id: font(Weight::Medium, 12.0),
+        color: p.ink_muted,
+        ..Default::default()
+    };
+    let val_fmt = egui::TextFormat {
+        font_id: mono(Weight::Medium, 12.0),
+        color: p.ink,
+        ..Default::default()
+    };
+    match &day.planned {
+        Some(planned) => {
+            left_job.append("Planned ", 0.0, label_fmt.clone());
+            left_job.append(&plan::fmt_mins(planned.planned_mins), 0.0, val_fmt.clone());
+        }
+        None => {
+            left_job.append("Planned not recorded", 0.0, label_fmt.clone());
+        }
+    }
+    let mut right_job = LayoutJob::default();
+    right_job.append("Done ", 0.0, label_fmt);
+    right_job.append(&timer::fmt_total(day.actual_secs), 0.0, val_fmt);
+
+    let left_galley = ui.painter().layout_job(left_job);
+    let right_galley = ui.painter().layout_job(right_job);
+    let row_h = left_galley.size().y.max(right_galley.size().y).max(16.0);
+    let (label_rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+    let painter = ui.painter();
+    painter.galley(
+        Pos2::new(
+            label_rect.left(),
+            label_rect.center().y - left_galley.size().y / 2.0,
+        ),
+        left_galley,
+        p.ink,
+    );
+    painter.galley(
+        Pos2::new(
+            label_rect.right() - right_galley.size().x,
+            label_rect.center().y - right_galley.size().y / 2.0,
+        ),
+        right_galley,
+        p.ink,
+    );
+}
+
+fn plan_actual_seven_days(
+    ui: &mut Ui,
+    days: &[stats::PlanActualDay],
+    today: NaiveDate,
+    width: f32,
+    entry: f32,
+    p: &Palette,
+) {
+    if days.is_empty() {
+        return;
+    }
+    let refs: Vec<&stats::PlanActualDay> = days.iter().collect();
+    let max_secs = plan_max_secs(&refs);
+
+    let painter = ui.painter();
+    let day_galley =
+        painter.layout_no_wrap("Mon".to_owned(), font(Weight::Medium, 12.0), p.ink_muted);
+    let duration_galley =
+        painter.layout_no_wrap("0m".to_owned(), mono(Weight::Medium, 10.5), p.ink_muted);
+    let day_height = day_galley.size().y;
+    let duration_height = duration_galley.size().y;
+    let row_height =
+        PLAN_PLOT_HEIGHT + PLAN_BASELINE_GAP + day_height + PLAN_LABEL_GAP + duration_height;
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+    let baseline_y = row_rect.top() + PLAN_PLOT_HEIGHT;
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(row_rect.left(), baseline_y),
+            Vec2::new(width, 1.0),
+        ),
+        0.0,
+        p.line,
+    );
+
+    let slot = width / days.len() as f32;
+    let col_w = plan_column_width(slot);
+    let actual_w = plan_actual_column_width(col_w);
+    let day_top = baseline_y + PLAN_BASELINE_GAP;
+    let duration_top = day_top + day_height + PLAN_LABEL_GAP;
+
+    for (index, day) in days.iter().enumerate() {
+        let slot_left = row_rect.left() + slot * index as f32;
+        let center_x = slot_left + slot / 2.0;
+        let is_today = day.date == today;
+        let planned_secs = plan_day_planned_secs(day);
+        let planned_h = planned_secs
+            .map(|secs| plan_bar_height(secs, max_secs, PLAN_PLOT_HEIGHT, entry))
+            .unwrap_or(0.0);
+        let planned_rect = (planned_h > 0.0).then(|| {
+            Rect::from_min_max(
+                Pos2::new(center_x - col_w / 2.0, baseline_y - planned_h),
+                Pos2::new(center_x + col_w / 2.0, baseline_y),
+            )
+        });
+
+        let painter = ui.painter();
+        if let Some(rect) = planned_rect {
+            painter.rect_filled(rect, CornerRadius::same(1), p.surface);
+        }
+
+        let actual_h = plan_bar_height(day.actual_secs, max_secs, PLAN_PLOT_HEIGHT, entry);
+        if actual_h > 0.0 {
+            let actual_rect = Rect::from_min_max(
+                Pos2::new(center_x - actual_w / 2.0, baseline_y - actual_h),
+                Pos2::new(center_x + actual_w / 2.0, baseline_y),
+            );
+            let fill = if is_today { p.accent } else { p.ink_muted };
+            painter.rect_filled(actual_rect, 0.0, fill);
+        }
+
+        if let Some(rect) = planned_rect {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(1),
+                Stroke::new(1.0, p.line),
+                StrokeKind::Inside,
+            );
+        }
+
+        let weekday_label = day.date.format("%a").to_string();
+        painter.text(
+            Pos2::new(center_x, day_top),
+            Align2::CENTER_TOP,
+            weekday_label,
+            font(Weight::Medium, 12.0),
+            if is_today { p.ink } else { p.ink_muted },
+        );
+        let duration_galley = painter.layout_no_wrap(
+            timer::fmt_total(day.actual_secs),
+            mono(Weight::Medium, 10.5),
+            p.ink_muted,
+        );
+        let duration_width = duration_galley.size().x;
+        if plan_actual_duration_fits(duration_width, slot) {
+            painter.galley(
+                Pos2::new(center_x - duration_width / 2.0, duration_top),
+                duration_galley,
+                p.ink_muted,
+            );
+        }
+
+        let slot_rect = Rect::from_min_size(
+            Pos2::new(slot_left, row_rect.top()),
+            Vec2::new(slot, row_height),
+        );
+        let response = ui.interact(
+            slot_rect,
+            ui.scope_id().with(("stats_plan_actual_day", index)),
+            Sense::hover(),
+        );
+        let a11y = plan_day_a11y(day);
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, a11y.clone()));
+        let _ = response.on_hover_text(&a11y);
+    }
+}
+
+fn plan_actual_tick_strip(
+    ui: &mut Ui,
+    days: &[&stats::PlanActualDay],
+    today: NaiveDate,
+    width: f32,
+    entry: f32,
+    p: &Palette,
+) {
+    if days.is_empty() {
+        return;
+    }
+    let max_secs = plan_max_secs(days);
+    let first_label = days[0].date.format("%b %-d").to_string();
+    let last_label = days[days.len() - 1].date.format("%b %-d").to_string();
+    let first_galley =
+        ui.painter()
+            .layout_no_wrap(first_label, mono(Weight::Medium, 10.5), p.ink_muted);
+    let last_galley =
+        ui.painter()
+            .layout_no_wrap(last_label, mono(Weight::Medium, 10.5), p.ink_muted);
+    let axis_height = first_galley.size().y.max(last_galley.size().y);
+    let row_height = PLAN_TICK_HEIGHT + PLAN_BASELINE_GAP + axis_height;
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+    let baseline_y = row_rect.top() + PLAN_TICK_HEIGHT;
+
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(row_rect.left(), baseline_y),
+            Vec2::new(width, 1.0),
+        ),
+        0.0,
+        p.line,
+    );
+
+    let count = days.len();
+    let slot = width / count as f32;
+    let tick_w = if count == 1 {
+        (slot * 0.4).clamp(6.0, 24.0)
+    } else {
+        (slot - 2.0).clamp(3.0, 12.0)
+    };
+    let actual_w = if tick_w >= 6.0 { tick_w - 2.0 } else { tick_w };
+
+    for (index, day) in days.iter().enumerate() {
+        let slot_left = row_rect.left() + slot * index as f32;
+        let center_x = slot_left + slot / 2.0;
+        let is_today = day.date == today;
+        let planned_secs = plan_day_planned_secs(day);
+        let planned_h = planned_secs
+            .map(|secs| plan_bar_height(secs, max_secs, PLAN_TICK_HEIGHT, entry))
+            .unwrap_or(0.0);
+        let planned_rect = (planned_h > 0.0).then(|| {
+            Rect::from_min_max(
+                Pos2::new(center_x - tick_w / 2.0, baseline_y - planned_h),
+                Pos2::new(center_x + tick_w / 2.0, baseline_y),
+            )
+        });
+
+        let painter = ui.painter();
+        if let Some(rect) = planned_rect {
+            painter.rect_filled(rect, 0.0, p.surface);
+        }
+
+        let actual_h = plan_bar_height(day.actual_secs, max_secs, PLAN_TICK_HEIGHT, entry);
+        if actual_h > 0.0 {
+            let actual_rect = Rect::from_min_max(
+                Pos2::new(center_x - actual_w / 2.0, baseline_y - actual_h),
+                Pos2::new(center_x + actual_w / 2.0, baseline_y),
+            );
+            let fill = if is_today { p.accent } else { p.ink_muted };
+            painter.rect_filled(actual_rect, 0.0, fill);
+        }
+
+        if let Some(rect) = planned_rect {
+            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        }
+
+        let slot_rect = Rect::from_min_size(
+            Pos2::new(slot_left, row_rect.top()),
+            Vec2::new(slot, PLAN_TICK_HEIGHT),
+        );
+        let response = ui.interact(
+            slot_rect,
+            ui.scope_id().with(("stats_plan_actual_tick", index)),
+            Sense::hover(),
+        );
+        let a11y = plan_day_a11y(day);
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, a11y.clone()));
+        let _ = response.on_hover_text(&a11y);
+    }
+
+    let axis_y = baseline_y + PLAN_BASELINE_GAP;
+    let show_last = count > 1 && first_galley.size().x + 8.0 + last_galley.size().x <= width;
+    let painter = ui.painter();
+    painter.galley(
+        Pos2::new(row_rect.left(), axis_y),
+        first_galley,
+        p.ink_muted,
+    );
+    if show_last {
+        painter.galley(
+            Pos2::new(row_rect.right() - last_galley.size().x, axis_y),
+            last_galley,
+            p.ink_muted,
+        );
+    }
+}
+
+fn plan_actual_block(
+    ui: &mut Ui,
+    pa: &stats::PlanActual,
+    range: StatsRange,
+    now: i64,
+    width: f32,
+    entry: f32,
+    p: &Palette,
+) {
+    let today = local_today(now);
+    let is_empty = pa.recorded_days <= 1 && pa.planned_mins == 0 && pa.actual_secs == 0;
+    let title_galley = ui.painter().layout_no_wrap(
+        "Plan vs actual".to_owned(),
+        font(Weight::Medium, 12.5),
+        p.ink_muted,
+    );
+    if is_empty {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+        ui.painter().galley(
+            Pos2::new(rect.left(), rect.center().y - title_galley.size().y / 2.0),
+            title_galley,
+            p.ink_muted,
+        );
+        ui.add_space(8.0);
+        empty_note(
+            ui,
+            "No plan recorded yet. Plan today in Plan and it will appear here.",
+            p,
+        );
+        return;
+    }
+
+    let summary_galley = ui.painter().layout_job(plan_actual_summary_job(pa, p));
+    let stack = width < 420.0 || title_galley.size().x + 12.0 + summary_galley.size().x > width;
+    let summary_a11y = plan_actual_a11y_summary(pa);
+    if stack {
+        let (title_rect, title_resp) = ui.allocate_exact_size(
+            Vec2::new(width, title_galley.size().y.max(16.0)),
+            Sense::hover(),
+        );
+        ui.painter().galley(
+            Pos2::new(
+                title_rect.left(),
+                title_rect.center().y - title_galley.size().y / 2.0,
+            ),
+            title_galley,
+            p.ink_muted,
+        );
+        title_resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, summary_a11y.clone()));
+        ui.add_space(2.0);
+        let (sum_rect, _) = ui.allocate_exact_size(
+            Vec2::new(width, summary_galley.size().y.max(16.0)),
+            Sense::hover(),
+        );
+        ui.painter().galley(
+            Pos2::new(
+                sum_rect.left(),
+                sum_rect.center().y - summary_galley.size().y / 2.0,
+            ),
+            summary_galley,
+            p.ink_muted,
+        );
+    } else {
+        let height = title_galley.size().y.max(summary_galley.size().y).max(18.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        let painter = ui.painter();
+        painter.galley(
+            Pos2::new(rect.left(), rect.center().y - title_galley.size().y / 2.0),
+            title_galley,
+            p.ink_muted,
+        );
+        painter.galley(
+            Pos2::new(
+                rect.right() - summary_galley.size().x,
+                rect.center().y - summary_galley.size().y / 2.0,
+            ),
+            summary_galley,
+            p.ink_muted,
+        );
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, summary_a11y.clone()));
+    }
+
+    ui.add_space(8.0);
+    match range {
+        StatsRange::Today => {
+            if let Some(day) = pa.days.last() {
+                plan_actual_today_bar(ui, day, width, entry, p);
+            }
+        }
+        StatsRange::SevenDays => {
+            plan_actual_seven_days(ui, &pa.days, today, width, entry, p);
+            ui.add_space(8.0);
+            plan_actual_legend(ui, width, p);
+        }
+        StatsRange::ThirtyDays => {
+            let refs: Vec<&stats::PlanActualDay> = pa.days.iter().collect();
+            plan_actual_tick_strip(ui, &refs, today, width, entry, p);
+            ui.add_space(8.0);
+            plan_actual_legend(ui, width, p);
+        }
+        StatsRange::AllTime => {
+            let recorded: Vec<&stats::PlanActualDay> = pa
+                .days
+                .iter()
+                .filter(|day| day.planned.is_some() || day.actual_secs > 0)
+                .collect();
+            let truncated = recorded.len() > PLAN_ALL_TIME_STRIP_DAYS;
+            let shown = plan_strip_slice(&recorded, PLAN_ALL_TIME_STRIP_DAYS);
+            if !shown.is_empty() {
+                plan_actual_tick_strip(ui, shown, today, width, entry, p);
+                ui.add_space(8.0);
+                plan_actual_legend(ui, width, p);
+            }
+            let mut meta = Vec::new();
+            if truncated {
+                meta.push("Last 30 recorded days".to_owned());
+            }
+            if let Some(first) = pa.first_recorded {
+                meta.push(format!("Recording since {}", first.format("%b %-d, %Y")));
+            }
+            if !meta.is_empty() {
+                ui.add_space(6.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(meta.join(" \u{b7} "))
+                            .font(font(Weight::Medium, 12.0))
+                            .color(p.ink_muted),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+    }
+
+    let notes = plan_actual_notes(pa, range, today);
+    if !notes.is_empty() {
+        ui.add_space(6.0);
+        ui.add(
+            Label::new(
+                RichText::new(notes.join(" \u{b7} "))
+                    .font(font(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            )
+            .wrap(),
+        );
+    }
+}
+
 fn weekday_rhythm_block(
     ui: &mut Ui,
     rhythm: &stats::WeekdayRhythm,
@@ -2502,11 +3150,13 @@ mod tests {
         empty_week_note, goal_a11y_label, goal_cell_fill, goal_cell_rect, heat_cell_at, heat_fill,
         heat_layout, heatmap_a11y_label, highlights_use_grid, local_today, mix_a11y_label,
         mix_layout, mix_percent, mix_tick_style, mix_tooltip, next_month_label_x, notes,
-        range_reveal_at, session_axis_center_fits, session_count_label, session_row_a11y,
-        session_span_x, streak_value, top_task_fraction, tower_color, tower_day_a11y_label,
-        tower_day_tooltip, tower_label_fits, tower_plot_height, tower_width_for,
-        truncate_legend_label, weekday_a11y_label, weekday_bar_height, weekday_column_width,
-        weekday_duration_fits, weekday_leading_index, MixLayout,
+        plan_actual_column_width, plan_actual_duration_fits, plan_actual_notes, plan_bar_height,
+        plan_bar_width, plan_column_width, plan_day_a11y, plan_strip_slice, range_reveal_at,
+        session_axis_center_fits, session_count_label, session_row_a11y, session_span_x,
+        streak_value, top_task_fraction, tower_color, tower_day_a11y_label, tower_day_tooltip,
+        tower_label_fits, tower_plot_height, tower_width_for, truncate_legend_label,
+        weekday_a11y_label, weekday_bar_height, weekday_column_width, weekday_duration_fits,
+        weekday_leading_index, MixLayout,
     };
     use crate::app::App;
     use crate::model::{FocusSession, StateFile, Store, Theme};
@@ -3035,7 +3685,7 @@ mod tests {
 
     fn render_stats_texts(app: &mut App, now: i64, width: f32) -> Vec<String> {
         let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         motion::set_reduced(&ctx, true);
         let p = palette(app.state.settings.theme);
         let mut texts = Vec::new();
@@ -3061,7 +3711,7 @@ mod tests {
 
     fn render_weekday_texts(rhythm: &stats::WeekdayRhythm, now: i64, width: f32) -> Vec<String> {
         let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         motion::set_reduced(&ctx, true);
         let p = palette(Theme::Light);
         let mut texts = Vec::new();
@@ -3318,6 +3968,111 @@ mod tests {
     }
 
     #[test]
+    fn plan_actual_helpers_scale_cap_slice_and_notes() {
+        assert_eq!(plan_bar_height(0, 100, 84.0, 1.0), 0.0);
+        assert_eq!(plan_bar_height(100, 0, 84.0, 1.0), 0.0);
+        assert_eq!(plan_bar_height(100, 100, 84.0, 1.0), 84.0);
+        assert_eq!(plan_bar_height(50, 100, 84.0, 1.0), 42.0);
+        assert_eq!(plan_bar_height(150, 100, 84.0, 1.0), 84.0);
+        assert_eq!(plan_bar_height(1, 10_000, 84.0, 1.0), 2.0);
+        assert_eq!(plan_bar_height(100, 100, 84.0, 0.5), 42.0);
+
+        assert_eq!(plan_bar_width(0, 100, 200.0, 1.0), 0.0);
+        assert_eq!(plan_bar_width(100, 0, 200.0, 1.0), 0.0);
+        assert_eq!(plan_bar_width(50, 100, 200.0, 1.0), 100.0);
+        assert_eq!(plan_bar_width(180, 100, 200.0, 1.0), 200.0);
+        assert_eq!(plan_bar_width(100, 100, 200.0, 0.5), 100.0);
+
+        let slot = 320.0 / 7.0;
+        assert!((plan_column_width(slot) - (slot * 0.46)).abs() < 1e-4);
+        assert_eq!(plan_column_width(12.0), 10.0);
+        assert_eq!(plan_column_width(80.0), 24.0);
+        assert_eq!(plan_actual_column_width(20.0), 16.0);
+        assert_eq!(plan_actual_column_width(6.0), 4.0);
+        assert!(plan_actual_duration_fits(slot - 4.0, slot));
+        assert!(!plan_actual_duration_fits(slot - 3.9, slot));
+
+        let nums: Vec<usize> = (0..35).collect();
+        assert_eq!(plan_strip_slice(&nums[..12], 30).len(), 12);
+        assert_eq!(plan_strip_slice(&nums, 30), &nums[5..]);
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let yesterday = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let recorded_day = stats::PlanActualDay {
+            date: today,
+            planned: Some(crate::model::PlannedDay {
+                planned_mins: 195,
+                without_estimate: 1,
+            }),
+            actual_secs: 9000,
+        };
+        let unrecorded_day = stats::PlanActualDay {
+            date: yesterday,
+            planned: None,
+            actual_secs: 2700,
+        };
+        assert_eq!(
+            plan_day_a11y(&recorded_day),
+            "Thu Dec 31 \u{b7} planned 3h 15m \u{b7} done 2h 30m"
+        );
+        assert_eq!(
+            plan_day_a11y(&unrecorded_day),
+            "Wed Dec 30 \u{b7} planned not recorded \u{b7} done 45m"
+        );
+
+        let pa = stats::PlanActual {
+            days: vec![
+                stats::PlanActualDay {
+                    date: yesterday,
+                    planned: Some(crate::model::PlannedDay {
+                        planned_mins: 60,
+                        without_estimate: 0,
+                    }),
+                    actual_secs: 1800,
+                },
+                recorded_day,
+            ],
+            planned_mins: 255,
+            actual_secs: 10800,
+            recorded_days: 2,
+            window_days: 7,
+            without_estimate: 1,
+            adherence_percent: Some(71),
+            first_recorded: Some(yesterday),
+        };
+        assert_eq!(
+            plan_actual_notes(&pa, StatsRange::SevenDays, today),
+            vec![
+                "Planned recorded for 2 of 7 days.",
+                "1 task without estimate.",
+                "Past days show the plan as last saved that day.",
+            ]
+        );
+        assert_eq!(
+            plan_actual_notes(&pa, StatsRange::AllTime, today),
+            vec![
+                "1 task without estimate.",
+                "Past days show the plan as last saved that day.",
+            ]
+        );
+
+        let zero_planned = stats::PlanActual {
+            days: vec![unrecorded_day],
+            planned_mins: 0,
+            actual_secs: 2700,
+            recorded_days: 1,
+            window_days: 1,
+            without_estimate: 2,
+            adherence_percent: None,
+            first_recorded: Some(today),
+        };
+        assert_eq!(
+            plan_actual_notes(&zero_planned, StatsRange::Today, today),
+            vec!["No planned time recorded.", "2 tasks without estimate."]
+        );
+    }
+
+    #[test]
     fn weekday_rhythm_helpers_scale_leading_fit_and_format() {
         assert_eq!(weekday_bar_height(0, 100, 1.0), 0.0);
         assert_eq!(weekday_bar_height(100, 100, 1.0), 96.0);
@@ -3457,7 +4212,7 @@ mod tests {
         let cell_width = (320.0 - 22.0) / 12.0;
         let render = |app: &App| {
             let ctx = egui::Context::default();
-            crate::theme::install_fonts(&ctx);
+            crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
             let mut shapes = Vec::new();
             for _ in 0..2 {
                 let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
@@ -3547,7 +4302,7 @@ mod tests {
         app.state.day_log.insert("2026-01-02".into(), 3000);
         let render = |width: f32| {
             let ctx = egui::Context::default();
-            crate::theme::install_fonts(&ctx);
+            crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
             motion::set_reduced(&ctx, true);
             let p = palette(app.state.settings.theme);
             let summary = stats::summarize(&app.state, StatsRange::Today, now);

@@ -9,10 +9,13 @@ use egui::{
 };
 
 use crate::app::{count_label, App, Focus, PomodoroSetting, TransferStatus};
-use crate::model::{today_key, Theme, ThemeFilter};
-use crate::theme::{font, mono, Palette, Weight};
+use crate::model::{
+    today_key, AppFont, Theme, ThemeFilter, TimerDesign, UI_SCALE_DEFAULT_PERCENT,
+    UI_SCALE_MAX_PERCENT, UI_SCALE_MIN_PERCENT,
+};
+use crate::theme::{font, mono, preview_font, Palette, Weight};
 use crate::timer::fmt_total;
-use crate::ui::{column_layout, view_entry, widgets};
+use crate::ui::{column_layout, dial, view_entry, widgets};
 use crate::update::{self, UpdateState};
 
 pub fn settings(
@@ -72,129 +75,161 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     header(ui, app, width, p);
     rule(ui, width, p);
     section(ui, "Appearance", p, |ui| {
-        field(ui, "Theme", "Light, Dark, or any of 122 Maia palettes.", p);
+        field(ui, "Theme", "124 palettes, light and dark.", p);
         appearance_picker(ui, app, width, p);
-    });
-    rule(ui, width, p);
-    section(ui, "Motion", p, |ui| {
+        row_sep(ui, width, p);
+        row(
+            ui,
+            width,
+            "Interface scale",
+            "Ctrl + and Ctrl - work anywhere. Ctrl 0 resets.",
+            p,
+            |ui, control_w| scale_stepper(ui, app, control_w, p),
+        );
+        row_sep(ui, width, p);
         field(
             ui,
+            "App font",
+            "Labels and task titles. Clocks and numbers stay Spline Sans Mono.",
+            p,
+        );
+        font_picker(ui, app, width, p);
+        row_sep(ui, width, p);
+        field(ui, "Timer design", "Clock face on the Main console.", p);
+        timer_design_picker(ui, app, width, p);
+        row_sep(ui, width, p);
+        row(
+            ui,
+            width,
             "Motion",
-            "Short transitions that explain state changes. Reduced switches instantly.",
+            "Reduced switches instantly.",
             p,
+            |ui, control_w| motion_track(ui, app, control_w, p),
         );
-        motion_track(ui, app, width, p);
     });
     rule(ui, width, p);
-    section(ui, "Alerts", p, |ui| {
-        field(
-            ui,
-            "Sound",
-            "A short chime when a phase ends. Turning it on plays a preview.",
-            p,
-        );
-        sound_track(ui, app, width, p);
-        ui.add_space(20.0);
-        field(
-            ui,
-            "Notifications",
-            "A system notification when a phase ends, for when the window is behind other work.",
-            p,
-        );
-        notifications_track(ui, app, width, p);
-        ui.add_space(20.0);
-        field(
-            ui,
-            "Idle pause",
-            "Pause the running focus timer after 5 minutes without keyboard or mouse input. Idle time is not logged.",
-            p,
-        );
-        idle_track(ui, app, width, p);
-    });
-    rule(ui, width, p);
-    section(ui, "Goal", p, |ui| {
+    section(ui, "Timer", p, |ui| {
         field(
             ui,
             "Daily goal",
-            "Daily focus target. Use − / + for half-hour steps, or pick a common goal below. Off hides it everywhere.",
+            "Half-hour steps, or pick a preset. Off hides it everywhere.",
             p,
         );
         goal_stepper(ui, app, now, p);
-    });
-    rule(ui, width, p);
-    section(ui, "Pomodoro", p, |ui| {
+        row_sep(ui, width, p);
         field(
             ui,
             "Intervals",
-            "Work and break lengths, and how many work sessions come before a long break. Changes apply to idle timers and the next phase.",
+            "Applies to idle timers and the next phase.",
             p,
         );
         pomodoro_rows(ui, app, p);
-        ui.add_space(20.0);
-        field(
+        row_sep(ui, width, p);
+        row(
             ui,
+            width,
             "Auto-start breaks",
-            "Start the break automatically when a work session finishes.",
+            "When a work session finishes.",
             p,
+            |ui, control_w| {
+                toggle_track(
+                    ui,
+                    app,
+                    app.state.settings.auto_start_breaks,
+                    Focus::SettingsAutoBreaks,
+                    control_w,
+                    p,
+                    App::set_auto_start_breaks,
+                )
+            },
         );
-        toggle_track(
+        row_sep(ui, width, p);
+        row(
             ui,
-            app,
-            app.state.settings.auto_start_breaks,
-            Focus::SettingsAutoBreaks,
             width,
-            p,
-            App::set_auto_start_breaks,
-        );
-        ui.add_space(20.0);
-        field(
-            ui,
             "Auto-start focus",
-            "Start the next work session automatically when a break finishes, if its task is still open.",
+            "When a break finishes, if the task is still open.",
             p,
+            |ui, control_w| {
+                toggle_track(
+                    ui,
+                    app,
+                    app.state.settings.auto_start_focus,
+                    Focus::SettingsAutoFocus,
+                    control_w,
+                    p,
+                    App::set_auto_start_focus,
+                )
+            },
         );
-        toggle_track(
+    });
+    rule(ui, width, p);
+    section(ui, "Alerts", p, |ui| {
+        row(
             ui,
-            app,
-            app.state.settings.auto_start_focus,
-            Focus::SettingsAutoFocus,
             width,
+            "Sound",
+            "A short chime when a phase ends.",
             p,
-            App::set_auto_start_focus,
+            |ui, control_w| sound_track(ui, app, control_w, p),
+        );
+        row_sep(ui, width, p);
+        row(
+            ui,
+            width,
+            "Notifications",
+            "System notification when a phase ends.",
+            p,
+            |ui, control_w| notifications_track(ui, app, control_w, p),
+        );
+        row_sep(ui, width, p);
+        row(
+            ui,
+            width,
+            "Idle pause",
+            "After 5 minutes without input. Idle time is not logged.",
+            p,
+            |ui, control_w| idle_track(ui, app, control_w, p),
         );
     });
     rule(ui, width, p);
     section(ui, "System", p, |ui| {
-        field(
+        row(
             ui,
+            width,
             "Close to tray",
-            "Closing the window hides it to the tray instead of quitting. Reminders and the timer keep running.",
+            "Timer and reminders keep running.",
             p,
+            |ui, control_w| {
+                toggle_track(
+                    ui,
+                    app,
+                    app.state.settings.close_to_tray,
+                    Focus::SettingsCloseToTray,
+                    control_w,
+                    p,
+                    App::set_close_to_tray,
+                )
+            },
         );
-        toggle_track(
+        row_sep(ui, width, p);
+        row(
             ui,
-            app,
-            app.state.settings.close_to_tray,
-            Focus::SettingsCloseToTray,
             width,
-            p,
-            App::set_close_to_tray,
-        );
-        ui.add_space(20.0);
-        field(
-            ui,
             "Launch at login",
-            "Start Ammolite in the background when you sign in to your computer.",
+            "Start in the background when you sign in.",
             p,
-        );
-        toggle_track(
-            ui,
-            app,
-            app.state.settings.launch_at_login,
-            Focus::SettingsAutostart,
-            width,
-            p,
-            App::set_launch_at_login,
+            |ui, control_w| {
+                toggle_track(
+                    ui,
+                    app,
+                    app.state.settings.launch_at_login,
+                    Focus::SettingsAutostart,
+                    control_w,
+                    p,
+                    App::set_launch_at_login,
+                )
+            },
         );
         if let Some(err) = app.autostart_error.clone() {
             ui.add_space(8.0);
@@ -207,41 +242,46 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
                 .wrap(),
             );
         }
-        ui.add_space(20.0);
-        field(
+        row_sep(ui, width, p);
+        row(
             ui,
-            "Check for updates automatically",
-            "Check GitHub at launch and download new releases in the background. A downloaded update installs when you choose Restart now or quit Ammolite normally.",
-            p,
-        );
-        toggle_track(
-            ui,
-            app,
-            app.state.settings.auto_check_updates,
-            Focus::SettingsAutoUpdate,
             width,
+            "Automatic updates",
+            "Download new releases in the background.",
             p,
-            App::set_auto_check_updates,
+            |ui, control_w| {
+                toggle_track(
+                    ui,
+                    app,
+                    app.state.settings.auto_check_updates,
+                    Focus::SettingsAutoUpdate,
+                    control_w,
+                    p,
+                    App::set_auto_check_updates,
+                )
+            },
         );
         ui.add_space(12.0);
-        ui.add(Label::new(
-            RichText::new(format!("Version {}", update::CURRENT_VERSION))
-                .font(font(Weight::Medium, 12.5))
-                .color(p.ink_muted),
-        ));
-        ui.add_space(12.0);
-        let busy = app.update.is_busy() || matches!(app.update, UpdateState::Ready { .. });
-        let check_focused = app.focus == Focus::SettingsCheckNow;
-        let response = widgets::button(ui, "Check now", widgets::Kind::Secondary, !busy, p);
-        let check_rect = response.rect;
-        let check_clicked = response.clicked();
-        if check_focused {
-            app.reveal_focus(ui, check_rect);
-        }
-        if check_clicked {
-            app.check_now(ui.ctx());
-            app.focus = Focus::SettingsCheckNow;
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.add(Label::new(
+                RichText::new(format!("Version {}", update::CURRENT_VERSION))
+                    .font(mono(Weight::Medium, 12.5))
+                    .color(p.ink_muted),
+            ));
+            let busy = app.update.is_busy() || matches!(app.update, UpdateState::Ready { .. });
+            let check_focused = app.focus == Focus::SettingsCheckNow;
+            let response = widgets::button(ui, "Check now", widgets::Kind::Secondary, !busy, p);
+            let check_rect = response.rect;
+            let check_clicked = response.clicked();
+            if check_focused {
+                app.reveal_focus(ui, check_rect);
+            }
+            if check_clicked {
+                app.check_now(ui.ctx());
+                app.focus = Focus::SettingsCheckNow;
+            }
+        });
         ui.add_space(8.0);
         let status = app.update.status_text();
         let status_color = match &app.update {
@@ -274,18 +314,13 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     });
     rule(ui, width, p);
     section(ui, "Data", p, |ui| {
-        field(
-            ui,
-            "Save location",
-            "Tasks, timer and settings are saved in state.json in this folder.",
-            p,
-        );
+        field(ui, "Save location", "state.json in this folder.", p);
         save_location(ui, app, now, width, p);
-        ui.add_space(20.0);
+        row_sep(ui, width, p);
         field(
             ui,
             "Export and import",
-            "Save everything to one JSON file, or replace the current data with an export. Import backs up the current data first and needs the timer stopped.",
+            "One JSON file. Import backs up current data first and needs the timer stopped.",
             p,
         );
         transfer_controls(ui, app, now, width, p);
@@ -337,17 +372,19 @@ fn rule(ui: &mut Ui, width: f32, p: &Palette) {
 }
 
 fn section(ui: &mut Ui, title: &str, p: &Palette, add_contents: impl FnOnce(&mut Ui)) {
-    ui.add_space(20.0);
+    ui.add_space(24.0);
     ui.add(Label::new(
         RichText::new(title)
             .font(font(Weight::Semibold, 16.0))
             .color(p.ink),
     ));
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     add_contents(ui);
-    ui.add_space(20.0);
+    ui.add_space(24.0);
 }
 
+/// Header for a full-width control (pickers, steppers with presets):
+/// label, one muted description line, then the control below.
 fn field(ui: &mut Ui, label: &str, description: &str, p: &Palette) {
     ui.add(Label::new(
         RichText::new(label)
@@ -363,7 +400,73 @@ fn field(ui: &mut Ui, label: &str, description: &str, p: &Palette) {
         )
         .wrap(),
     );
-    ui.add_space(12.0);
+    ui.add_space(10.0);
+}
+
+/// Shared control column width for compact rows, so every track and
+/// stepper in Settings aligns on the same right edge.
+const CONTROL_WIDTH: f32 = 216.0;
+/// Below this content width the label stacks above the control instead
+/// of squeezing the description column.
+const ROW_STACK_BELOW: f32 = 500.0;
+
+/// One compact settings row: label and description on the left, the
+/// control in the shared right column. Stacks at narrow widths.
+fn row(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    description: &str,
+    p: &Palette,
+    control: impl FnOnce(&mut Ui, f32),
+) {
+    if width >= ROW_STACK_BELOW {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let text_w = width - CONTROL_WIDTH - 24.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_w, 48.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(text_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(
+                        Label::new(
+                            RichText::new(label)
+                                .font(font(Weight::Medium, 15.0))
+                                .color(p.ink),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(2.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(description)
+                                .font(font(Weight::Medium, 12.5))
+                                .color(p.ink_muted),
+                        )
+                        .wrap(),
+                    );
+                },
+            );
+            ui.add_space(24.0);
+            ui.vertical(|ui| {
+                ui.set_width(CONTROL_WIDTH);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                control(ui, CONTROL_WIDTH);
+            });
+        });
+    } else {
+        field(ui, label, description, p);
+        control(ui, width);
+    }
+}
+
+/// Hairline between rows inside a section.
+fn row_sep(ui: &mut Ui, width: f32, p: &Palette) {
+    ui.add_space(16.0);
+    rule(ui, width, p);
+    ui.add_space(16.0);
 }
 
 const THEME_ROW_HEIGHT: f32 = 44.0;
@@ -841,6 +944,251 @@ fn theme_popup(ctx: &Context, app: &mut App, anchor: Rect, p: &Palette) {
         });
 }
 
+fn scale_stepper(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let percent = app.state.settings.ui_scale_percent;
+    let focused = app.focus == Focus::SettingsScale;
+    let height = 48.0;
+    let cell = 52.0;
+    // allocate_space, not a hover-sense allocation: a registered hover rect
+    // over the whole stepper would win hit-testing over the cell interacts.
+    let (_, rect) = ui.allocate_space(Vec2::new(width, height));
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(widgets::CORNER),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    let minus_rect = Rect::from_min_size(rect.min, Vec2::new(cell, height));
+    let plus_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - cell, rect.top()),
+        Vec2::new(cell, height),
+    );
+    for divider_x in [minus_rect.right(), plus_rect.left()] {
+        painter.line_segment(
+            [
+                Pos2::new(divider_x, rect.top()),
+                Pos2::new(divider_x, rect.bottom()),
+            ],
+            Stroke::new(1.0, p.line),
+        );
+    }
+    let mut step = None;
+    for (cell_rect, glyph, enabled, delta, label) in [
+        (
+            minus_rect,
+            "−",
+            percent > UI_SCALE_MIN_PERCENT,
+            -1,
+            "Decrease interface scale",
+        ),
+        (
+            plus_rect,
+            "+",
+            percent < UI_SCALE_MAX_PERCENT,
+            1,
+            "Increase interface scale",
+        ),
+    ] {
+        let response = ui.interact(
+            cell_rect,
+            ui.scope_id().with(label),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            painter.rect_filled(cell_rect.shrink(1.0), CornerRadius::same(1), p.surface);
+        }
+        painter.text(
+            cell_rect.center(),
+            Align2::CENTER_CENTER,
+            glyph,
+            font(Weight::Semibold, 17.0),
+            if enabled { p.ink } else { p.ink_muted },
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+        if enabled && response.clicked() {
+            step = Some(delta);
+        }
+    }
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        format!("{percent}%"),
+        mono(Weight::Semibold, 15.0),
+        p.ink,
+    );
+    if focused {
+        app.reveal_focus(ui, rect);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(widgets::CORNER),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(delta) = step {
+        app.step_ui_scale(delta);
+        app.focus = Focus::SettingsScale;
+    }
+    if percent != UI_SCALE_DEFAULT_PERCENT {
+        ui.add_space(4.0);
+        let (reset_rect, response) =
+            ui.allocate_exact_size(Vec2::new(160.0_f32.min(width), 44.0), Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().text(
+            Pos2::new(reset_rect.left(), reset_rect.center().y),
+            Align2::LEFT_CENTER,
+            "Reset to 100%",
+            font(Weight::Semibold, 13.5),
+            p.accent,
+        );
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, true, "Reset interface scale to 100%")
+        });
+        if response.clicked() {
+            app.reset_ui_scale();
+            app.focus = Focus::SettingsScale;
+        }
+    }
+}
+
+fn font_picker(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let current = app.state.settings.app_font;
+    let focused = app.focus == Focus::SettingsFont;
+    let pad_x = 12.0_f32;
+    let pad_y = 10.0_f32;
+    let check_slot = 24.0_f32;
+    let text_w = (width - pad_x * 2.0 - check_slot).max(60.0);
+    let sample = "Deep work, one task at a time.";
+
+    let mut chosen = None;
+    let start_pos = ui.cursor().min;
+    let mut y = start_pos.y;
+    for (index, candidate) in AppFont::ALL.into_iter().enumerate() {
+        let selected = candidate == current;
+        let label_galley = ui.painter().layout(
+            candidate.label().to_owned(),
+            preview_font(candidate, Weight::Semibold, 16.0),
+            p.ink,
+            text_w,
+        );
+        let sample_galley = ui.painter().layout(
+            sample.to_owned(),
+            preview_font(candidate, Weight::Regular, 13.0),
+            p.ink_muted,
+            text_w,
+        );
+        let desc_galley = ui.painter().layout(
+            candidate.description().to_owned(),
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+            text_w,
+        );
+        let text_h =
+            label_galley.size().y + 2.0 + sample_galley.size().y + 2.0 + desc_galley.size().y;
+        let row_h = (text_h + pad_y * 2.0).max(72.0);
+        let (row_rect, response) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let painter = ui.painter();
+        let bg_fill = if selected {
+            p.surface
+        } else if response.hovered() {
+            widgets::mix(p.bg, p.surface, 0.7)
+        } else {
+            p.bg
+        };
+        painter.rect_filled(row_rect, 0.0, bg_fill);
+        if index > 0 {
+            painter.line_segment(
+                [
+                    Pos2::new(row_rect.left(), row_rect.top()),
+                    Pos2::new(row_rect.right(), row_rect.top()),
+                ],
+                Stroke::new(1.0, p.line),
+            );
+        }
+        if selected {
+            let bar_h = (row_h - 20.0).max(20.0);
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(row_rect.left() + 1.0, row_rect.center().y - bar_h * 0.5),
+                    Vec2::new(2.0, bar_h),
+                ),
+                0.0,
+                p.accent,
+            );
+        }
+        let text_x = row_rect.left() + pad_x;
+        let mut text_y = row_rect.center().y - text_h * 0.5;
+        painter.galley(Pos2::new(text_x, text_y), label_galley.clone(), p.ink);
+        text_y += label_galley.size().y + 2.0;
+        painter.galley(
+            Pos2::new(text_x, text_y),
+            sample_galley.clone(),
+            p.ink_muted,
+        );
+        text_y += sample_galley.size().y + 2.0;
+        painter.galley(Pos2::new(text_x, text_y), desc_galley, p.ink_muted);
+
+        if selected {
+            let check = Pos2::new(row_rect.right() - 18.0, row_rect.center().y);
+            let stroke = Stroke::new(1.8, p.ink);
+            painter.line_segment(
+                [
+                    Pos2::new(check.x - 4.5, check.y + 0.2),
+                    Pos2::new(check.x - 1.2, check.y + 3.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(check.x - 1.2, check.y + 3.5),
+                    Pos2::new(check.x + 4.8, check.y - 3.5),
+                ],
+                stroke,
+            );
+        }
+        let spoken = format!("{}, {}", candidate.label(), candidate.description());
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::RadioButton, true, selected, spoken.clone())
+        });
+        if response.clicked() {
+            chosen = Some(candidate);
+        }
+        y = row_rect.bottom();
+    }
+
+    let picker_rect = Rect::from_min_max(start_pos, Pos2::new(start_pos.x + width, y));
+    ui.painter().rect_stroke(
+        picker_rect,
+        CornerRadius::same(widgets::CORNER),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    if focused {
+        app.reveal_focus(ui, picker_rect);
+        ui.painter().rect_stroke(
+            picker_rect,
+            CornerRadius::same(widgets::CORNER),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(candidate) = chosen {
+        app.set_app_font(candidate);
+        app.focus = Focus::SettingsFont;
+    }
+}
+
 fn motion_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     let reduced = app.state.settings.reduced_motion;
     let focused = app.focus == Focus::SettingsMotion;
@@ -852,6 +1200,152 @@ fn motion_track(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
     if let Some(index) = chosen {
         app.set_reduced_motion(index == 1);
         app.focus = Focus::SettingsMotion;
+    }
+}
+
+fn timer_design_picker(ui: &mut Ui, app: &mut App, width: f32, p: &Palette) {
+    let current = app.state.settings.timer_design;
+    let focused = app.focus == Focus::SettingsTimerDesign;
+    let preview = dial::preview_timer();
+    let preview_w = 76.0_f32;
+    let preview_h = 52.0_f32;
+    let pad_x = 12.0_f32;
+    let pad_y = 10.0_f32;
+    let gap_x = 12.0_f32;
+    let check_slot = 24.0_f32;
+    let text_w = (width - pad_x * 2.0 - preview_w - gap_x - check_slot).max(60.0);
+
+    let mut chosen = None;
+    let start_pos = ui.cursor().min;
+    let mut y = start_pos.y;
+    for (index, design) in TimerDesign::ALL.into_iter().enumerate() {
+        let selected = design == current;
+        let label_weight = if selected {
+            Weight::Semibold
+        } else {
+            Weight::Medium
+        };
+        let label_galley = ui.painter().layout(
+            design.label().to_owned(),
+            font(label_weight, 15.0),
+            p.ink,
+            text_w,
+        );
+        let desc_galley = ui.painter().layout(
+            design.description().to_owned(),
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+            text_w,
+        );
+        let text_h = label_galley.size().y + 2.0 + desc_galley.size().y;
+        let row_h = (text_h.max(preview_h) + pad_y * 2.0).max(68.0);
+        let (row_rect, response) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let painter = ui.painter();
+        let bg_fill = if selected {
+            p.surface
+        } else if response.hovered() {
+            widgets::mix(p.bg, p.surface, 0.7)
+        } else {
+            p.bg
+        };
+        painter.rect_filled(row_rect, 0.0, bg_fill);
+        if index > 0 {
+            painter.line_segment(
+                [
+                    Pos2::new(row_rect.left(), row_rect.top()),
+                    Pos2::new(row_rect.right(), row_rect.top()),
+                ],
+                Stroke::new(1.0, p.line),
+            );
+        }
+        if selected {
+            let bar_h = (row_h - 20.0).max(20.0);
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(row_rect.left() + 1.0, row_rect.center().y - bar_h * 0.5),
+                    Vec2::new(2.0, bar_h),
+                ),
+                0.0,
+                p.accent,
+            );
+        }
+
+        let preview_rect = Rect::from_min_size(
+            Pos2::new(
+                row_rect.left() + pad_x,
+                row_rect.center().y - preview_h * 0.5,
+            ),
+            Vec2::new(preview_w, preview_h),
+        );
+        painter.rect_filled(preview_rect, CornerRadius::same(2), p.bg);
+        painter.rect_stroke(
+            preview_rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+        dial::preview_face(ui, preview_rect, design, &preview, dial::PREVIEW_NOW, p);
+
+        let text_x = preview_rect.right() + gap_x;
+        let text_top = row_rect.center().y - text_h * 0.5;
+        painter.galley(Pos2::new(text_x, text_top), label_galley.clone(), p.ink);
+        painter.galley(
+            Pos2::new(text_x, text_top + label_galley.size().y + 2.0),
+            desc_galley,
+            p.ink_muted,
+        );
+
+        if selected {
+            let check = Pos2::new(row_rect.right() - 18.0, row_rect.center().y);
+            let stroke = Stroke::new(1.8, p.ink);
+            painter.line_segment(
+                [
+                    Pos2::new(check.x - 4.5, check.y + 0.2),
+                    Pos2::new(check.x - 1.2, check.y + 3.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(check.x - 1.2, check.y + 3.5),
+                    Pos2::new(check.x + 4.8, check.y - 3.5),
+                ],
+                stroke,
+            );
+        }
+
+        let spoken = format!("{}, {}", design.label(), design.description());
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::RadioButton, true, selected, spoken.clone())
+        });
+        if response.clicked() {
+            chosen = Some(design);
+        }
+        y = row_rect.bottom();
+    }
+
+    let picker_rect = Rect::from_min_max(start_pos, Pos2::new(start_pos.x + width, y));
+    ui.painter().rect_stroke(
+        picker_rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    if focused {
+        app.reveal_focus(ui, picker_rect);
+        ui.painter().rect_stroke(
+            picker_rect,
+            CornerRadius::same(2),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(design) = chosen {
+        app.set_timer_design(design);
+        app.focus = Focus::SettingsTimerDesign;
     }
 }
 
@@ -1340,7 +1834,7 @@ mod tests {
     #[test]
     fn theme_row_cursor_and_current_states_use_distinct_tokens() {
         let ctx = Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         let p = crate::theme::palette(crate::model::Theme::Light);
 
         let current = render_theme_row(&ctx, crate::model::Theme::Light, true, false);
@@ -1489,7 +1983,7 @@ mod tests {
         app.transfer_status = Some(TransferStatus::Err("Example failure.".to_owned()));
 
         let ctx = Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         let p = crate::theme::palette(app.state.settings.theme);
         // The first pass sizes the area; shapes land on the second.
         let mut texts: Vec<String> = Vec::new();
@@ -1569,7 +2063,7 @@ mod tests {
         let mut app = App::new(Store::from_dir(dir.clone()), 1_700_000_000);
         app.open_settings(1_700_000_000);
         let ctx = Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         let p = crate::theme::palette(app.state.settings.theme);
         let states = [
             (crate::update::UpdateState::Idle, "Not checked yet.", false),
@@ -1602,7 +2096,7 @@ mod tests {
             app.update = state;
             let texts = settings_texts(&ctx, &mut app, &p);
             for expected in [
-                "Check for updates automatically",
+                "Automatic updates",
                 "Check now",
                 &format!("Version {}", crate::update::CURRENT_VERSION),
                 status,
@@ -1615,7 +2109,7 @@ mod tests {
             assert!(
                 texts
                     .iter()
-                    .any(|text| text.contains("Check GitHub at launch")),
+                    .any(|text| text.contains("Download new releases")),
                 "{texts:?}"
             );
             assert_eq!(

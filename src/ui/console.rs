@@ -4,15 +4,26 @@ use egui::{
 };
 
 use crate::app::{App, Focus};
+use crate::model::Task;
 use crate::motion;
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::{Mode, Notice, Phase, Status, COUNTDOWN_MAX, COUNTDOWN_MIN, FLOW_BREAK_CUE};
+use crate::today;
 use crate::ui::{dial, widgets};
 
 const ROW_HEIGHT: f32 = 44.0;
 const MODE_TRACK_HEIGHT: f32 = 48.0;
 const STEPPER_VALUE_WIDTH: f32 = 76.0;
 const MODE_TRACK_GAP: f32 = 8.0;
+const FOCUS_VIEW_LABEL: &str = "Focus view";
+const CONTEXT_HEADER_GAP: f32 = 8.0;
+const CONTEXT_TITLE_TOP_WRAP: f32 = 8.0;
+const PROGRESS_SLOT_HEIGHT: f32 = 20.0;
+const PHASE_SLOT_HEIGHT: f32 = 18.0;
+const PROGRESS_BLOCK_MAX_W: f32 = 8.0;
+const PROGRESS_BLOCK_H: f32 = 8.0;
+const PROGRESS_BLOCK_GAP: f32 = 2.0;
+const PROGRESS_TEXT_GAP: f32 = 8.0;
 
 pub(crate) fn mode_track_target(status: Status) -> bool {
     status == Status::Idle
@@ -37,11 +48,11 @@ pub fn console(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Pale
 }
 
 fn console_body(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
-    context_line(ui, app, p);
+    context_line(ui, app, now, column_width, p);
     ui.add_space(8.0);
 
     let diameter = dial::ring_diameter(column_width);
-    dial::dial_with_line(ui, diameter, &app.state, now, dial_line(app, p), p);
+    dial::dial_with_line(ui, diameter, &app.state, now, dial_line(app, now, p), p);
 
     mode_track(ui, app, column_width, p);
     mode_row(ui, app, now, column_width, p);
@@ -58,45 +69,178 @@ fn console_body(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Pal
             .wrap(),
         );
     }
+    suggestion_or_up_next(ui, app, now, column_width, p);
 }
 
-fn context_line(ui: &mut Ui, app: &App, p: &Palette) {
+fn context_line(ui: &mut Ui, app: &mut App, now: i64, column_width: f32, p: &Palette) {
     let active = app.timer_active();
     let task = if active {
         app.state
             .timer
             .task_id
             .and_then(|id| app.state.tasks.iter().find(|t| t.id == id))
+            .cloned()
     } else {
         app.selected
             .and_then(|id| app.state.tasks.iter().find(|t| t.id == id))
+            .cloned()
     };
-    let (title, color) = match task {
-        Some(task) => (task.title.as_str(), p.ink),
-        None => ("No task selected", p.ink_muted),
+    let (title, color) = match task.as_ref() {
+        Some(task) => (task.title.clone(), p.ink),
+        None => ("No task selected".to_owned(), p.ink_muted),
     };
-    ui.add(
-        Label::new(
-            RichText::new(title)
-                .font(font(Weight::Semibold, 22.0))
-                .color(color),
-        )
-        .wrap(),
+    let button_width = widgets::text_button_width(ui, FOCUS_VIEW_LABEL).min(column_width);
+    let title_width = (column_width - button_width - CONTEXT_HEADER_GAP).max(0.0);
+    let title_galley = ui.painter().layout(
+        title.clone(),
+        font(Weight::Semibold, 22.0),
+        color,
+        title_width,
     );
+    let title_height = title_galley.size().y;
+    let title_offset = if title_height <= ROW_HEIGHT {
+        (ROW_HEIGHT - title_height) * 0.5
+    } else {
+        CONTEXT_TITLE_TOP_WRAP
+    };
+    let row_height = (title_offset + title_height).max(ROW_HEIGHT);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(column_width, row_height), Sense::hover());
+
+    if title_width > 0.0 {
+        let title_rect = Rect::from_min_size(
+            Pos2::new(row_rect.left(), row_rect.top() + title_offset),
+            Vec2::new(title_width, title_height + 2.0),
+        );
+        let mut title_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(title_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        title_ui.add(
+            Label::new(
+                RichText::new(title)
+                    .font(font(Weight::Semibold, 22.0))
+                    .color(color),
+            )
+            .wrap(),
+        );
+    }
+
+    let button_rect = Rect::from_min_size(
+        Pos2::new(row_rect.right() - button_width, row_rect.top()),
+        Vec2::new(button_width, ROW_HEIGHT),
+    );
+    let mut button_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt("console_focus_view")
+            .max_rect(button_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let response = widgets::text_button(&mut button_ui, FOCUS_VIEW_LABEL, p.ink_muted, true, p);
+    if response.clicked() {
+        app.open_focus_view(now);
+    }
+    if app.focus == Focus::FocusView {
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(widgets::CORNER),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+        app.reveal_focus(ui, response.rect);
+    }
+
+    ui.add_space(2.0);
+    progress_slot(ui, task.as_ref(), column_width, p);
+    ui.add_space(2.0);
+    let (phase_rect, _) =
+        ui.allocate_exact_size(Vec2::new(column_width, PHASE_SLOT_HEIGHT), Sense::hover());
     if active {
-        ui.add_space(2.0);
         let line = format!(
             "{} · {}",
             mode_label(app.state.timer.mode),
             phase_label(app.state.timer.phase)
         );
-        ui.add(
-            Label::new(
-                RichText::new(line)
-                    .font(font(Weight::Medium, 12.5))
-                    .color(p.ink_muted),
-            )
-            .wrap(),
+        ui.painter().text(
+            Pos2::new(phase_rect.left(), phase_rect.center().y),
+            Align2::LEFT_CENTER,
+            line,
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+    }
+}
+
+fn progress_block_width(available: f32, total_blocks: usize) -> f32 {
+    if total_blocks == 0 {
+        return 0.0;
+    }
+    let gaps = PROGRESS_BLOCK_GAP * (total_blocks.saturating_sub(1) as f32);
+    ((available - gaps) / total_blocks as f32).clamp(3.0, PROGRESS_BLOCK_MAX_W)
+}
+
+fn progress_slot(ui: &mut Ui, task: Option<&Task>, width: f32, p: &Palette) {
+    let (slot_rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, PROGRESS_SLOT_HEIGHT), Sense::hover());
+    let Some(task) = task else {
+        return;
+    };
+    let progress = today::task_progress(task);
+    let readout = today::progress_readout(&progress);
+    let checklist_text = progress
+        .checklist
+        .map(|(done, total)| format!("{done}/{total}"));
+    let access = match progress.checklist {
+        Some((done, total)) => format!("Progress: {readout}. Checklist {done} of {total}."),
+        None => format!("Progress: {readout}."),
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &access));
+
+    let painter = ui.painter().with_clip_rect(slot_rect);
+    let readout_galley = painter.layout_no_wrap(readout, mono(Weight::Medium, 12.0), p.ink_muted);
+    let checklist_galley = checklist_text
+        .map(|text| painter.layout_no_wrap(text, mono(Weight::Regular, 12.0), p.ink_muted));
+    let text_w = readout_galley.size().x
+        + checklist_galley
+            .as_ref()
+            .map_or(0.0, |g| PROGRESS_TEXT_GAP + g.size().x);
+
+    let mut x = slot_rect.left();
+    let cy = slot_rect.center().y;
+    if let Some(blocks) = progress.blocks {
+        let total = today::PROGRESS_BLOCKS + blocks.over;
+        let min_w = total as f32 * 3.0 + total.saturating_sub(1) as f32 * PROGRESS_BLOCK_GAP;
+        let avail = (width - text_w - PROGRESS_TEXT_GAP).max(0.0);
+        if avail >= min_w {
+            let bw = progress_block_width(avail, total);
+            let radius = CornerRadius::same(1);
+            let block_top = cy - PROGRESS_BLOCK_H * 0.5;
+            for i in 0..total {
+                let rect =
+                    Rect::from_min_size(Pos2::new(x, block_top), Vec2::new(bw, PROGRESS_BLOCK_H));
+                if i < blocks.filled {
+                    painter.rect_filled(rect, radius, p.ink);
+                } else if i < today::PROGRESS_BLOCKS {
+                    painter.rect_stroke(rect, radius, Stroke::new(1.0, p.line), StrokeKind::Inside);
+                } else {
+                    painter.rect_filled(rect, radius, p.accent);
+                }
+                x += bw + PROGRESS_BLOCK_GAP;
+            }
+            x += PROGRESS_TEXT_GAP - PROGRESS_BLOCK_GAP;
+        }
+    }
+    let readout_w = readout_galley.size().x;
+    painter.galley(
+        Pos2::new(x, cy - readout_galley.size().y * 0.5),
+        readout_galley,
+        p.ink_muted,
+    );
+    if let Some(g) = checklist_galley {
+        painter.galley(
+            Pos2::new(x + readout_w + PROGRESS_TEXT_GAP, cy - g.size().y * 0.5),
+            g,
+            p.ink_muted,
         );
     }
 }
@@ -338,13 +482,17 @@ fn flowtime_row(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
     }
 }
 
-fn dial_line(app: &App, p: &Palette) -> Option<(&'static str, Color32)> {
+fn dial_line(app: &App, now: i64, p: &Palette) -> Option<(&'static str, Color32)> {
     if let Some(notice) = app.notice {
         Some((notice_dial(notice), p.ink_muted))
     } else if app.idle_pomodoro_break() {
         Some(("Break ready", p.rest))
     } else if app.state.timer.status == Status::Idle && !has_selected_open_task(app) {
-        Some(("Select a task to begin", p.ink_muted))
+        if app.idle_suggestion_id(now).is_some() {
+            None
+        } else {
+            Some(("Select a task to begin", p.ink_muted))
+        }
     } else {
         None
     }
@@ -410,6 +558,156 @@ fn controls(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
     }
     if app.focus == Focus::Primary {
         app.reveal_focus(ui, primary_rect);
+    }
+}
+
+fn suggestion_or_up_next(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    if let Some(id) = app.idle_suggestion_id(now) {
+        if let Some(title) = app
+            .state
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title.clone())
+        {
+            ui.add_space(12.0);
+            start_with_button(ui, app, now, width, &title, p);
+        }
+        return;
+    }
+    if let Some(id) = app.up_next_id(now) {
+        if let Some(title) = app
+            .state
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title.clone())
+        {
+            ui.add_space(12.0);
+            up_next_row(ui, app, id, width, &title, p);
+        }
+    }
+}
+
+fn start_with_button(ui: &mut Ui, app: &mut App, now: i64, width: f32, title: &str, p: &Palette) {
+    let label = format!("Start with {title}");
+    let (rect, response) =
+        widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), Sense::click(), true);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let radius = CornerRadius::same(widgets::CORNER);
+    let t = hover_t.max(press_t);
+    if t > 0.0 {
+        ui.painter()
+            .rect_filled(rect, radius, widgets::overlay(p.surface, t));
+    }
+    let focused = app.focus == Focus::StartWith;
+    let stroke_color = if focused {
+        p.accent
+    } else {
+        motion::mix_state(p.line, p.ink_muted, p.ink, hover_t, press_t)
+    };
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(if focused { 2.0 } else { 1.0 }, stroke_color),
+        StrokeKind::Inside,
+    );
+    let mut text_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(14.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    text_ui.add(
+        Label::new(
+            RichText::new(&label)
+                .font(font(Weight::Semibold, 13.5))
+                .color(p.ink),
+        )
+        .truncate()
+        .selectable(false),
+    );
+    if focused {
+        app.reveal_focus(ui, rect);
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        app.start_with_suggestion(now);
+    }
+}
+
+fn up_next_row(ui: &mut Ui, app: &mut App, next_id: u64, width: f32, title: &str, p: &Palette) {
+    let enabled = !app.timer_active();
+    let is_break = app.idle_pomodoro_break() || app.state.timer.phase == Phase::Break;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = widgets::allocate(ui, Vec2::new(width, ROW_HEIGHT), sense, enabled);
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (hover_t, press_t) = widgets::state_times(ui.ctx(), response.id, hovered, pressed);
+    let t = hover_t.max(press_t);
+    if enabled && t > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(widgets::CORNER),
+            widgets::overlay(p.surface, t),
+        );
+    }
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.top()),
+            Pos2::new(rect.right(), rect.top()),
+        ],
+        Stroke::new(1.0, p.line),
+    );
+    if enabled && app.focus == Focus::UpNext {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(widgets::CORNER),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+        app.reveal_focus(ui, rect);
+    }
+
+    let prefix_color = if is_break && enabled {
+        p.rest
+    } else {
+        p.ink_muted
+    };
+    let title_color = if enabled { p.ink } else { p.ink_muted };
+    let inner = rect.shrink2(Vec2::new(4.0, 0.0));
+    let prefix = ui.painter().layout_no_wrap(
+        "Up next".to_owned(),
+        font(Weight::Medium, 12.5),
+        prefix_color,
+    );
+    let prefix_w = prefix.size().x;
+    let prefix_pos = Pos2::new(inner.left(), inner.center().y - prefix.size().y * 0.5);
+    ui.painter().galley(prefix_pos, prefix, prefix_color);
+
+    let gap = 8.0;
+    let title_left = inner.left() + prefix_w + gap;
+    let title_galley =
+        ui.painter()
+            .layout_no_wrap(title.to_owned(), font(Weight::Medium, 13.5), title_color);
+    let title_pos = Pos2::new(title_left, inner.center().y - title_galley.size().y * 0.5);
+    let mut title_clip = inner;
+    title_clip.min.x = title_left.min(inner.right());
+    ui.painter()
+        .with_clip_rect(title_clip)
+        .galley(title_pos, title_galley, title_color);
+
+    response
+        .widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("Up next: {title}")));
+
+    if enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        app.select_task(next_id);
+        app.focus = Focus::UpNext;
     }
 }
 
@@ -549,16 +847,16 @@ mod tests {
         let store = crate::model::Store::from_dir(dir.clone());
         let mut app = App::new(store, 1_700_000_000);
         assert_eq!(
-            dial_line(&app, &p).map(|(text, _)| text),
+            dial_line(&app, 1_700_000_000, &p).map(|(text, _)| text),
             Some("Select a task to begin")
         );
         app.add_text = "Task".to_owned();
         app.add_task(1_700_000_000);
         app.selected = Some(app.state.tasks[0].id);
-        assert_eq!(dial_line(&app, &p), None);
+        assert_eq!(dial_line(&app, 1_700_000_000, &p), None);
         app.notice = Some(Notice::CountdownFinished);
         assert_eq!(
-            dial_line(&app, &p).map(|(text, _)| text),
+            dial_line(&app, 1_700_000_000, &p).map(|(text, _)| text),
             Some("Countdown finished")
         );
         let _ = std::fs::remove_dir_all(&dir);

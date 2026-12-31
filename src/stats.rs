@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 
-use crate::model::StateFile;
+use crate::model::{PlannedDay, StateFile, Task};
 use crate::timer::Mode;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +89,142 @@ pub fn range_days(range: StatsRange, now: i64) -> Option<BTreeSet<String>> {
             .map(|back| day_key(today - Duration::days(back)))
             .collect(),
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanActualDay {
+    pub date: NaiveDate,
+    pub planned: Option<PlannedDay>,
+    pub actual_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanActual {
+    pub days: Vec<PlanActualDay>,
+    pub planned_mins: u32,
+    pub actual_secs: u64,
+    pub recorded_days: usize,
+    pub window_days: usize,
+    pub without_estimate: u32,
+    pub adherence_percent: Option<u32>,
+    pub first_recorded: Option<NaiveDate>,
+}
+
+/// Sum planned minutes and unestimated tasks due on `day` (open and done, excluding archived).
+pub fn planned_for_day(tasks: &[Task], day: &str) -> PlannedDay {
+    let mut planned_mins = 0u32;
+    let mut without_estimate = 0u32;
+    for task in tasks {
+        if task.archived || task.due.as_deref() != Some(day) {
+            continue;
+        }
+        match task.estimate_mins {
+            Some(mins) => planned_mins = planned_mins.saturating_add(mins),
+            None => without_estimate = without_estimate.saturating_add(1),
+        }
+    }
+    PlannedDay {
+        planned_mins,
+        without_estimate,
+    }
+}
+
+/// Upsert today's live plan snapshot into `state.plan_snapshots`.
+pub fn record_plan_snapshot(state: &mut StateFile, today: NaiveDate) {
+    let key = day_key(today);
+    let snapshot = planned_for_day(&state.tasks, &key);
+    state.plan_snapshots.insert(key, snapshot);
+}
+
+fn adherence_percent(actual_secs: u64, planned_mins: u32) -> Option<u32> {
+    if planned_mins == 0 {
+        return None;
+    }
+    let denom = u128::from(planned_mins) * 60;
+    let numer = u128::from(actual_secs) * 100;
+    // `denom` is a multiple of 60 (even), so `denom / 2` gives exact round half up.
+    let rounded = (numer + denom / 2) / denom;
+    Some(u32::try_from(rounded).unwrap_or(u32::MAX))
+}
+
+/// Compare planned minutes against recorded focus time for `range`.
+/// Today always counts as recorded using live tasks. Past days use persisted snapshots only.
+/// Totals and adherence cover recorded days only. `first_recorded` is the earliest date among
+/// valid persisted snapshots and today's live plan.
+pub fn plan_vs_actual(state: &StateFile, range: StatsRange, now: i64) -> PlanActual {
+    let today = local_date(now);
+    let dates: Vec<NaiveDate> = match range {
+        StatsRange::Today => vec![today],
+        StatsRange::SevenDays => (0..7)
+            .rev()
+            .map(|back| today - Duration::days(back))
+            .collect(),
+        StatsRange::ThirtyDays => (0..30)
+            .rev()
+            .map(|back| today - Duration::days(back))
+            .collect(),
+        StatsRange::AllTime => {
+            let mut all: BTreeSet<NaiveDate> = state
+                .plan_snapshots
+                .keys()
+                .filter_map(|key| NaiveDate::parse_from_str(key, "%Y-%m-%d").ok())
+                .collect();
+            all.insert(today);
+            all.into_iter().collect()
+        }
+    };
+
+    let mut actual_by_day: BTreeMap<&str, u64> = BTreeMap::new();
+    for session in &state.sessions {
+        let entry = actual_by_day.entry(session.day.as_str()).or_insert(0);
+        *entry = entry.saturating_add(session.secs);
+    }
+
+    let mut days = Vec::with_capacity(dates.len());
+    let mut planned_mins = 0u32;
+    let mut recorded_actual_secs = 0u64;
+    let mut recorded_days = 0usize;
+    let mut without_estimate = 0u32;
+
+    for date in dates {
+        let key = day_key(date);
+        let planned = if date == today {
+            Some(planned_for_day(&state.tasks, &key))
+        } else {
+            state.plan_snapshots.get(&key).copied()
+        };
+        let actual_secs = actual_by_day.get(key.as_str()).copied().unwrap_or(0);
+        if let Some(plan) = planned {
+            planned_mins = planned_mins.saturating_add(plan.planned_mins);
+            without_estimate = without_estimate.saturating_add(plan.without_estimate);
+            recorded_days += 1;
+            recorded_actual_secs = recorded_actual_secs.saturating_add(actual_secs);
+        }
+        days.push(PlanActualDay {
+            date,
+            planned,
+            actual_secs,
+        });
+    }
+
+    let window_days = days.len();
+    let first_recorded = state
+        .plan_snapshots
+        .keys()
+        .filter_map(|key| NaiveDate::parse_from_str(key, "%Y-%m-%d").ok())
+        .chain(std::iter::once(today))
+        .min();
+
+    PlanActual {
+        days,
+        planned_mins,
+        actual_secs: recorded_actual_secs,
+        recorded_days,
+        window_days,
+        without_estimate,
+        adherence_percent: adherence_percent(recorded_actual_secs, planned_mins),
+        first_recorded,
+    }
 }
 
 pub fn summarize(state: &StateFile, range: StatsRange, now: i64) -> StatsSummary {
@@ -979,6 +1115,318 @@ mod tests {
             session("2025-12-26", 70, &["work"]),
         ];
         state
+    }
+
+    fn planned_task(
+        id: u64,
+        due: Option<&str>,
+        estimate_mins: Option<u32>,
+        archived: bool,
+    ) -> Task {
+        Task {
+            id,
+            title: format!("Task {id}"),
+            done: false,
+            created_at: 0,
+            logged_secs: 0,
+            pomodoros: 0,
+            tags: Vec::new(),
+            estimate_mins,
+            due: due.map(str::to_owned),
+            repeat: None,
+            remind_mins: None,
+            done_at: None,
+            archived,
+            reminded_for: None,
+            notes: String::new(),
+            checklist: Vec::new(),
+            snoozed_until: None,
+        }
+    }
+
+    #[test]
+    fn planned_for_day_sums_open_and_done_skips_archived_and_other_days() {
+        let mut done = planned_task(2, Some("2026-01-03"), Some(25), false);
+        done.done = true;
+        let tasks = vec![
+            planned_task(1, Some("2026-01-03"), Some(40), false),
+            done,
+            planned_task(3, Some("2026-01-03"), None, false),
+            planned_task(4, Some("2026-01-03"), Some(90), true),
+            planned_task(5, Some("2026-01-04"), Some(60), false),
+            planned_task(6, None, Some(30), false),
+        ];
+        assert_eq!(
+            planned_for_day(&tasks, "2026-01-03"),
+            PlannedDay {
+                planned_mins: 65,
+                without_estimate: 1,
+            }
+        );
+
+        let saturating = vec![
+            planned_task(1, Some("2026-01-03"), Some(u32::MAX - 5), false),
+            planned_task(2, Some("2026-01-03"), Some(20), false),
+        ];
+        assert_eq!(
+            planned_for_day(&saturating, "2026-01-03").planned_mins,
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn record_plan_snapshot_upserts_today() {
+        let mut state = StateFile::default();
+        let today = NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+        state
+            .tasks
+            .push(planned_task(1, Some("2026-01-03"), Some(30), false));
+        record_plan_snapshot(&mut state, today);
+        assert_eq!(
+            state.plan_snapshots.get("2026-01-03").copied(),
+            Some(PlannedDay {
+                planned_mins: 30,
+                without_estimate: 0,
+            })
+        );
+
+        state
+            .tasks
+            .push(planned_task(2, Some("2026-01-03"), None, false));
+        state
+            .tasks
+            .push(planned_task(3, Some("2026-01-03"), Some(15), false));
+        record_plan_snapshot(&mut state, today);
+        assert_eq!(
+            state.plan_snapshots.get("2026-01-03").copied(),
+            Some(PlannedDay {
+                planned_mins: 45,
+                without_estimate: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn plan_vs_actual_windows_and_all_time() {
+        let now = local_ts(2026, 1, 10);
+        let mut state = StateFile::default();
+        state.plan_snapshots.insert(
+            "2025-12-01".to_owned(),
+            PlannedDay {
+                planned_mins: 60,
+                without_estimate: 0,
+            },
+        );
+        state.plan_snapshots.insert(
+            "2026-01-08".to_owned(),
+            PlannedDay {
+                planned_mins: 30,
+                without_estimate: 1,
+            },
+        );
+        state
+            .tasks
+            .push(planned_task(1, Some("2026-01-10"), Some(45), false));
+
+        let today_res = plan_vs_actual(&state, StatsRange::Today, now);
+        assert_eq!(today_res.window_days, 1);
+        assert_eq!(today_res.recorded_days, 1);
+        assert_eq!(today_res.planned_mins, 45);
+        assert_eq!(
+            today_res.first_recorded,
+            NaiveDate::from_ymd_opt(2025, 12, 1)
+        );
+
+        let seven = plan_vs_actual(&state, StatsRange::SevenDays, now);
+        assert_eq!(seven.window_days, 7);
+        assert_eq!(seven.recorded_days, 2);
+        assert_eq!(seven.planned_mins, 75);
+        assert_eq!(seven.without_estimate, 1);
+        assert_eq!(
+            seven.days.first().unwrap().date,
+            NaiveDate::from_ymd_opt(2026, 1, 4).unwrap()
+        );
+        assert_eq!(
+            seven.days.last().unwrap().date,
+            NaiveDate::from_ymd_opt(2026, 1, 10).unwrap()
+        );
+
+        let thirty = plan_vs_actual(&state, StatsRange::ThirtyDays, now);
+        assert_eq!(thirty.window_days, 30);
+        assert_eq!(thirty.recorded_days, 2);
+
+        let all = plan_vs_actual(&state, StatsRange::AllTime, now);
+        assert_eq!(all.window_days, 3);
+        assert_eq!(all.recorded_days, 3);
+        assert_eq!(all.planned_mins, 135);
+        assert_eq!(
+            all.days.iter().map(|d| d.date).collect::<Vec<_>>(),
+            vec![
+                NaiveDate::from_ymd_opt(2025, 12, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 8).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 10).unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_vs_actual_excludes_unrecorded_from_totals_and_ratio() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile::default();
+        state.plan_snapshots.insert(
+            "2026-01-01".to_owned(),
+            PlannedDay {
+                planned_mins: 60,
+                without_estimate: 0,
+            },
+        );
+        state
+            .tasks
+            .push(planned_task(1, Some("2026-01-03"), Some(60), false));
+        state.sessions = vec![
+            session("2026-01-01", 1800, &[]),
+            session("2026-01-02", 3600, &[]),
+            session("2026-01-03", 1800, &[]),
+        ];
+
+        let res = plan_vs_actual(&state, StatsRange::SevenDays, now);
+        assert_eq!(res.recorded_days, 2);
+        assert_eq!(res.planned_mins, 120);
+        assert_eq!(res.actual_secs, 3600);
+        assert_eq!(res.adherence_percent, Some(50));
+
+        let unrecorded = res
+            .days
+            .iter()
+            .find(|d| d.date == NaiveDate::from_ymd_opt(2026, 1, 2).unwrap())
+            .unwrap();
+        assert_eq!(unrecorded.planned, None);
+        assert_eq!(unrecorded.actual_secs, 3600);
+    }
+
+    #[test]
+    fn plan_vs_actual_zero_plan_none_and_over_100_uncapped() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile {
+            sessions: vec![session("2026-01-03", 5400, &[])],
+            ..StateFile::default()
+        };
+
+        let zero = plan_vs_actual(&state, StatsRange::Today, now);
+        assert_eq!(zero.planned_mins, 0);
+        assert_eq!(zero.adherence_percent, None);
+        assert_eq!(zero.first_recorded, NaiveDate::from_ymd_opt(2026, 1, 3));
+
+        state
+            .tasks
+            .push(planned_task(1, Some("2026-01-03"), Some(60), false));
+        let over = plan_vs_actual(&state, StatsRange::Today, now);
+        assert_eq!(over.adherence_percent, Some(150));
+    }
+
+    #[test]
+    fn plan_vs_actual_rounds_half_up() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile::default();
+        state
+            .tasks
+            .push(planned_task(1, Some("2026-01-03"), Some(200), false));
+
+        state.sessions = vec![session("2026-01-03", 60, &[])];
+        assert_eq!(
+            plan_vs_actual(&state, StatsRange::Today, now).adherence_percent,
+            Some(1)
+        );
+
+        state.sessions = vec![session("2026-01-03", 59, &[])];
+        assert_eq!(
+            plan_vs_actual(&state, StatsRange::Today, now).adherence_percent,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn plan_vs_actual_today_live_overrides_stale_snapshot() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile::default();
+        state.plan_snapshots.insert(
+            "2026-01-03".to_owned(),
+            PlannedDay {
+                planned_mins: 999,
+                without_estimate: 5,
+            },
+        );
+        state
+            .tasks
+            .push(planned_task(1, Some("2026-01-03"), Some(30), false));
+        state
+            .tasks
+            .push(planned_task(2, Some("2026-01-03"), None, false));
+        state.sessions = vec![session("2026-01-03", 1800, &[])];
+
+        let res = plan_vs_actual(&state, StatsRange::Today, now);
+        assert_eq!(res.planned_mins, 30);
+        assert_eq!(res.without_estimate, 1);
+        assert_eq!(res.adherence_percent, Some(100));
+        assert_eq!(
+            res.days[0].planned,
+            Some(PlannedDay {
+                planned_mins: 30,
+                without_estimate: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn state_file_plan_snapshots_default_and_normalize() {
+        let mut value = serde_json::to_value(StateFile::default()).expect("serialize state");
+        assert!(value.get("plan_snapshots").is_none());
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("plan_snapshots");
+        }
+        let mut loaded: StateFile = serde_json::from_value(value).expect("deserialize legacy");
+        assert!(loaded.plan_snapshots.is_empty());
+
+        loaded.plan_snapshots.insert(
+            "2026-01-01".to_owned(),
+            PlannedDay {
+                planned_mins: 10_081,
+                without_estimate: 10_001,
+            },
+        );
+        loaded
+            .plan_snapshots
+            .insert("1970-01-01".to_owned(), PlannedDay::default());
+        loaded
+            .plan_snapshots
+            .insert("9999-12-31".to_owned(), PlannedDay::default());
+        loaded
+            .plan_snapshots
+            .insert("1969-12-31".to_owned(), PlannedDay::default());
+        loaded
+            .plan_snapshots
+            .insert("2026-1-3".to_owned(), PlannedDay::default());
+        loaded
+            .plan_snapshots
+            .insert("2026-02-30".to_owned(), PlannedDay::default());
+        loaded
+            .plan_snapshots
+            .insert("2026/01/03".to_owned(), PlannedDay::default());
+        loaded
+            .plan_snapshots
+            .insert("invalid".to_owned(), PlannedDay::default());
+
+        loaded.normalize_loaded();
+        assert_eq!(loaded.plan_snapshots.len(), 3);
+        assert_eq!(
+            loaded.plan_snapshots.get("2026-01-01").copied(),
+            Some(PlannedDay {
+                planned_mins: 10_080,
+                without_estimate: 10_000,
+            })
+        );
+        assert!(loaded.plan_snapshots.contains_key("1970-01-01"));
+        assert!(loaded.plan_snapshots.contains_key("9999-12-31"));
     }
 
     #[test]

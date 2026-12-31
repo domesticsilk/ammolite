@@ -18,7 +18,7 @@ const NAV_GAP: f32 = 4.0;
 const WINDOW_GAP: f32 = 8.0;
 const TWO_ROW_FOCUS_GUARD: f32 = 8.0;
 const ONE_ROW_FOCUS_GUARD: f32 = 12.0;
-const NAV_LABELS: [&str; 4] = ["Main", "Stats", "Focus", "Settings"];
+const NAV_LABELS: [&str; 4] = ["Main", "Plan", "Stats", "Settings"];
 
 #[derive(Clone, Debug, PartialEq)]
 struct StripLayout {
@@ -35,6 +35,16 @@ pub fn height(window_width: f32) -> f32 {
         ROW_HEIGHT * 2.0
     } else {
         ROW_HEIGHT
+    }
+}
+
+fn active_nav_index(view: View) -> Option<usize> {
+    match view {
+        View::Main => Some(0),
+        View::Plan => Some(1),
+        View::Stats => Some(2),
+        View::Settings => Some(3),
+        View::FocusMode | View::TaskDetails => None,
     }
 }
 
@@ -55,20 +65,20 @@ fn strip_layout(rect: Rect, wordmark: Vec2, focus: Vec2, nav_widths: [f32; 4]) -
         (rect.top(), buttons_left - WINDOW_GAP)
     };
     let settings_left = nav_right - nav_widths[3];
-    let focus_nav_left = settings_left - NAV_GAP - nav_widths[2];
-    let stats_left = focus_nav_left - NAV_GAP - nav_widths[1];
-    let main_left = stats_left - NAV_GAP - nav_widths[0];
+    let stats_left = settings_left - NAV_GAP - nav_widths[2];
+    let plan_left = stats_left - NAV_GAP - nav_widths[1];
+    let main_left = plan_left - NAV_GAP - nav_widths[0];
     let nav = [
         Rect::from_min_size(
             Pos2::new(main_left, nav_y),
             Vec2::new(nav_widths[0], ROW_HEIGHT),
         ),
         Rect::from_min_size(
-            Pos2::new(stats_left, nav_y),
+            Pos2::new(plan_left, nav_y),
             Vec2::new(nav_widths[1], ROW_HEIGHT),
         ),
         Rect::from_min_size(
-            Pos2::new(focus_nav_left, nav_y),
+            Pos2::new(stats_left, nav_y),
             Vec2::new(nav_widths[2], ROW_HEIGHT),
         ),
         Rect::from_min_size(
@@ -272,6 +282,14 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                             }
                         }
                         1 => {
+                            if app.view == View::Plan {
+                                app.focus = Focus::PlanToday;
+                                app.reveal_pending = true;
+                            } else {
+                                app.open_plan(now);
+                            }
+                        }
+                        2 => {
                             if app.view == View::Stats {
                                 app.focus = Focus::StatsBack;
                                 app.reveal_pending = true;
@@ -279,7 +297,6 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                                 app.open_stats(now);
                             }
                         }
-                        2 => app.open_focus_view(now),
                         _ => {
                             if app.view == View::Settings {
                                 app.focus = Focus::SettingsBack;
@@ -290,6 +307,19 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
                         }
                     }
                 }
+            }
+
+            if let Some(index) = active_nav_index(app.view) {
+                let r = layout.nav[index];
+                let y = r.bottom() - 6.0;
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(r.left() + 6.0, y - 2.0),
+                        Pos2::new(r.right() - 6.0, y),
+                    ),
+                    0.0,
+                    p.accent,
+                );
             }
 
             window::window_buttons(ui, layout.window_row, p);
@@ -312,12 +342,13 @@ pub fn top_strip(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
 mod tests {
     use egui::{Pos2, Rect, Vec2};
 
-    use super::{height, strip_layout, StripLayout, ROW_HEIGHT, SIDE_INSET};
+    use super::{active_nav_index, height, strip_layout, StripLayout, ROW_HEIGHT, SIDE_INSET};
+    use crate::app::View;
     use crate::ui::window;
 
     const WORDMARK: Vec2 = Vec2::new(80.0, 20.0);
     const FOCUS: Vec2 = Vec2::new(96.0, 16.0);
-    const NAV_WIDTHS: [f32; 4] = [48.0, 46.0, 51.0, 68.0];
+    const NAV_WIDTHS: [f32; 4] = [48.0, 44.0, 46.0, 68.0];
 
     fn layout_at(width: f32, focus: Vec2) -> (Rect, StripLayout) {
         let strip = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height(width)));
@@ -405,7 +436,19 @@ mod tests {
         assert_eq!(height(599.0), 88.0);
         assert_eq!(height(600.0), 44.0);
         assert_eq!(height(430.0), 88.0);
+        assert_eq!(height(640.0), 44.0);
+        assert_eq!(height(780.0), 44.0);
         assert_eq!(height(1200.0), 44.0);
+    }
+
+    #[test]
+    fn active_nav_index_maps_views_to_four_tabs() {
+        assert_eq!(active_nav_index(View::Main), Some(0));
+        assert_eq!(active_nav_index(View::Plan), Some(1));
+        assert_eq!(active_nav_index(View::Stats), Some(2));
+        assert_eq!(active_nav_index(View::Settings), Some(3));
+        assert_eq!(active_nav_index(View::FocusMode), None);
+        assert_eq!(active_nav_index(View::TaskDetails), None);
     }
 
     #[test]
@@ -424,7 +467,7 @@ mod tests {
         assert!(layout.focus_rect.is_none());
         assert_drag_excludes_controls(strip, &layout);
 
-        let (short_strip, short) = layout_at(360.0, Vec2::new(60.0, 16.0));
+        let (short_strip, short) = layout_at(360.0, Vec2::new(30.0, 16.0));
         let focus = short.focus_rect.expect("short focus line fits");
         assert!(focus.right() + 8.0 <= short.nav[0].left());
         assert_drag_excludes_controls(short_strip, &short);
@@ -452,20 +495,22 @@ mod tests {
     }
 
     #[test]
-    fn one_row_strip_at_600_places_nav_before_window_gap() {
-        let (strip, layout) = layout_at(600.0, FOCUS);
-        assert!(!layout.two_row);
-        assert_eq!(layout.nav[3].right(), 600.0 - window::BUTTONS_WIDTH - 8.0);
-        for &nav in &layout.nav {
-            assert_eq!(nav.top(), 0.0);
-            assert_eq!(nav.bottom(), ROW_HEIGHT);
+    fn one_row_strip_at_600_640_and_780_places_nav_before_window_gap() {
+        for width in [600.0, 640.0, 780.0] {
+            let (strip, layout) = layout_at(width, FOCUS);
+            assert!(!layout.two_row);
+            assert_eq!(layout.nav[3].right(), width - window::BUTTONS_WIDTH - 8.0);
+            for &nav in &layout.nav {
+                assert_eq!(nav.top(), 0.0);
+                assert_eq!(nav.bottom(), ROW_HEIGHT);
+            }
+            assert_nav_geometry(strip, &layout);
+            assert_rects_inside(strip, &layout);
+            let focus = layout.focus_rect.expect("focus line fits");
+            assert_eq!(focus.left(), layout.wordmark_rect.right() + 16.0);
+            assert!(focus.right() + 12.0 <= layout.nav[0].left());
+            assert_drag_excludes_controls(strip, &layout);
         }
-        assert_nav_geometry(strip, &layout);
-        assert_rects_inside(strip, &layout);
-        let focus = layout.focus_rect.expect("focus line fits");
-        assert_eq!(focus.left(), layout.wordmark_rect.right() + 16.0);
-        assert!(focus.right() + 12.0 <= layout.nav[0].left());
-        assert_drag_excludes_controls(strip, &layout);
 
         let (wide_strip, too_wide) = layout_at(600.0, Vec2::new(200.0, 16.0));
         assert!(too_wide.focus_rect.is_none());

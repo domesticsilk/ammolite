@@ -4,6 +4,7 @@ pub mod dial;
 pub mod focus;
 pub mod ledger;
 pub mod mini;
+pub mod plan;
 pub mod settings;
 pub mod stats;
 pub mod top_strip;
@@ -85,6 +86,7 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
     let window_width = ui.available_width();
 
     for (view, key) in [
+        (View::Plan, "plan"),
         (View::Settings, "settings"),
         (View::Stats, "stats"),
         (View::FocusMode, "focus"),
@@ -116,6 +118,7 @@ pub fn frame(ui: &mut Ui, app: &mut App, now: i64) {
             banners(ui, app, now, &p, gutter);
             let w = ui.available_width();
             match app.view {
+                View::Plan => plan::plan_view(ui, app, now, w, window_width, &p),
                 View::Settings => settings::settings(ui, app, now, w, window_width, &p),
                 View::Stats => stats::stats_view(ui, app, now, w, window_width, &p),
                 View::FocusMode => focus::focus_view(ui, app, now, w, window_width, &p),
@@ -135,6 +138,20 @@ fn sync_style(ctx: &Context, app: &mut App) {
         theme::apply(ctx, theme, reduced);
         app.last_theme = Some(theme);
         app.last_reduced_motion = Some(reduced);
+    }
+    let app_font = app.state.settings.app_font;
+    if app.last_app_font != Some(app_font) {
+        theme::install_fonts(ctx, app_font);
+        app.last_app_font = Some(app_font);
+    }
+    // The persisted scale setting is the single source of truth, so egui's
+    // built-in keyboard zoom stays off and Ctrl + / - / 0 route through
+    // App::route_zoom_shortcuts instead. Mini mode shares the same zoom.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    let scale_percent = app.state.settings.ui_scale_percent;
+    if app.last_ui_scale_percent != Some(scale_percent) {
+        ctx.set_zoom_factor(scale_percent as f32 / 100.0);
+        app.last_ui_scale_percent = Some(scale_percent);
     }
 }
 
@@ -530,7 +547,7 @@ mod tests {
             path: dir.join("staged"),
         };
         let ctx = Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         let p = crate::theme::palette(app.state.settings.theme);
         let mut texts = Vec::new();
         for _ in 0..2 {
@@ -595,7 +612,13 @@ mod tests {
 
     #[test]
     fn update_banner_shows_in_regular_views_but_not_focus_or_mini() {
-        for view in [View::Main, View::TaskDetails, View::Stats, View::Settings] {
+        for view in [
+            View::Main,
+            View::Plan,
+            View::TaskDetails,
+            View::Stats,
+            View::Settings,
+        ] {
             let texts = rendered_banner_texts(view, false);
             for expected in [
                 "Ammolite 0.6.0 is ready to install.",
@@ -623,7 +646,13 @@ mod tests {
     fn focus_hides_top_strip_and_reserves_banner_gutter() {
         assert!(!top_strip_visible(View::FocusMode));
         assert_eq!(banner_right_gutter(View::FocusMode), 44.0);
-        for view in [View::Main, View::Stats, View::Settings, View::TaskDetails] {
+        for view in [
+            View::Main,
+            View::Plan,
+            View::Stats,
+            View::Settings,
+            View::TaskDetails,
+        ] {
             assert!(top_strip_visible(view));
             assert_eq!(banner_right_gutter(view), 0.0);
         }

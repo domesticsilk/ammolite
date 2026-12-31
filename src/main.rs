@@ -44,7 +44,6 @@ fn main() -> eframe::Result<()> {
         "Ammolite",
         options,
         Box::new(move |cc| {
-            theme::install_fonts(&cc.egui_ctx);
             let (activate_tx, activate_rx) = mpsc::channel();
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
@@ -56,6 +55,7 @@ fn main() -> eframe::Result<()> {
                 }
             });
             let mut app = App::new(Store::new(), unix_now());
+            theme::install_fonts(&cc.egui_ctx, app.state.settings.app_font);
             app.attach_instance_listener(activate_rx);
             let _ = ammolite::autostart::set(app.state.settings.launch_at_login);
             app.attach_tray(&cc.egui_ctx);
