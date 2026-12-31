@@ -426,6 +426,10 @@ pub struct Settings {
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// Tags excluded from Stats Weekly towers segmentation, in the order
+    /// they were hidden. Empty means every tag can segment a tower.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_tower_tags: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -471,6 +475,7 @@ impl Default for Settings {
             close_to_tray: true,
             launch_at_login: false,
             auto_check_updates: true,
+            hidden_tower_tags: Vec::new(),
         }
     }
 }
@@ -574,6 +579,31 @@ mod appearance_tests {
         let loaded: Settings = serde_json::from_str(json).expect("deserialize legacy settings");
         assert_eq!(loaded.app_font, AppFont::InstrumentSans);
         assert_eq!(loaded.ui_scale_percent, UI_SCALE_DEFAULT_PERCENT);
+    }
+
+    #[test]
+    fn hidden_tower_tags_default_empty_and_round_trip() {
+        assert!(Settings::default().hidden_tower_tags.is_empty());
+        let settings = Settings {
+            hidden_tower_tags: vec!["main".into(), "extra".into()],
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).expect("serialize settings");
+        let loaded: Settings = serde_json::from_str(&json).expect("deserialize settings");
+        assert_eq!(loaded.hidden_tower_tags, vec!["main", "extra"]);
+
+        let legacy = r#"{
+            "theme": "light",
+            "mode": "pomodoro",
+            "countdown_secs": 1500,
+            "reduced_motion": false,
+            "sound": true,
+            "notifications": true,
+            "daily_goal_mins": 0,
+            "idle_pause": true
+        }"#;
+        let loaded: Settings = serde_json::from_str(legacy).expect("deserialize legacy settings");
+        assert!(loaded.hidden_tower_tags.is_empty());
     }
 
     #[test]
@@ -691,6 +721,17 @@ impl StateFile {
             .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX);
         self.settings.daily_goal_mins = self.settings.daily_goal_mins.min(720);
         self.settings.ui_scale_percent = normalize_ui_scale_percent(self.settings.ui_scale_percent);
+        let mut seen_tags = std::collections::BTreeSet::new();
+        self.settings.hidden_tower_tags.retain(|tag| {
+            let tag = tag.trim().trim_start_matches('#').to_lowercase();
+            !tag.is_empty() && tag.chars().count() <= 24 && seen_tags.insert(tag)
+        });
+        self.settings.hidden_tower_tags = self
+            .settings
+            .hidden_tower_tags
+            .iter()
+            .map(|tag| tag.trim().trim_start_matches('#').to_lowercase())
+            .collect();
         self.settings.pomodoro_work_mins = self
             .settings
             .pomodoro_work_mins

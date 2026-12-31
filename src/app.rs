@@ -192,6 +192,7 @@ pub enum Focus {
     SettingsImportCancel,
     StatsBack,
     StatsRange,
+    StatsTowerTags,
     StatsLog,
     FocusModeBreak,
     FocusModePrimary,
@@ -333,6 +334,7 @@ pub struct App {
     pub(crate) focus_controls_bounds: egui::Rect,
     pub stats_range: StatsRange,
     pub stats_log_selected: Option<u64>,
+    pub tower_tag_selected: usize,
     pub session_edit: Option<SessionEdit>,
     pub editing: Option<Edit>,
     pub done_open: bool,
@@ -411,6 +413,7 @@ impl App {
             focus_controls_bounds: egui::Rect::NOTHING,
             stats_range: StatsRange::default(),
             stats_log_selected: None,
+            tower_tag_selected: 0,
             session_edit: None,
             editing: None,
             done_open: false,
@@ -953,6 +956,36 @@ impl App {
             None => rows.len() - 1,
         };
         self.stats_log_selected = Some(rows[next].id);
+    }
+
+    /// Toggle whether `tag` segments Weekly towers. Persisted in Settings.
+    pub fn toggle_tower_tag(&mut self, tag: &str) {
+        let hidden = &mut self.state.settings.hidden_tower_tags;
+        if let Some(index) = hidden.iter().position(|t| t == tag) {
+            hidden.remove(index);
+        } else {
+            hidden.push(tag.to_owned());
+        }
+        self.notice = None;
+        self.save();
+    }
+
+    pub fn move_tower_tag_selection(&mut self, delta: i32, now: i64) {
+        let tags = crate::stats::tower_tags(&self.state, now);
+        if tags.is_empty() {
+            return;
+        }
+        let next =
+            (self.tower_tag_selected as i32 + delta).clamp(0, tags.len() as i32 - 1) as usize;
+        self.tower_tag_selected = next;
+    }
+
+    pub fn toggle_selected_tower_tag(&mut self, now: i64) {
+        let tags = crate::stats::tower_tags(&self.state, now);
+        if let Some(tag) = tags.get(self.tower_tag_selected.min(tags.len().saturating_sub(1))) {
+            let tag = tag.clone();
+            self.toggle_tower_tag(&tag);
+        }
     }
 
     pub fn normalize_stats_log_selection(&mut self, now: i64) {
@@ -2689,6 +2722,7 @@ impl App {
             | Focus::SettingsImportCancel
             | Focus::StatsBack
             | Focus::StatsRange
+            | Focus::StatsTowerTags
             | Focus::StatsLog
             | Focus::FocusModeBreak
             | Focus::FocusModePrimary
@@ -3015,6 +3049,17 @@ impl App {
                 }
                 if activate {
                     self.next_stats_range(1, now);
+                }
+            }
+            Focus::StatsTowerTags => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+                    self.move_tower_tag_selection(-1, now);
+                }
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+                    self.move_tower_tag_selection(1, now);
+                }
+                if activate {
+                    self.toggle_selected_tower_tag(now);
                 }
             }
             Focus::StatsLog => {
@@ -3483,6 +3528,9 @@ impl App {
             }
             View::Stats => {
                 let mut cycle = vec![Focus::StatsBack, Focus::StatsRange];
+                if !crate::stats::tower_tags(&self.state, now).is_empty() {
+                    cycle.push(Focus::StatsTowerTags);
+                }
                 if self.session_log_total(now) > 0 {
                     cycle.push(Focus::StatsLog);
                 }
@@ -3663,8 +3711,12 @@ impl App {
                     Focus::SettingsImportConfirm,
                     Focus::SettingsImportCancel,
                 ];
-                const STATS_ORDER: [Focus; 3] =
-                    [Focus::StatsBack, Focus::StatsRange, Focus::StatsLog];
+                const STATS_ORDER: [Focus; 4] = [
+                    Focus::StatsBack,
+                    Focus::StatsRange,
+                    Focus::StatsTowerTags,
+                    Focus::StatsLog,
+                ];
                 const DETAILS_ORDER: [Focus; 4] = [
                     Focus::DetailsBack,
                     Focus::DetailsNotes,

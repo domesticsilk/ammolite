@@ -207,7 +207,7 @@ fn content(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette, entry:
     });
     ui.add_space(20.0);
     let towers = weekly_towers(&app.state, now);
-    tower_block(ui, &towers, now, width, entry, p);
+    tower_block(ui, app, &towers, now, width, entry, p);
     ui.add_space(20.0);
     let plan_actual = stats::plan_vs_actual(&app.state, app.stats_range, now);
     with_reveal(ui, reveal, |ui| {
@@ -1441,7 +1441,15 @@ fn empty_week_note(towers: &WeeklyTowers) -> Option<&'static str> {
     }
 }
 
-fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, entry: f32, p: &Palette) {
+fn tower_block(
+    ui: &mut Ui,
+    app: &mut App,
+    towers: &WeeklyTowers,
+    now: i64,
+    width: f32,
+    entry: f32,
+    p: &Palette,
+) {
     let entry = entry.clamp(0.0, 1.0);
     ui.add(Label::new(
         RichText::new("Weekly towers")
@@ -1555,6 +1563,7 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, entry: 
     if let Some(note) = empty_week_note(towers) {
         ui.add_space(8.0);
         empty_note(ui, note, p);
+        tower_tag_toggles(ui, app, now, width, p);
         return;
     }
 
@@ -1609,6 +1618,120 @@ fn tower_block(ui: &mut Ui, towers: &WeeklyTowers, now: i64, width: f32, entry: 
             let _ = response.on_hover_text(&hover);
         }
     });
+    tower_tag_toggles(ui, app, now, width, p);
+}
+
+/// Checkbox rows choosing which tags segment Weekly towers. Checked means
+/// the tag can segment; unchecking `#main` and `#extra` leaves subject
+/// tags. Keyboard: Tab to the list, arrows move, Enter or Space toggles.
+fn tower_tag_toggles(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let tags = stats::tower_tags(&app.state, now);
+    if tags.is_empty() {
+        return;
+    }
+    if app.tower_tag_selected >= tags.len() {
+        app.tower_tag_selected = tags.len() - 1;
+    }
+    ui.add_space(16.0);
+    ui.add(Label::new(
+        RichText::new("Tags in towers")
+            .font(font(Weight::Medium, 12.5))
+            .color(p.ink_muted),
+    ));
+    ui.add_space(2.0);
+    ui.add(
+        Label::new(
+            RichText::new("Uncheck a tag to leave it out of the towers.")
+                .font(font(Weight::Medium, 12.5))
+                .color(p.ink_muted),
+        )
+        .wrap(),
+    );
+    ui.add_space(8.0);
+    let focused = app.focus == Focus::StatsTowerTags;
+    let mut toggle: Option<String> = None;
+    for (index, tag) in tags.iter().enumerate() {
+        if index > 0 {
+            rule(ui, width, p);
+        }
+        let shown = !app.state.settings.hidden_tower_tags.contains(tag);
+        let selected = focused && index == app.tower_tag_selected;
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
+        if selected {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(widgets::CORNER), p.surface);
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                CornerRadius::same(widgets::CORNER),
+                Stroke::new(2.0, p.accent),
+                StrokeKind::Inside,
+            );
+            app.reveal_focus(ui, rect);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(widgets::CORNER), p.surface);
+        }
+        let box_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 22.0, rect.center().y),
+            Vec2::splat(18.0),
+        );
+        let painter = ui.painter();
+        if shown {
+            painter.rect_filled(box_rect, CornerRadius::same(widgets::CORNER), p.accent);
+            let stroke = Stroke::new(2.0, p.on_accent);
+            let a = Pos2::new(box_rect.left() + 4.5, box_rect.center().y);
+            let b = Pos2::new(box_rect.left() + 7.8, box_rect.bottom() - 4.5);
+            let c = Pos2::new(box_rect.right() - 4.0, box_rect.top() + 4.8);
+            painter.line_segment([a, b], stroke);
+            painter.line_segment([b, c], stroke);
+        } else {
+            painter.rect_stroke(
+                box_rect,
+                CornerRadius::same(widgets::CORNER),
+                Stroke::new(1.5, p.ink_muted),
+                StrokeKind::Inside,
+            );
+        }
+        let label = format!("#{tag}");
+        let state_label = if shown { "Shown" } else { "Hidden" };
+        let label_galley = painter.layout_no_wrap(
+            label.clone(),
+            font(Weight::Medium, 15.0),
+            if shown { p.ink } else { p.ink_muted },
+        );
+        painter.galley(
+            Pos2::new(
+                rect.left() + 44.0,
+                rect.center().y - label_galley.size().y / 2.0,
+            ),
+            label_galley,
+            if shown { p.ink } else { p.ink_muted },
+        );
+        let state_galley = painter.layout_no_wrap(
+            state_label.to_owned(),
+            font(Weight::Medium, 12.5),
+            p.ink_muted,
+        );
+        painter.galley(
+            Pos2::new(
+                rect.right() - state_galley.size().x,
+                rect.center().y - state_galley.size().y / 2.0,
+            ),
+            state_galley,
+            p.ink_muted,
+        );
+        let a11y = format!("Show {label} in Weekly towers");
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, shown, &a11y));
+        if response.clicked() {
+            app.tower_tag_selected = index;
+            app.focus = Focus::StatsTowerTags;
+            toggle = Some(tag.clone());
+        }
+        let _ = response.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    if let Some(tag) = toggle {
+        app.toggle_tower_tag(&tag);
+    }
 }
 
 fn weekday_bar_height(secs: u64, max_secs: u64, entry: f32) -> f32 {
