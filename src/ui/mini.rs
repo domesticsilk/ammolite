@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(mini_clock_cap(232.0, 120.0, true), 30.0);
 
         let ctx = egui::Context::default();
-        theme::install_fonts(&ctx);
+        theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
             egui::Area::new(egui::Id::unique("mini-clock-test")).show(ctx, |ui| {
                 let cap = mini_clock_cap(232.0, 158.0, true);
@@ -233,7 +233,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let run = |frames: Vec<Vec<Event>>| {
             let ctx = egui::Context::default();
-            theme::install_fonts(&ctx);
+            theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
             let mut app = App::new(crate::model::Store::from_dir(dir.clone()), 1_700_000_000);
             app.mini = true;
             app.focus = Focus::MiniPrimary;

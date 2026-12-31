@@ -264,10 +264,142 @@ pub struct FocusSession {
     pub repeat_closed: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerDesign {
+    #[default]
+    Segmented,
+    HairlineArc,
+    LinearScale,
+    EditorialRule,
+}
+
+impl TimerDesign {
+    pub const ALL: [TimerDesign; 4] = [
+        TimerDesign::Segmented,
+        TimerDesign::HairlineArc,
+        TimerDesign::LinearScale,
+        TimerDesign::EditorialRule,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimerDesign::Segmented => "Segmented ring",
+            TimerDesign::HairlineArc => "Hairline arc",
+            TimerDesign::LinearScale => "Linear scale",
+            TimerDesign::EditorialRule => "Editorial rule",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            TimerDesign::Segmented => {
+                "Sixty discrete blocks with chunk gaps and an inner seconds sweep."
+            }
+            TimerDesign::HairlineArc => {
+                "Engraved minute ticks around a continuous thin progress arc."
+            }
+            TimerDesign::LinearScale => "Mono digits above a graduated sixty-block horizontal bar.",
+            TimerDesign::EditorialRule => {
+                "Oversized numerals over a hairline rule with chunk marks."
+            }
+        }
+    }
+
+    pub fn step(self, delta: i32) -> TimerDesign {
+        let index = Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .unwrap_or(0);
+        let next = (index as i32 + delta).rem_euclid(Self::ALL.len() as i32) as usize;
+        Self::ALL[next]
+    }
+}
+
+/// UI typeface choice. Instrument Sans is the identity default; the others
+/// each earn their place (Persian coverage, legibility, instrument mono).
+/// Spline Sans Mono stays the numeric/clock face for every choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppFont {
+    #[default]
+    InstrumentSans,
+    Vazirmatn,
+    AtkinsonHyperlegible,
+    SplineSansMono,
+}
+
+impl AppFont {
+    pub const ALL: [AppFont; 4] = [
+        AppFont::InstrumentSans,
+        AppFont::Vazirmatn,
+        AppFont::AtkinsonHyperlegible,
+        AppFont::SplineSansMono,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppFont::InstrumentSans => "Instrument Sans",
+            AppFont::Vazirmatn => "Vazirmatn",
+            AppFont::AtkinsonHyperlegible => "Atkinson Hyperlegible",
+            AppFont::SplineSansMono => "Spline Sans Mono",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            AppFont::InstrumentSans => "Default. Quiet grotesque for warm paper.",
+            AppFont::Vazirmatn => "Open apertures, even rhythm.",
+            AppFont::AtkinsonHyperlegible => "Letterforms shaped for legibility.",
+            AppFont::SplineSansMono => "The instrument mono, everywhere.",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> AppFont {
+        let index = Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .unwrap_or(0);
+        let next = (index as i32 + delta).rem_euclid(Self::ALL.len() as i32) as usize;
+        Self::ALL[next]
+    }
+}
+
+pub const UI_SCALE_MIN_PERCENT: u16 = 80;
+pub const UI_SCALE_MAX_PERCENT: u16 = 140;
+pub const UI_SCALE_STEP_PERCENT: u16 = 10;
+pub const UI_SCALE_DEFAULT_PERCENT: u16 = 100;
+
+/// Clamp to the supported range and snap to the nearest step, so a
+/// hand-edited state file can never produce an off-grid scale.
+pub fn normalize_ui_scale_percent(percent: u16) -> u16 {
+    let clamped = percent.clamp(UI_SCALE_MIN_PERCENT, UI_SCALE_MAX_PERCENT);
+    let steps =
+        (clamped - UI_SCALE_MIN_PERCENT + UI_SCALE_STEP_PERCENT / 2) / UI_SCALE_STEP_PERCENT;
+    UI_SCALE_MIN_PERCENT + steps * UI_SCALE_STEP_PERCENT
+}
+
+pub fn step_ui_scale_percent(percent: u16, delta_steps: i32) -> u16 {
+    let next =
+        normalize_ui_scale_percent(percent) as i32 + delta_steps * UI_SCALE_STEP_PERCENT as i32;
+    normalize_ui_scale_percent(next.clamp(0, u16::MAX as i32) as u16)
+}
+
+fn default_ui_scale_percent() -> u16 {
+    UI_SCALE_DEFAULT_PERCENT
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    #[serde(default)]
+    pub timer_design: TimerDesign,
+    #[serde(default)]
+    pub app_font: AppFont,
+    /// Interface scale in percent; 100 is the designed size.
+    #[serde(default = "default_ui_scale_percent")]
+    pub ui_scale_percent: u16,
     pub mode: Mode,
     pub countdown_secs: u64,
     pub reduced_motion: bool,
@@ -320,6 +452,9 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: Theme::Light,
+            timer_design: TimerDesign::Segmented,
+            app_font: AppFont::InstrumentSans,
+            ui_scale_percent: UI_SCALE_DEFAULT_PERCENT,
             mode: Mode::Pomodoro,
             countdown_secs: crate::timer::COUNTDOWN_DEFAULT,
             reduced_motion: false,
@@ -340,6 +475,176 @@ impl Default for Settings {
     }
 }
 
+#[cfg(test)]
+mod timer_design_tests {
+    use super::*;
+
+    #[test]
+    fn timer_design_defaults_to_segmented_and_round_trips() {
+        assert_eq!(Settings::default().timer_design, TimerDesign::Segmented);
+        for design in TimerDesign::ALL {
+            let settings = Settings {
+                timer_design: design,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize settings");
+            let loaded: Settings = serde_json::from_str(&json).expect("deserialize settings");
+            assert_eq!(loaded.timer_design, design);
+        }
+    }
+
+    #[test]
+    fn old_settings_json_without_timer_design_defaults_to_segmented() {
+        let json = r#"{
+            "theme": "light",
+            "mode": "pomodoro",
+            "countdown_secs": 1500,
+            "reduced_motion": false,
+            "sound": true,
+            "notifications": true,
+            "daily_goal_mins": 0,
+            "idle_pause": true
+        }"#;
+        let loaded: Settings = serde_json::from_str(json).expect("deserialize legacy settings");
+        assert_eq!(loaded.timer_design, TimerDesign::Segmented);
+    }
+
+    #[test]
+    fn timer_design_serde_names_and_wrapping_step() {
+        assert_eq!(
+            serde_json::to_string(&TimerDesign::Segmented).unwrap(),
+            "\"segmented\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TimerDesign::HairlineArc).unwrap(),
+            "\"hairline_arc\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TimerDesign::LinearScale).unwrap(),
+            "\"linear_scale\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TimerDesign::EditorialRule).unwrap(),
+            "\"editorial_rule\""
+        );
+        assert_eq!(TimerDesign::Segmented.step(-1), TimerDesign::EditorialRule);
+        assert_eq!(TimerDesign::EditorialRule.step(1), TimerDesign::Segmented);
+        assert_eq!(TimerDesign::HairlineArc.step(1), TimerDesign::LinearScale);
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn app_font_and_scale_default_and_round_trip() {
+        assert_eq!(Settings::default().app_font, AppFont::InstrumentSans);
+        assert_eq!(
+            Settings::default().ui_scale_percent,
+            UI_SCALE_DEFAULT_PERCENT
+        );
+        for app_font in AppFont::ALL {
+            for ui_scale_percent in [80, 100, 140] {
+                let settings = Settings {
+                    app_font,
+                    ui_scale_percent,
+                    ..Settings::default()
+                };
+                let json = serde_json::to_string(&settings).expect("serialize settings");
+                let loaded: Settings = serde_json::from_str(&json).expect("deserialize settings");
+                assert_eq!(loaded.app_font, app_font);
+                assert_eq!(loaded.ui_scale_percent, ui_scale_percent);
+            }
+        }
+    }
+
+    #[test]
+    fn old_settings_json_without_font_or_scale_defaults() {
+        let json = r#"{
+            "theme": "light",
+            "mode": "pomodoro",
+            "countdown_secs": 1500,
+            "reduced_motion": false,
+            "sound": true,
+            "notifications": true,
+            "daily_goal_mins": 0,
+            "idle_pause": true
+        }"#;
+        let loaded: Settings = serde_json::from_str(json).expect("deserialize legacy settings");
+        assert_eq!(loaded.app_font, AppFont::InstrumentSans);
+        assert_eq!(loaded.ui_scale_percent, UI_SCALE_DEFAULT_PERCENT);
+    }
+
+    #[test]
+    fn app_font_serde_names_and_wrapping_step() {
+        assert_eq!(
+            serde_json::to_string(&AppFont::InstrumentSans).unwrap(),
+            "\"instrument_sans\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AppFont::Vazirmatn).unwrap(),
+            "\"vazirmatn\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AppFont::AtkinsonHyperlegible).unwrap(),
+            "\"atkinson_hyperlegible\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AppFont::SplineSansMono).unwrap(),
+            "\"spline_sans_mono\""
+        );
+        assert_eq!(AppFont::InstrumentSans.step(-1), AppFont::SplineSansMono);
+        assert_eq!(AppFont::SplineSansMono.step(1), AppFont::InstrumentSans);
+    }
+
+    #[test]
+    fn ui_scale_normalizes_clamps_and_steps() {
+        assert_eq!(normalize_ui_scale_percent(0), 80);
+        assert_eq!(normalize_ui_scale_percent(79), 80);
+        assert_eq!(normalize_ui_scale_percent(84), 80);
+        assert_eq!(normalize_ui_scale_percent(85), 90);
+        assert_eq!(normalize_ui_scale_percent(100), 100);
+        assert_eq!(normalize_ui_scale_percent(137), 140);
+        assert_eq!(normalize_ui_scale_percent(999), 140);
+        assert_eq!(step_ui_scale_percent(100, 1), 110);
+        assert_eq!(step_ui_scale_percent(100, -1), 90);
+        assert_eq!(step_ui_scale_percent(140, 1), 140);
+        assert_eq!(step_ui_scale_percent(80, -1), 80);
+        assert_eq!(step_ui_scale_percent(95, 1), 110);
+    }
+}
+
+const PLANNED_MINS_MAX: u32 = 10_080;
+const WITHOUT_ESTIMATE_MAX: u32 = 10_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedDay {
+    #[serde(default)]
+    pub planned_mins: u32,
+    #[serde(default)]
+    pub without_estimate: u32,
+}
+
+fn is_canonical_day_key(key: &str) -> bool {
+    use chrono::{Datelike, NaiveDate};
+    let bytes = key.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return false;
+    }
+    matches!(
+        NaiveDate::parse_from_str(key, "%Y-%m-%d"),
+        Ok(date) if (1970..=9999).contains(&date.year())
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateFile {
     pub version: u32,
@@ -352,6 +657,8 @@ pub struct StateFile {
     pub sessions: Vec<FocusSession>,
     #[serde(default = "one")]
     pub next_session_id: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plan_snapshots: BTreeMap<String, PlannedDay>,
 }
 
 fn one() -> u64 {
@@ -370,6 +677,7 @@ impl Default for StateFile {
             day_log: BTreeMap::new(),
             sessions: Vec::new(),
             next_session_id: 1,
+            plan_snapshots: BTreeMap::new(),
         }
     }
 }
@@ -382,6 +690,7 @@ impl StateFile {
             .countdown_secs
             .clamp(COUNTDOWN_MIN, COUNTDOWN_MAX);
         self.settings.daily_goal_mins = self.settings.daily_goal_mins.min(720);
+        self.settings.ui_scale_percent = normalize_ui_scale_percent(self.settings.ui_scale_percent);
         self.settings.pomodoro_work_mins = self
             .settings
             .pomodoro_work_mins
@@ -401,6 +710,14 @@ impl StateFile {
         for task in &mut self.tasks {
             task.sanitize_details();
         }
+        self.plan_snapshots.retain(|day, snap| {
+            if !is_canonical_day_key(day) {
+                return false;
+            }
+            snap.planned_mins = snap.planned_mins.min(PLANNED_MINS_MAX);
+            snap.without_estimate = snap.without_estimate.min(WITHOUT_ESTIMATE_MAX);
+            true
+        });
         self.timer.cycle_done = self.timer.cycle_done.min(self.settings.pomodoro_cycle);
         timer::refresh_idle_pomodoro(self);
     }

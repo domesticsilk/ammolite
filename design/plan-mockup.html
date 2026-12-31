@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ammolite Plan mockup</title>
+<style>
+@font-face{font-family:"Instrument Sans";src:url("../assets/fonts/InstrumentSans-Regular.ttf");font-weight:400}
+@font-face{font-family:"Instrument Sans";src:url("../assets/fonts/InstrumentSans-Medium.ttf");font-weight:500}
+@font-face{font-family:"Instrument Sans";src:url("../assets/fonts/InstrumentSans-SemiBold.ttf");font-weight:600}
+@font-face{font-family:"Spline Sans Mono";src:url("../assets/fonts/SplineSansMono-Medium.ttf");font-weight:500}
+@font-face{font-family:"Spline Sans Mono";src:url("../assets/fonts/SplineSansMono-SemiBold.ttf");font-weight:600}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#E7E0D2;font-family:"Instrument Sans",sans-serif;color:#1E1C18;padding:32px}
+.caption{font-size:13px;font-weight:600;margin:0 0 10px 2px}
+.caption span{color:#6B6558;font-weight:500}
+.win{background:#F2EDE4;border:1px solid #D8D0C2;margin-bottom:40px}
+.strip{height:44px;display:flex;align-items:center;gap:16px;padding:0 0 0 20px;border-bottom:1px solid #D8D0C2}
+.brand{width:14px;height:14px;background:repeating-linear-gradient(45deg,#1E1C18 0 1.5px,transparent 1.5px 4px);border:1px solid #1E1C18}
+.wordmark{font-size:17px;font-weight:600}
+.focus-today{font-size:12.5px;color:#6B6558;font-weight:500}
+.focus-today b{font-family:"Spline Sans Mono",monospace;font-weight:500;color:#1E1C18}
+.nav{margin-left:auto;display:flex;gap:4px;align-items:center}
+.nav a{font-size:14px;font-weight:600;color:#1E1C18;text-decoration:none;padding:12px 6px;position:relative}
+.nav a.active::after{content:"";position:absolute;left:6px;right:6px;bottom:6px;height:2px;background:#C94518}
+.wbtns{display:flex}
+.wbtns span{width:44px;height:44px;display:grid;place-items:center;font-size:13px}
+.plan-head{display:flex;align-items:baseline;padding:18px 20px 12px}
+.plan-head h1{font-size:24px;font-weight:600}
+.plan-head .range{font-size:12.5px;color:#6B6558;font-weight:500;margin-left:12px}
+.week-nav{margin-left:auto;display:flex;align-items:center;gap:4px;font-size:13.5px;font-weight:600}
+.week-nav span{padding:8px 10px;border:1px solid transparent}
+.week-nav .today{border-color:#D8D0C2;background:#FAF7F0;border-radius:2px}
+.overdue{display:flex;align-items:center;gap:14px;margin:0 20px;padding:9px 12px;background:#FAF7F0;border:1px solid #D8D0C2;border-radius:2px;font-size:13px}
+.hatch{width:12px;height:12px;flex:none;background:repeating-linear-gradient(45deg,#9B2C1F 0 1.5px,transparent 1.5px 4px);border:1px solid #9B2C1F}
+.overdue b{font-weight:600;color:#9B2C1F}
+.overdue .item{font-weight:500}
+.overdue .when{color:#6B6558;font-size:12.5px}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);margin:14px 20px 0;border-top:1px solid #D8D0C2;border-left:1px solid #D8D0C2}
+.day{border-right:1px solid #D8D0C2;border-bottom:1px solid #D8D0C2;padding:12px 12px 8px;min-height:340px;display:flex;flex-direction:column}
+.day.past{background:rgba(216,208,194,.18)}
+.day.today{background:#FAF7F0;box-shadow:inset 0 2px 0 #C94518}
+.dow{font-size:12.5px;font-weight:600;color:#6B6558}
+.day.today .dow{color:#C94518}
+.date{font-family:"Spline Sans Mono",monospace;font-size:22px;font-weight:600;line-height:1.15}
+.day.past .date{color:#6B6558}
+.cap{display:flex;gap:2px;margin:8px 0 5px}
+.cap i{flex:1;height:6px;border:1px solid #D8D0C2}
+.cap i.on{background:#1E1C18;border-color:#1E1C18}
+.cap i.over{background:#C94518;border-color:#C94518}
+.day.today .cap i.on{background:#C94518;border-color:#C94518}
+.load{font-family:"Spline Sans Mono",monospace;font-size:11.5px;color:#6B6558;margin-bottom:12px}
+.load b{color:#1E1C18;font-weight:500}
+.load .over-t{color:#C94518;font-weight:600}
+.task{padding:8px 8px 8px 0;border-top:1px solid #D8D0C2;display:flex;gap:8px;align-items:flex-start}
+.task:first-of-type{border-top:none}
+.box{width:15px;height:15px;flex:none;border:1.5px solid #6B6558;border-radius:2px;margin-top:2px;position:relative}
+.task.done .box{background:#C94518;border-color:#C94518}
+.task.done .box::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #FFF9F0;border-width:0 2px 2px 0;transform:rotate(42deg)}
+.task.done .title{color:#6B6558;text-decoration:line-through}
+.marker{width:7px;height:7px;background:#C94518;flex:none;margin-top:6px}
+.title{font-size:13.5px;font-weight:500;line-height:1.3}
+.meta{font-size:11.5px;color:#6B6558;font-weight:500;margin-top:2px}
+.meta .est{font-family:"Spline Sans Mono",monospace}
+.task.selected{background:#FAF7F0;border:1px solid #D8D0C2;border-radius:2px;padding:8px;margin:0 -4px}
+.day.today .task.selected{background:#F2EDE4}
+.add{margin-top:auto;padding:10px 0 4px;font-size:13px;font-weight:600;color:#6B6558}
+.empty{font-size:12.5px;color:#6B6558;font-weight:500;padding:10px 0}
+.tray{margin:14px 20px 20px;border:1px solid #D8D0C2;border-radius:2px;padding:12px 14px}
+.tray-head{display:flex;align-items:baseline;gap:10px}
+.tray-head b{font-size:14px;font-weight:600}
+.tray-head .count{font-family:"Spline Sans Mono",monospace;font-size:12.5px;color:#6B6558}
+.tray-head .hint{margin-left:auto;font-size:12.5px;color:#6B6558;font-weight:500}
+.tray-items{display:grid;grid-template-columns:repeat(3,1fr);gap:0 28px;margin-top:6px}
+.tray-items .task{border-top:1px solid #D8D0C2}
+/* narrow */
+.narrow{width:430px}
+.narrow .strip{height:88px;flex-wrap:wrap;align-content:stretch;padding:0 0 0 20px;gap:0}
+.narrow .row1{width:100%;height:44px;display:flex;align-items:center;gap:10px}
+.narrow .row1 .wbtns{margin-left:auto}
+.narrow .row2{width:100%;height:44px;display:flex;align-items:center}
+.narrow .row2 .nav{margin-left:auto;padding-right:14px}
+.weekstrip{display:grid;grid-template-columns:repeat(7,1fr);border-bottom:1px solid #D8D0C2}
+.cell{padding:10px 0 9px;text-align:center;border-right:1px solid #D8D0C2}
+.cell:last-child{border-right:none}
+.cell .d{font-size:11.5px;font-weight:600;color:#6B6558}
+.cell .n{font-family:"Spline Sans Mono",monospace;font-size:16px;font-weight:600}
+.cell .blocks{display:flex;gap:1.5px;justify-content:center;margin-top:5px;padding:0 7px}
+.cell .blocks i{flex:1;height:4px;border:1px solid #D8D0C2}
+.cell .blocks i.on{background:#1E1C18;border-color:#1E1C18}
+.cell .blocks i.over{background:#C94518;border-color:#C94518}
+.cell.today{background:#FAF7F0;box-shadow:inset 0 2px 0 #C94518}
+.cell.today .d{color:#C94518}
+.cell.today .blocks i.on{background:#C94518;border-color:#C94518}
+.section{padding:14px 20px 6px;border-bottom:1px solid #D8D0C2}
+.section-head{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+.section-head b{font-size:16px;font-weight:600}
+.section-head.today b{color:#C94518}
+.section-head .load{margin:0 0 0 auto}
+.narrow .task{padding:10px 0}
+.narrow .title{font-size:15px}
+.fold{display:flex;align-items:center;gap:10px;padding:14px 20px;font-size:14px;font-weight:600}
+.fold .count{font-family:"Spline Sans Mono",monospace;font-size:12.5px;color:#6B6558;font-weight:500}
+.fold .chev{margin-left:auto;color:#6B6558}
+</style>
+</head>
+<body>
+
+<p class="caption">Plan, wide <span>(1180 px window, light theme, daily goal 4h = 12 blocks)</span></p>
+<div class="win" style="width:1180px">
+  <div class="strip">
+    <div class="brand"></div><div class="wordmark">Ammolite</div>
+    <div class="focus-today">Focus today <b>1h 20m / 4h</b></div>
+    <nav class="nav"><a>Main</a><a class="active">Plan</a><a>Stats</a><a>Focus</a><a>Settings</a></nav>
+    <div class="wbtns"><span>&#8211;</span><span>&#9634;</span><span>&#215;</span></div>
+  </div>
+  <div class="plan-head">
+    <h1>Plan</h1><div class="range">Week of Dec 28</div>
+    <div class="week-nav"><span>&#8249;</span><span class="today">Today</span><span>&#8250;</span></div>
+  </div>
+  <div class="overdue">
+    <div class="hatch"></div><b>Overdue (2)</b>
+    <span class="item">Renew domain <span class="when">overdue Dec 29</span></span>
+    <span class="item">Reply to Mina <span class="when">overdue Dec 30</span></span>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="tray">
+    <div class="tray-head"><b>Unscheduled</b><span class="count">3</span><span class="hint">Drag a task onto a day to plan it</span></div>
+    <div class="tray-items" id="tray"></div>
+  </div>
+</div>
+
+<p class="caption">Plan, narrow <span>(430 px default window: week strip, then day sections)</span></p>
+<div class="win narrow">
+  <div class="strip">
+    <div class="row1"><div class="brand"></div><div class="wordmark">Ammolite</div>
+      <div class="wbtns"><span>&#8211;</span><span>&#9634;</span><span>&#215;</span></div></div>
+    <div class="row2"><div class="focus-today">Focus today <b>1h 20m / 4h</b></div>
+      <nav class="nav"><a>Main</a><a class="active">Plan</a><a>Stats</a><a>Focus</a><a>Settings</a></nav></div>
+  </div>
+  <div class="weekstrip" id="weekstrip"></div>
+  <div class="section">
+    <div class="section-head today"><b>Thursday, Dec 31</b><span class="load"><b>3h 15m</b> / 4h</span></div>
+    <div id="narrow-today"></div>
+    <div class="add">+ Add a task</div>
+  </div>
+  <div class="section">
+    <div class="section-head"><b>Friday, Jan 1</b><span class="load"><b>1h 30m</b> / 4h</span></div>
+    <div id="narrow-fri"></div>
+    <div class="add">+ Add a task</div>
+  </div>
+  <div class="fold"><div class="hatch"></div>Overdue<span class="count">2</span><span class="chev">&#8250;</span></div>
+  <div class="fold" style="border-top:1px solid #D8D0C2">Unscheduled<span class="count">3</span><span class="chev">&#8250;</span></div>
+</div>
+
+<script>
+const days=[
+ {dow:"Monday",date:28,cls:"past",load:"3h 30m",blocks:11,tasks:[
+   ["Fix tray title flicker","#ammolite","45m",1],["Review pull requests","","1h",1],["Write release notes","#writing","1h 45m",1]]},
+ {dow:"Tuesday",date:29,cls:"past",load:"4h 30m",blocks:12,over:2,tasks:[
+   ["Physics problem set","#study","2h",1],["Refactor timer state","#ammolite","1h 30m",1],["Call with Sami","","30m",0],["Inbox zero","","30m",0]]},
+ {dow:"Wednesday",date:30,cls:"past",load:"2h",blocks:6,tasks:[
+   ["Chemistry flashcards","#study","45m",1],["Update site screenshots","#ammolite","1h 15m",1]]},
+ {dow:"Thursday",date:31,cls:"today",load:"3h 15m",blocks:10,tasks:[
+   ["Plan tab design","#ammolite","1h 30m",0,"sel"],["Geometry tests","#study","1h",0],["Read design notes","","45m",0]]},
+ {dow:"Friday",date:1,cls:"",load:"1h 30m",blocks:5,tasks:[
+   ["Weekly review","","30m",0],["Ship 0.6.1 checklist","#ammolite","1h",0]]},
+ {dow:"Saturday",date:2,cls:"",load:"0m",blocks:0,tasks:[]},
+ {dow:"Sunday",date:3,cls:"",load:"45m",blocks:2,tasks:[
+   ["Plan next week","","45m",0]]},
+];
+const cap=(n,over=0)=>'<div class="cap">'+Array.from({length:12},(_,i)=>
+  `<i class="${i<n?(i>=12-over&&over?"over":"on"):""}"></i>`).join("")+"</div>";
+const task=t=>`<div class="task ${t[3]?"done":""} ${t[4]?"selected":""}">
+  <div class="box"></div>${t[4]?'<div class="marker"></div>':""}
+  <div><div class="title">${t[0]}</div>
+  <div class="meta">${t[1]?t[1]+" &middot; ":""}<span class="est">${t[2]}</span></div></div></div>`;
+document.getElementById("grid").innerHTML=days.map(d=>`
+ <div class="day ${d.cls}">
+  <div class="dow">${d.dow}${d.cls==="today"?" &middot; Today":""}</div>
+  <div class="date">${d.date}</div>
+  ${cap(d.blocks,d.over||0)}
+  <div class="load"><b class="${d.over?"over-t":""}">${d.load}</b> / 4h${d.over?' &middot; <span class="over-t">30m over</span>':""}</div>
+  ${d.tasks.length?d.tasks.map(task).join(""):'<div class="empty">Nothing planned.</div>'}
+  <div class="add">+ Add</div>
+ </div>`).join("");
+document.getElementById("tray").innerHTML=
+ [["Sort screenshots","","25m",0],["Try the new theme pack","#ammolite","40m",0],["Test backup export","","20m",0]].map(task).join("");
+document.getElementById("weekstrip").innerHTML=days.map(d=>`
+ <div class="cell ${d.cls}"><div class="d">${d.dow.slice(0,2)}</div><div class="n">${d.date}</div>
+ <div class="blocks">${Array.from({length:6},(_,i)=>`<i class="${i<Math.round(d.blocks/2)?(d.over&&i>=5?"over":"on"):""}"></i>`).join("")}</div></div>`).join("");
+document.getElementById("narrow-today").innerHTML=days[3].tasks.map(task).join("");
+document.getElementById("narrow-fri").innerHTML=days[4].tasks.map(task).join("");
+</script>
+</body>
+</html>

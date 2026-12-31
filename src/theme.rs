@@ -5,15 +5,68 @@ use egui::{
     TextStyle, Visuals,
 };
 
-use crate::model::Theme;
+use crate::model::{AppFont, Theme};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf");
 const MEDIUM: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf");
 const SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf");
+const VAZIR_REGULAR: &[u8] = include_bytes!("../assets/fonts/Vazirmatn-Regular.ttf");
+const VAZIR_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Vazirmatn-Medium.ttf");
+const VAZIR_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Vazirmatn-SemiBold.ttf");
+const VAZIR_BOLD: &[u8] = include_bytes!("../assets/fonts/Vazirmatn-Bold.ttf");
+const ATKINSON_REGULAR: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Regular.ttf");
+const ATKINSON_BOLD: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Bold.ttf");
 const MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Medium.ttf");
 const MONO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-SemiBold.ttf");
 const MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/SplineSansMono-Bold.ttf");
+
+/// Registered font-data name carrying `weight` for `app_font`.
+/// Weight substitutions: Atkinson Hyperlegible ships Regular/Bold only, so
+/// Medium reads Regular and Semibold reads Bold; Spline Sans Mono has no
+/// Regular, so Regular reads Medium.
+pub fn font_data_name(app_font: AppFont, weight: Weight) -> &'static str {
+    match (app_font, weight) {
+        (AppFont::InstrumentSans, Weight::Regular) => "instrument-regular",
+        (AppFont::InstrumentSans, Weight::Medium) => "instrument-medium",
+        (AppFont::InstrumentSans, Weight::Semibold) => "instrument-semibold",
+        (AppFont::InstrumentSans, Weight::Bold) => "instrument-bold",
+        (AppFont::Vazirmatn, Weight::Regular) => "vazirmatn-regular",
+        (AppFont::Vazirmatn, Weight::Medium) => "vazirmatn-medium",
+        (AppFont::Vazirmatn, Weight::Semibold) => "vazirmatn-semibold",
+        (AppFont::Vazirmatn, Weight::Bold) => "vazirmatn-bold",
+        (AppFont::AtkinsonHyperlegible, Weight::Regular | Weight::Medium) => "atkinson-regular",
+        (AppFont::AtkinsonHyperlegible, Weight::Semibold | Weight::Bold) => "atkinson-bold",
+        (AppFont::SplineSansMono, Weight::Regular | Weight::Medium) => "spline-mono-medium",
+        (AppFont::SplineSansMono, Weight::Semibold) => "spline-mono-semibold",
+        (AppFont::SplineSansMono, Weight::Bold) => "spline-mono-bold",
+    }
+}
+
+fn preview_family_name(app_font: AppFont, weight: Weight) -> String {
+    let slug = match app_font {
+        AppFont::InstrumentSans => "instrument",
+        AppFont::Vazirmatn => "vazirmatn",
+        AppFont::AtkinsonHyperlegible => "atkinson",
+        AppFont::SplineSansMono => "spline-mono",
+    };
+    let weight = match weight {
+        Weight::Regular => "regular",
+        Weight::Medium => "medium",
+        Weight::Semibold => "semibold",
+        Weight::Bold => "bold",
+    };
+    format!("preview-{slug}-{weight}")
+}
+
+/// FontId rendering in `app_font` itself, for the Settings picker previews,
+/// independent of the currently selected UI font.
+pub fn preview_font(app_font: AppFont, weight: Weight, size: f32) -> FontId {
+    FontId::new(
+        size,
+        FontFamily::Name(preview_family_name(app_font, weight).into()),
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -64,13 +117,19 @@ pub fn clock(size: f32) -> FontId {
     mono(Weight::Medium, size)
 }
 
-pub fn install_fonts(ctx: &egui::Context) {
+pub fn install_fonts(ctx: &egui::Context, app_font: AppFont) {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [
         ("instrument-regular", REGULAR),
         ("instrument-medium", MEDIUM),
         ("instrument-semibold", SEMIBOLD),
         ("instrument-bold", BOLD),
+        ("vazirmatn-regular", VAZIR_REGULAR),
+        ("vazirmatn-medium", VAZIR_MEDIUM),
+        ("vazirmatn-semibold", VAZIR_SEMIBOLD),
+        ("vazirmatn-bold", VAZIR_BOLD),
+        ("atkinson-regular", ATKINSON_REGULAR),
+        ("atkinson-bold", ATKINSON_BOLD),
         ("spline-mono-medium", MONO_MEDIUM),
         ("spline-mono-semibold", MONO_SEMIBOLD),
         ("spline-mono-bold", MONO_BOLD),
@@ -89,38 +148,68 @@ pub fn install_fonts(ctx: &egui::Context) {
         .get(&FontFamily::Monospace)
         .cloned()
         .unwrap_or_default();
-    let family = |front: &str, fallback: &[String]| {
-        let mut list = vec![front.to_owned()];
-        list.extend(fallback.iter().cloned());
+    // Chosen face first, then Vazirmatn so Persian/Arabic glyphs never render
+    // as boxes in task titles, then Instrument Sans, then egui defaults.
+    let ui_family = |weight: Weight| {
+        let mut list = vec![
+            font_data_name(app_font, weight).to_owned(),
+            font_data_name(AppFont::Vazirmatn, weight).to_owned(),
+            font_data_name(AppFont::InstrumentSans, weight).to_owned(),
+        ];
+        list.dedup();
+        list.extend(sans_fallback.iter().cloned());
         list
     };
-    fonts.families.insert(
-        FontFamily::Proportional,
-        family("instrument-regular", &sans_fallback),
-    );
-    for (family_name, font_name) in [
-        ("medium", "instrument-medium"),
-        ("semibold", "instrument-semibold"),
-        ("bold", "instrument-bold"),
+    fonts
+        .families
+        .insert(FontFamily::Proportional, ui_family(Weight::Regular));
+    for (family_name, weight) in [
+        ("medium", Weight::Medium),
+        ("semibold", Weight::Semibold),
+        ("bold", Weight::Bold),
     ] {
-        fonts.families.insert(
-            FontFamily::Name(family_name.into()),
-            family(font_name, &sans_fallback),
-        );
+        fonts
+            .families
+            .insert(FontFamily::Name(family_name.into()), ui_family(weight));
     }
-    fonts.families.insert(
-        FontFamily::Monospace,
-        family("spline-mono-medium", &mono_fallback),
-    );
+    // Picker previews render each candidate in its own face.
+    for candidate in AppFont::ALL {
+        for weight in [
+            Weight::Regular,
+            Weight::Medium,
+            Weight::Semibold,
+            Weight::Bold,
+        ] {
+            let mut list = vec![
+                font_data_name(candidate, weight).to_owned(),
+                font_data_name(AppFont::Vazirmatn, weight).to_owned(),
+                font_data_name(AppFont::InstrumentSans, weight).to_owned(),
+            ];
+            list.dedup();
+            list.extend(sans_fallback.iter().cloned());
+            fonts.families.insert(
+                FontFamily::Name(preview_family_name(candidate, weight).into()),
+                list,
+            );
+        }
+    }
+    // Spline Sans Mono stays the numeric/clock face for every UI font.
+    let mono_family = |front: &str| {
+        let mut list = vec![front.to_owned(), "vazirmatn-medium".to_owned()];
+        list.extend(mono_fallback.iter().cloned());
+        list
+    };
+    fonts
+        .families
+        .insert(FontFamily::Monospace, mono_family("spline-mono-medium"));
     for (family_name, font_name) in [
         ("mono-medium", "spline-mono-medium"),
         ("mono-semibold", "spline-mono-semibold"),
         ("mono-bold", "spline-mono-bold"),
     ] {
-        fonts.families.insert(
-            FontFamily::Name(family_name.into()),
-            family(font_name, &mono_fallback),
-        );
+        fonts
+            .families
+            .insert(FontFamily::Name(family_name.into()), mono_family(font_name));
     }
     ctx.set_fonts(fonts);
 }
@@ -241,6 +330,44 @@ mod tests {
     fn assert_aa(theme: Theme, fg: Color32, bg: Color32, label: &str) {
         let ratio = contrast(fg, bg);
         assert!(ratio >= 4.5, "{theme:?} {label}: {ratio:.2} < 4.5");
+    }
+
+    #[test]
+    fn app_font_weight_mapping_and_substitutions() {
+        assert_eq!(
+            font_data_name(AppFont::InstrumentSans, Weight::Medium),
+            "instrument-medium"
+        );
+        assert_eq!(
+            font_data_name(AppFont::Vazirmatn, Weight::Semibold),
+            "vazirmatn-semibold"
+        );
+        // Atkinson ships Regular/Bold only; Spline Mono has no Regular.
+        assert_eq!(
+            font_data_name(AppFont::AtkinsonHyperlegible, Weight::Medium),
+            "atkinson-regular"
+        );
+        assert_eq!(
+            font_data_name(AppFont::AtkinsonHyperlegible, Weight::Semibold),
+            "atkinson-bold"
+        );
+        assert_eq!(
+            font_data_name(AppFont::SplineSansMono, Weight::Regular),
+            "spline-mono-medium"
+        );
+        for app_font in AppFont::ALL {
+            for weight in [
+                Weight::Regular,
+                Weight::Medium,
+                Weight::Semibold,
+                Weight::Bold,
+            ] {
+                assert_eq!(
+                    preview_font(app_font, weight, 15.0).family,
+                    FontFamily::Name(preview_family_name(app_font, weight).into())
+                );
+            }
+        }
     }
 
     #[test]

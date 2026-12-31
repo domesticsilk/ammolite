@@ -1,10 +1,12 @@
-use egui::{Context, Event, Key, Modifiers};
+use egui::{Context, Event, Key, KeyboardShortcut, Modifiers};
 
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    ChecklistItem, FocusSession, LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter,
+    normalize_ui_scale_percent, step_ui_scale_percent, AppFont, ChecklistItem, FocusSession,
+    LoadOutcome, StateFile, Store, Task, Theme, ThemeFilter, TimerDesign, UI_SCALE_DEFAULT_PERCENT,
 };
+use crate::plan::{self, PlanTarget};
 use crate::stats::StatsRange;
 use crate::tags;
 use crate::timer::{self, Mode, Notice, Phase, Status, Timer};
@@ -125,6 +127,7 @@ pub fn unix_now() -> i64 {
 pub enum View {
     #[default]
     Main,
+    Plan,
     Settings,
     Stats,
     FocusMode,
@@ -142,17 +145,31 @@ pub enum Focus {
     DoneRow,
     ArchiveFold,
     ArchiveRow,
+    TodaySummary,
+    UpNext,
+    StartWith,
     Mode,
     Stepper,
     Primary,
     Secondary,
+    FocusView,
     MainNav,
+    PlanNav,
     StatsNav,
-    FocusNav,
     Settings,
+    PlanPrev,
+    PlanToday,
+    PlanNext,
+    PlanExport,
+    PlanImport,
+    PlanCarryOver,
+    PlanRow,
     SettingsBack,
     SettingsTheme,
+    SettingsScale,
+    SettingsFont,
     SettingsMotion,
+    SettingsTimerDesign,
     SettingsSound,
     SettingsNotifications,
     SettingsIdle,
@@ -278,9 +295,17 @@ pub enum TransferStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarryOverEntry {
+    pub id: u64,
+    pub prev_due: Option<String>,
+    pub prev_reminded_for: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
     Task { task: Task, index: usize },
     Session { session: FocusSession, index: usize },
+    CarryOver { entries: Vec<CarryOverEntry> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,6 +351,8 @@ pub struct App {
     pub theme_picker: ThemePicker,
     pub(crate) last_theme: Option<Theme>,
     pub(crate) last_reduced_motion: Option<bool>,
+    pub(crate) last_app_font: Option<AppFont>,
+    pub(crate) last_ui_scale_percent: Option<u16>,
     last_title: String,
     pub tray: Option<crate::tray::Tray>,
     instance_rx: Option<std::sync::mpsc::Receiver<()>>,
@@ -333,6 +360,17 @@ pub struct App {
     window_hidden: bool,
     window_minimized: bool,
     pub details_input: String,
+    details_return: View,
+    pub plan_week_offset: i32,
+    pub plan_add_target: Option<PlanTarget>,
+    pub plan_add_text: String,
+    pub plan_add_focus_pending: bool,
+    pub plan_overdue_open: bool,
+    pub plan_unscheduled_open: bool,
+    pub plan_drag: Option<u64>,
+    pub plan_zones: Vec<(PlanTarget, egui::Rect)>,
+    pub plan_scroll_to: Option<chrono::NaiveDate>,
+    pub plan_status: Option<TransferStatus>,
     pub autostart_error: Option<String>,
     pub update: UpdateState,
     pub update_banner_dismissed: bool,
@@ -390,6 +428,8 @@ impl App {
             theme_picker: ThemePicker::default(),
             last_theme: None,
             last_reduced_motion: None,
+            last_app_font: None,
+            last_ui_scale_percent: None,
             last_title: String::new(),
             tray: None,
             instance_rx: None,
@@ -397,6 +437,17 @@ impl App {
             window_hidden: false,
             window_minimized: false,
             details_input: String::new(),
+            details_return: View::Main,
+            plan_week_offset: 0,
+            plan_add_target: None,
+            plan_add_text: String::new(),
+            plan_add_focus_pending: false,
+            plan_overdue_open: true,
+            plan_unscheduled_open: false,
+            plan_drag: None,
+            plan_zones: Vec::new(),
+            plan_scroll_to: None,
+            plan_status: None,
             autostart_error: None,
             update: UpdateState::Idle,
             update_banner_dismissed: false,
@@ -441,6 +492,10 @@ impl App {
     }
 
     pub fn save(&mut self) {
+        crate::stats::record_plan_snapshot(
+            &mut self.state,
+            crate::schedule::local_date(unix_now()),
+        );
         match self.store.save(&self.state) {
             Ok(()) => self.save_error = None,
             Err(err) => self.save_error = Some(err),
@@ -512,6 +567,128 @@ impl App {
             self.selected = Some(id);
         }
         self.save();
+    }
+
+    pub fn add_plan_task(&mut self, now: i64) -> bool {
+        let parsed = tags::parse_at(&self.plan_add_text, now);
+        if parsed.title.is_empty() {
+            return false;
+        }
+        let due = parsed
+            .due
+            .or_else(|| self.plan_add_target.and_then(plan::target_due));
+        // The tag parser drops !HH:MM when no @date token was typed; recover it
+        // here because Plan supplies a due date from the target day.
+        let remind_mins = parsed.remind_mins.or_else(|| {
+            due.as_ref()?;
+            self.plan_add_text
+                .split_whitespace()
+                .find_map(crate::schedule::parse_remind)
+        });
+        self.notice = None;
+        let mut id = self.state.next_id;
+        while self.state.tasks.iter().any(|task| task.id == id) {
+            let Some(next) = id.checked_add(1) else {
+                return false;
+            };
+            id = next;
+        }
+        self.state.next_id = id.saturating_add(1);
+        self.state.tasks.insert(
+            0,
+            Task {
+                id,
+                title: parsed.title,
+                done: false,
+                created_at: now,
+                logged_secs: 0,
+                pomodoros: 0,
+                tags: parsed.tags,
+                estimate_mins: parsed.estimate_mins,
+                due,
+                repeat: parsed.repeat,
+                remind_mins,
+                done_at: None,
+                archived: false,
+                reminded_for: None,
+                notes: String::new(),
+                checklist: Vec::new(),
+                snoozed_until: None,
+            },
+        );
+        self.selected = Some(id);
+        self.plan_add_text.clear();
+        self.save();
+        true
+    }
+
+    pub fn move_task_to_plan(&mut self, id: u64, target: PlanTarget) -> bool {
+        if self.timer_active() {
+            return false;
+        }
+        let Some(task) = self.state.tasks.iter_mut().find(|task| task.id == id) else {
+            return false;
+        };
+        let new_due = plan::target_due(target);
+        if task.due == new_due {
+            return false;
+        }
+        task.due = new_due;
+        task.reminded_for = None;
+        if task.due.is_none() {
+            task.remind_mins = None;
+            task.snoozed_until = None;
+        }
+        let done = task.done;
+        self.dismiss_reminder(id);
+        if done {
+            self.done_selected = Some(id);
+        } else {
+            self.selected = Some(id);
+        }
+        self.save();
+        true
+    }
+
+    pub fn carry_over_overdue(&mut self, now: i64) -> usize {
+        if self.timer_active() {
+            return 0;
+        }
+        let today = crate::schedule::local_date(now);
+        let ids = plan::overdue_ids(&self.state.tasks, today);
+        if ids.is_empty() {
+            return 0;
+        }
+        let today_key = plan::day_key(today);
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(task) = self.state.tasks.iter_mut().find(|task| task.id == id) {
+                entries.push(CarryOverEntry {
+                    id,
+                    prev_due: task.due.clone(),
+                    prev_reminded_for: task.reminded_for.clone(),
+                });
+                task.due = Some(today_key.clone());
+                task.reminded_for = None;
+            }
+        }
+        let moved = entries.len();
+        if moved == 0 {
+            return 0;
+        }
+        for entry in &entries {
+            self.dismiss_reminder(entry.id);
+        }
+        if self.focus == Focus::PlanCarryOver {
+            self.focus = if !self.visible_plan_rows(now).is_empty() {
+                Focus::PlanRow
+            } else {
+                Focus::PlanToday
+            };
+        }
+        self.undo = Some((UndoAction::CarryOver { entries }, now.saturating_add(10)));
+        self.save();
+        moved
     }
 
     pub fn toggle_done(&mut self, id: u64, now: i64) {
@@ -663,6 +840,19 @@ impl App {
                 }
                 self.save();
             }
+            UndoAction::CarryOver { entries } => {
+                let mut restored = false;
+                for entry in entries {
+                    if let Some(task) = self.state.tasks.iter_mut().find(|t| t.id == entry.id) {
+                        task.due = entry.prev_due;
+                        task.reminded_for = entry.prev_reminded_for;
+                        restored = true;
+                    }
+                }
+                if restored {
+                    self.save();
+                }
+            }
         }
     }
 
@@ -676,6 +866,14 @@ impl App {
                 timer::fmt_total(session.secs),
                 self.session_task_label(session.task_id)
             ),
+            UndoAction::CarryOver { entries } => {
+                let n = entries.len();
+                if n == 1 {
+                    "Moved 1 task to today".to_owned()
+                } else {
+                    format!("Moved {n} tasks to today")
+                }
+            }
         })
     }
 
@@ -1299,6 +1497,41 @@ impl App {
         self.save();
     }
 
+    pub fn set_timer_design(&mut self, design: TimerDesign) {
+        if self.state.settings.timer_design == design {
+            return;
+        }
+        self.notice = None;
+        self.state.settings.timer_design = design;
+        self.save();
+    }
+
+    pub fn set_app_font(&mut self, app_font: AppFont) {
+        if self.state.settings.app_font == app_font {
+            return;
+        }
+        self.state.settings.app_font = app_font;
+        self.save();
+    }
+
+    pub fn set_ui_scale_percent(&mut self, percent: u16) {
+        let percent = normalize_ui_scale_percent(percent);
+        if self.state.settings.ui_scale_percent == percent {
+            return;
+        }
+        self.state.settings.ui_scale_percent = percent;
+        self.save();
+    }
+
+    pub fn step_ui_scale(&mut self, delta_steps: i32) {
+        let next = step_ui_scale_percent(self.state.settings.ui_scale_percent, delta_steps);
+        self.set_ui_scale_percent(next);
+    }
+
+    pub fn reset_ui_scale(&mut self) {
+        self.set_ui_scale_percent(UI_SCALE_DEFAULT_PERCENT);
+    }
+
     pub fn set_sound(&mut self, sound: bool) {
         if self.state.settings.sound == sound {
             return;
@@ -1557,6 +1790,9 @@ impl App {
         };
         self.commit_edit(now);
         if self.state.tasks.iter().any(|task| task.id == id) {
+            if matches!(self.view, View::Main | View::Plan) {
+                self.details_return = self.view;
+            }
             self.view = View::TaskDetails;
             self.focus = Focus::DetailsBack;
             self.details_input.clear();
@@ -1568,8 +1804,16 @@ impl App {
     }
 
     pub fn close_task_details(&mut self) {
-        self.view = View::Main;
-        self.focus = Focus::Row;
+        let ret = if matches!(self.details_return, View::Main | View::Plan) {
+            self.details_return
+        } else {
+            View::Main
+        };
+        self.view = ret;
+        self.focus = match ret {
+            View::Plan => Focus::PlanRow,
+            _ => Focus::Row,
+        };
         self.details_input.clear();
         self.reveal_pending = true;
     }
@@ -1861,6 +2105,204 @@ impl App {
         self.reveal_pending = true;
     }
 
+    pub fn open_plan(&mut self, now: i64) {
+        self.commit_edit(now);
+        self.close_search();
+        self.search_query.clear();
+        self.view = View::Plan;
+        self.focus = Focus::PlanToday;
+        self.copied_until = None;
+        self.pending_import = None;
+        self.transfer_status = None;
+        self.theme_picker = ThemePicker::default();
+        self.details_input.clear();
+        self.plan_drag = None;
+        self.plan_add_target = None;
+        self.plan_add_text.clear();
+        self.plan_add_focus_pending = false;
+        self.plan_status = None;
+        self.reveal_pending = true;
+    }
+
+    pub fn open_plan_today(&mut self, now: i64) {
+        self.open_plan(now);
+        self.plan_week_offset = 0;
+        self.plan_scroll_to = Some(crate::schedule::local_date(now));
+    }
+
+    pub fn context_task_id(&self) -> Option<u64> {
+        if self.timer_active() {
+            self.state.timer.task_id
+        } else {
+            self.selected
+        }
+    }
+
+    pub fn up_next_id(&self, now: i64) -> Option<u64> {
+        let today = crate::schedule::local_date(now);
+        crate::today::up_next(&self.state.tasks, today, self.context_task_id())
+    }
+
+    pub fn idle_suggestion_id(&self, now: i64) -> Option<u64> {
+        let today = crate::schedule::local_date(now);
+        crate::today::idle_suggestion(
+            &self.state.tasks,
+            today,
+            self.selected,
+            self.state.timer.status == Status::Idle,
+            self.idle_pomodoro_break(),
+        )
+    }
+
+    pub fn start_with_suggestion(&mut self, now: i64) {
+        let Some(id) = self.idle_suggestion_id(now) else {
+            return;
+        };
+        self.commit_edit(now);
+        self.select_task(id);
+        if self.selected == Some(id) && timer::start(&mut self.state, self.selected, now) {
+            self.notice = None;
+            self.idle_banner = None;
+            self.focus = Focus::Primary;
+            self.save();
+        }
+    }
+
+    pub fn close_plan(&mut self) {
+        self.view = View::Main;
+        self.focus = Focus::PlanNav;
+        self.plan_drag = None;
+        self.plan_add_target = None;
+        self.plan_add_text.clear();
+        self.plan_add_focus_pending = false;
+        self.plan_status = None;
+        self.reveal_pending = true;
+    }
+
+    pub fn plan_shift_week(&mut self, delta: i32) {
+        self.plan_week_offset = (self.plan_week_offset + delta).clamp(-520, 520);
+    }
+
+    pub fn plan_go_today(&mut self) {
+        self.plan_week_offset = 0;
+        self.plan_scroll_to = Some(crate::schedule::local_date(unix_now()));
+    }
+
+    pub fn plan_export_dialog(&mut self, now: i64) {
+        let today = crate::schedule::local_date(now);
+        let monday = crate::plan::week_monday(today, self.plan_week_offset);
+        let dialog = rfd::FileDialog::new()
+            .set_title("Export weekly plan")
+            .add_filter("Ammolite weekly plan", &["json"])
+            .set_file_name(transfer::default_plan_export_name(monday));
+        if let Some(path) = dialog.save_file() {
+            self.export_plan_to(&path, now);
+        }
+    }
+
+    pub fn export_plan_to(&mut self, path: &Path, now: i64) {
+        if same_path(path, &self.store.path) {
+            self.plan_status = Some(TransferStatus::Err(
+                "Choose a different file name: state.json is the live save file.".to_owned(),
+            ));
+            return;
+        }
+        let today = crate::schedule::local_date(now);
+        let monday = crate::plan::week_monday(today, self.plan_week_offset);
+        self.plan_status = Some(
+            match transfer::write_plan_export(path, &self.state.tasks, monday, today, now) {
+                Ok(count) => TransferStatus::Ok(format!(
+                    "Exported {} for {} to {}.",
+                    count_label(count, "task"),
+                    crate::plan::range_label(monday, today),
+                    path.display(),
+                )),
+                Err(err) => TransferStatus::Err(err),
+            },
+        );
+    }
+
+    pub fn plan_import_dialog(&mut self, now: i64) {
+        if self.timer_active() {
+            self.plan_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        let dialog = rfd::FileDialog::new()
+            .set_title("Import weekly plan")
+            .add_filter("Ammolite weekly plan", &["json"]);
+        if let Some(path) = dialog.pick_file() {
+            self.import_plan_from(&path, now);
+        }
+    }
+
+    pub fn import_plan_from(&mut self, path: &Path, now: i64) {
+        if self.timer_active() {
+            self.plan_status = Some(TransferStatus::Err(
+                "Stop the timer before importing.".to_owned(),
+            ));
+            return;
+        }
+        let parsed = match transfer::read_plan_import(path) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.plan_status = Some(TransferStatus::Err(err));
+                return;
+            }
+        };
+        let mut next = self.state.clone();
+        let summary = match transfer::merge_plan(&mut next, &parsed, now) {
+            Ok(summary) => summary,
+            Err(err) => {
+                self.plan_status = Some(TransferStatus::Err(err));
+                return;
+            }
+        };
+        if summary.added > 0 {
+            if let Err(err) = self.store.save(&next) {
+                self.plan_status = Some(TransferStatus::Err(format!(
+                    "Import stopped because the updated tasks could not be saved. {err}"
+                )));
+                return;
+            }
+            self.state = next;
+            self.save_error = None;
+            if self.selected.is_none() {
+                self.selected = self.first_open();
+            }
+        }
+        let today = crate::schedule::local_date(now);
+        let current_monday = crate::plan::monday_of(today);
+        let diff_days = parsed
+            .week_start
+            .signed_duration_since(current_monday)
+            .num_days();
+        self.plan_week_offset = (diff_days / 7).clamp(-520, 520) as i32;
+        self.plan_scroll_to = None;
+        self.plan_drag = None;
+        self.plan_add_target = None;
+        self.plan_add_text.clear();
+        self.plan_add_focus_pending = false;
+        self.focus = Focus::PlanImport;
+        self.reveal_pending = true;
+        let range = crate::plan::range_label(parsed.week_start, today);
+        let message = match (summary.added, summary.skipped) {
+            (0, 0) => format!("{range} contains no tasks to import."),
+            (0, skipped) => format!(
+                "No new tasks imported for {range} ({} skipped).",
+                count_label(skipped, "duplicate"),
+            ),
+            (added, 0) => format!("Imported {} into {range}.", count_label(added, "task")),
+            (added, skipped) => format!(
+                "Imported {} into {range} ({} skipped).",
+                count_label(added, "task"),
+                count_label(skipped, "duplicate"),
+            ),
+        };
+        self.plan_status = Some(TransferStatus::Ok(message));
+    }
+
     pub fn open_stats(&mut self, now: i64) {
         self.commit_edit(now);
         self.view = View::Stats;
@@ -1896,7 +2338,7 @@ impl App {
 
     pub fn close_focus_view(&mut self) {
         self.view = View::Main;
-        self.focus = Focus::FocusNav;
+        self.focus = Focus::FocusView;
         self.copied_until = None;
         self.reveal_pending = true;
         self.focus_last_activity = None;
@@ -1949,7 +2391,8 @@ impl App {
         }
         if self.timer_active() {
             self.selected = self.bound_visible();
-        } else {
+        } else if self.view != View::Plan {
+            // Plan manages its own selection across open/done rows without fighting tick().
             let valid = self
                 .selected
                 .is_some_and(|id| self.visible_open().contains(&id));
@@ -1960,6 +2403,7 @@ impl App {
     }
 
     pub fn handle_keys(&mut self, ctx: &Context, now: i64) {
+        self.route_zoom_shortcuts(ctx);
         self.track_focus_activity(ctx);
         if ctx.input(|i| i.pointer.primary_clicked()) && !self.theme_picker.open {
             self.focus = Focus::None;
@@ -1969,6 +2413,29 @@ impl App {
         self.route_keys(ctx, now);
         if self.focus != before && self.focus != Focus::None {
             self.reveal_pending = true;
+        }
+    }
+
+    /// Browser-style interface scale shortcuts. egui's built-in keyboard
+    /// zoom is disabled in sync_style so the persisted setting stays the
+    /// single source of truth; these route through the same setter as the
+    /// Settings stepper.
+    fn route_zoom_shortcuts(&mut self, ctx: &Context) {
+        let zoom_in = KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus);
+        let zoom_in_secondary = KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals);
+        let zoom_out = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+        let zoom_reset = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+        if ctx.input_mut(|input| input.consume_shortcut(&zoom_reset)) {
+            self.reset_ui_scale();
+        } else {
+            if ctx.input_mut(|input| input.consume_shortcut(&zoom_in))
+                || ctx.input_mut(|input| input.consume_shortcut(&zoom_in_secondary))
+            {
+                self.step_ui_scale(1);
+            }
+            if ctx.input_mut(|input| input.consume_shortcut(&zoom_out)) {
+                self.step_ui_scale(-1);
+            }
         }
     }
 
@@ -2031,6 +2498,10 @@ impl App {
                 self.drop_text_events(ctx);
             }
             self.route_settings_keys(ctx, now);
+            return;
+        }
+        if self.view == View::Plan {
+            self.route_plan_keys(ctx, now);
             return;
         }
         if self.view == View::Stats {
@@ -2138,19 +2609,42 @@ impl App {
                     self.focus = Focus::Primary;
                 }
             }
+            Focus::TodaySummary => {
+                if consume_activate(ctx) {
+                    self.open_plan_today(now);
+                }
+            }
+            Focus::UpNext => {
+                if consume_activate(ctx) && !self.timer_active() {
+                    if let Some(id) = self.up_next_id(now) {
+                        self.select_task(id);
+                        self.reveal_pending = true;
+                    }
+                }
+            }
+            Focus::StartWith => {
+                if consume_activate(ctx) {
+                    self.start_with_suggestion(now);
+                }
+            }
+            Focus::FocusView => {
+                if consume_activate(ctx) {
+                    self.open_focus_view(now);
+                }
+            }
             Focus::MainNav => {
                 if consume_activate(ctx) {
                     self.open_main(now);
                 }
             }
+            Focus::PlanNav => {
+                if consume_activate(ctx) {
+                    self.open_plan(now);
+                }
+            }
             Focus::StatsNav => {
                 if consume_activate(ctx) {
                     self.open_stats(now);
-                }
-            }
-            Focus::FocusNav => {
-                if consume_activate(ctx) {
-                    self.open_focus_view(now);
                 }
             }
             Focus::Settings => {
@@ -2160,9 +2654,19 @@ impl App {
             }
             Focus::Add
             | Focus::Search
+            | Focus::PlanPrev
+            | Focus::PlanToday
+            | Focus::PlanNext
+            | Focus::PlanExport
+            | Focus::PlanImport
+            | Focus::PlanCarryOver
+            | Focus::PlanRow
             | Focus::SettingsBack
             | Focus::SettingsTheme
+            | Focus::SettingsScale
+            | Focus::SettingsFont
             | Focus::SettingsMotion
+            | Focus::SettingsTimerDesign
             | Focus::SettingsSound
             | Focus::SettingsNotifications
             | Focus::SettingsIdle
@@ -2246,6 +2750,26 @@ impl App {
                     return;
                 }
             }
+            Focus::SettingsScale => {
+                if left {
+                    self.step_ui_scale(-1);
+                }
+                if right {
+                    self.step_ui_scale(1);
+                }
+                if activate {
+                    self.reset_ui_scale();
+                }
+            }
+            Focus::SettingsFont => {
+                let up = consume_exact(ctx, Modifiers::NONE, Key::ArrowUp);
+                let down = consume_exact(ctx, Modifiers::NONE, Key::ArrowDown);
+                if left || up {
+                    self.set_app_font(self.state.settings.app_font.step(-1));
+                } else if right || down || activate {
+                    self.set_app_font(self.state.settings.app_font.step(1));
+                }
+            }
             Focus::SettingsMotion => {
                 if left {
                     self.set_reduced_motion(false);
@@ -2256,6 +2780,15 @@ impl App {
                 if activate {
                     let next = !self.state.settings.reduced_motion;
                     self.set_reduced_motion(next);
+                }
+            }
+            Focus::SettingsTimerDesign => {
+                let up = consume_exact(ctx, Modifiers::NONE, Key::ArrowUp);
+                let down = consume_exact(ctx, Modifiers::NONE, Key::ArrowDown);
+                if left || up {
+                    self.set_timer_design(self.state.settings.timer_design.step(-1));
+                } else if right || down || activate {
+                    self.set_timer_design(self.state.settings.timer_design.step(1));
                 }
             }
             Focus::SettingsSound => {
@@ -2741,6 +3274,10 @@ impl App {
         if consume_exact(ctx, Modifiers::ALT, Key::ArrowDown) {
             self.move_task(1);
         }
+        if consume_exact(ctx, Modifiers::NONE, Key::P) {
+            self.open_plan(now);
+            return;
+        }
         if consume_exact(ctx, Modifiers::NONE, Key::F) {
             self.open_focus_view(now);
             return;
@@ -2823,7 +3360,10 @@ impl App {
             ctx.memory_mut(|memory| memory.stop_text_input());
             return;
         }
-        if self.editing.is_some() || self.session_edit.is_some() {
+        if self.editing.is_some()
+            || self.session_edit.is_some()
+            || (self.view == View::Plan && self.plan_add_target.is_some())
+        {
             return;
         }
         if self.focus == Focus::Add && self.view == View::Main {
@@ -2883,10 +3423,10 @@ impl App {
                 let mut cycle = vec![
                     Focus::SettingsBack,
                     Focus::SettingsTheme,
+                    Focus::SettingsScale,
+                    Focus::SettingsFont,
+                    Focus::SettingsTimerDesign,
                     Focus::SettingsMotion,
-                    Focus::SettingsSound,
-                    Focus::SettingsNotifications,
-                    Focus::SettingsIdle,
                     Focus::SettingsGoal,
                     Focus::SettingsWork,
                     Focus::SettingsShortBreak,
@@ -2894,6 +3434,9 @@ impl App {
                     Focus::SettingsCycle,
                     Focus::SettingsAutoBreaks,
                     Focus::SettingsAutoFocus,
+                    Focus::SettingsSound,
+                    Focus::SettingsNotifications,
+                    Focus::SettingsIdle,
                     Focus::SettingsCloseToTray,
                     Focus::SettingsAutostart,
                     Focus::SettingsAutoUpdate,
@@ -2913,6 +3456,29 @@ impl App {
                     cycle.push(Focus::SettingsImportConfirm);
                     cycle.push(Focus::SettingsImportCancel);
                 }
+                return cycle;
+            }
+            View::Plan => {
+                let mut cycle = vec![
+                    Focus::PlanPrev,
+                    Focus::PlanToday,
+                    Focus::PlanNext,
+                    Focus::PlanExport,
+                ];
+                if !self.timer_active() {
+                    cycle.push(Focus::PlanImport);
+                    let today = crate::schedule::local_date(now);
+                    if !plan::overdue_ids(&self.state.tasks, today).is_empty() {
+                        cycle.push(Focus::PlanCarryOver);
+                    }
+                }
+                if !self.visible_plan_rows(now).is_empty() {
+                    cycle.push(Focus::PlanRow);
+                }
+                cycle.push(Focus::MainNav);
+                cycle.push(Focus::PlanNav);
+                cycle.push(Focus::StatsNav);
+                cycle.push(Focus::Settings);
                 return cycle;
             }
             View::Stats => {
@@ -2953,6 +3519,7 @@ impl App {
         if self.search_open {
             cycle.push(Focus::Search);
         }
+        cycle.push(Focus::TodaySummary);
         if !self.visible_open().is_empty() {
             cycle.push(Focus::Row);
         }
@@ -2968,6 +3535,11 @@ impl App {
                 cycle.push(Focus::ArchiveRow);
             }
         }
+        if self.idle_suggestion_id(now).is_some() {
+            cycle.push(Focus::StartWith);
+        } else if self.up_next_id(now).is_some() && !self.timer_active() {
+            cycle.push(Focus::UpNext);
+        }
         if self.state.timer.status == Status::Idle {
             cycle.push(Focus::Mode);
         }
@@ -2978,9 +3550,10 @@ impl App {
         if self.timer_active() || self.idle_pomodoro_break() {
             cycle.push(Focus::Secondary);
         }
+        cycle.push(Focus::FocusView);
         cycle.push(Focus::MainNav);
+        cycle.push(Focus::PlanNav);
         cycle.push(Focus::StatsNav);
-        cycle.push(Focus::FocusNav);
         cycle.push(Focus::Settings);
         cycle
     }
@@ -3008,6 +3581,9 @@ impl App {
         if next == Focus::StatsLog {
             self.ensure_session_selection(now);
         }
+        if next == Focus::PlanRow {
+            self.ensure_plan_selection(now);
+        }
     }
 
     fn normalize_focus(&mut self, now: i64) {
@@ -3019,33 +3595,53 @@ impl App {
             if self.mini {
                 self.focus = Focus::MiniPrimary;
             } else {
-                const MAIN_ORDER: [Focus; 18] = [
+                const MAIN_ORDER: [Focus; 25] = [
                     Focus::Add,
                     Focus::Search,
+                    Focus::TodaySummary,
                     Focus::Row,
                     Focus::DoneFold,
                     Focus::DoneRow,
                     Focus::ArchiveFold,
                     Focus::ArchiveRow,
+                    Focus::UpNext,
+                    Focus::StartWith,
                     Focus::Mode,
                     Focus::Stepper,
                     Focus::Primary,
                     Focus::Secondary,
+                    Focus::FocusView,
                     Focus::MainNav,
+                    Focus::PlanNav,
                     Focus::StatsNav,
-                    Focus::FocusNav,
                     Focus::Settings,
                     Focus::SettingsBack,
                     Focus::SettingsTheme,
+                    Focus::SettingsScale,
+                    Focus::SettingsFont,
                     Focus::SettingsMotion,
+                    Focus::SettingsTimerDesign,
                 ];
-                const SETTINGS_ORDER: [Focus; 23] = [
+                const PLAN_ORDER: [Focus; 11] = [
+                    Focus::PlanPrev,
+                    Focus::PlanToday,
+                    Focus::PlanNext,
+                    Focus::PlanExport,
+                    Focus::PlanImport,
+                    Focus::PlanCarryOver,
+                    Focus::PlanRow,
+                    Focus::MainNav,
+                    Focus::PlanNav,
+                    Focus::StatsNav,
+                    Focus::Settings,
+                ];
+                const SETTINGS_ORDER: [Focus; 26] = [
                     Focus::SettingsBack,
                     Focus::SettingsTheme,
+                    Focus::SettingsScale,
+                    Focus::SettingsFont,
+                    Focus::SettingsTimerDesign,
                     Focus::SettingsMotion,
-                    Focus::SettingsSound,
-                    Focus::SettingsNotifications,
-                    Focus::SettingsIdle,
                     Focus::SettingsGoal,
                     Focus::SettingsWork,
                     Focus::SettingsShortBreak,
@@ -3053,6 +3649,9 @@ impl App {
                     Focus::SettingsCycle,
                     Focus::SettingsAutoBreaks,
                     Focus::SettingsAutoFocus,
+                    Focus::SettingsSound,
+                    Focus::SettingsNotifications,
+                    Focus::SettingsIdle,
                     Focus::SettingsCloseToTray,
                     Focus::SettingsAutostart,
                     Focus::SettingsAutoUpdate,
@@ -3088,6 +3687,7 @@ impl App {
                     (&MINI_ORDER, Focus::MiniPrimary)
                 } else {
                     match self.view {
+                        View::Plan => (&PLAN_ORDER, Focus::PlanToday),
                         View::Settings => (&SETTINGS_ORDER, Focus::SettingsBack),
                         View::Stats => (&STATS_ORDER, Focus::StatsBack),
                         View::FocusMode => (&FOCUS_ORDER, Focus::FocusModePrimary),
@@ -3115,6 +3715,9 @@ impl App {
         }
         if self.focus == Focus::StatsLog {
             self.ensure_session_selection(now);
+        }
+        if self.focus == Focus::PlanRow {
+            self.ensure_plan_selection(now);
         }
     }
 
@@ -3177,6 +3780,377 @@ impl App {
             None => open.len() - 1,
         };
         self.selected = Some(open[next]);
+    }
+
+    fn route_plan_keys(&mut self, ctx: &Context, now: i64) {
+        if self.plan_add_target.is_some() {
+            // Leave text, Enter, and Escape for the Plan composer UI.
+            let (shift_tab, tab) = consume_tabs(ctx);
+            if shift_tab || tab {
+                self.plan_add_target = None;
+                self.plan_add_text.clear();
+                self.plan_add_focus_pending = false;
+                self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
+            }
+            return;
+        }
+        self.drop_text_events(ctx);
+        if consume_exact(ctx, Modifiers::COMMAND, Key::Z) {
+            self.undo_last();
+            self.normalize_focus(now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::Escape) {
+            if self.plan_drag.is_some() {
+                self.plan_drag = None;
+            } else {
+                self.close_plan();
+            }
+            return;
+        }
+        self.normalize_focus(now);
+
+        let (shift_tab, tab) = consume_tabs(ctx);
+        if shift_tab || tab {
+            self.move_focus(self.focus, if shift_tab { -1 } else { 1 }, now);
+            return;
+        }
+
+        if consume_exact(ctx, Modifiers::NONE, Key::OpenBracket) {
+            self.plan_shift_week(-1);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::CloseBracket) {
+            self.plan_shift_week(1);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::A) {
+            let today = crate::schedule::local_date(now);
+            let monday = plan::week_monday(today, self.plan_week_offset);
+            let target_date = self
+                .plan_active_task_id()
+                .and_then(|id| self.state.tasks.iter().find(|t| t.id == id))
+                .and_then(|t| t.due.as_deref())
+                .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                .filter(|d| plan::monday_of(*d) == monday)
+                .unwrap_or_else(|| {
+                    if plan::monday_of(today) == monday {
+                        today
+                    } else {
+                        monday
+                    }
+                });
+            self.plan_add_target = Some(PlanTarget::Day(target_date));
+            self.plan_add_text.clear();
+            self.plan_add_focus_pending = true;
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::D) {
+            if let Some(id) = self.plan_active_task_id() {
+                self.toggle_done(id, now);
+            }
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::N) {
+            self.open_task_details(now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::F) {
+            self.open_focus_view(now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::M) {
+            self.enter_mini(ctx, now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::T) {
+            self.toggle_theme();
+            return;
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::ArrowLeft) {
+            self.plan_reschedule_selected(-1, now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::ArrowRight) {
+            self.plan_reschedule_selected(1, now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::ALT, Key::Num0)
+            || consume_exact(ctx, Modifiers::ALT, Key::Backspace)
+        {
+            if let Some(id) = self.plan_active_task_id() {
+                self.move_task_to_plan(id, PlanTarget::Unscheduled);
+            }
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowUp) {
+            self.move_plan_selection(-1, now);
+            self.focus = Focus::PlanRow;
+            self.normalize_focus(now);
+            return;
+        }
+        if consume_exact(ctx, Modifiers::NONE, Key::ArrowDown) {
+            self.move_plan_selection(1, now);
+            self.focus = Focus::PlanRow;
+            self.normalize_focus(now);
+            return;
+        }
+
+        match self.focus {
+            Focus::PlanPrev => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft) {
+                    self.plan_shift_week(-1);
+                } else if consume_exact(ctx, Modifiers::NONE, Key::ArrowRight) {
+                    self.plan_shift_week(1);
+                } else if consume_activate(ctx) {
+                    self.plan_shift_week(-1);
+                }
+            }
+            Focus::PlanToday => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft) {
+                    self.plan_shift_week(-1);
+                } else if consume_exact(ctx, Modifiers::NONE, Key::ArrowRight) {
+                    self.plan_shift_week(1);
+                } else if consume_activate(ctx) {
+                    self.plan_go_today();
+                }
+            }
+            Focus::PlanNext => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft) {
+                    self.plan_shift_week(-1);
+                } else if consume_exact(ctx, Modifiers::NONE, Key::ArrowRight)
+                    || consume_activate(ctx)
+                {
+                    self.plan_shift_week(1);
+                }
+            }
+            Focus::PlanExport => {
+                if consume_activate(ctx) {
+                    self.plan_export_dialog(now);
+                }
+            }
+            Focus::PlanImport => {
+                if consume_activate(ctx) {
+                    self.plan_import_dialog(now);
+                }
+            }
+            Focus::PlanCarryOver => {
+                if consume_activate(ctx) {
+                    self.carry_over_overdue(now);
+                }
+            }
+            Focus::PlanRow => {
+                if consume_exact(ctx, Modifiers::NONE, Key::ArrowLeft) {
+                    self.jump_plan_day(-1, now);
+                } else if consume_exact(ctx, Modifiers::NONE, Key::ArrowRight) {
+                    self.jump_plan_day(1, now);
+                }
+            }
+            Focus::MainNav => {
+                if consume_activate(ctx) {
+                    self.open_main(now);
+                }
+            }
+            Focus::PlanNav => {
+                if consume_activate(ctx) {
+                    self.focus = Focus::PlanToday;
+                }
+            }
+            Focus::StatsNav => {
+                if consume_activate(ctx) {
+                    self.open_stats(now);
+                }
+            }
+            Focus::Settings if consume_activate(ctx) => {
+                self.open_settings(now);
+            }
+            _ => {}
+        }
+        self.normalize_focus(now);
+    }
+
+    fn plan_active_task_id(&self) -> Option<u64> {
+        if let Some(id) = self.selected {
+            if self
+                .state
+                .tasks
+                .iter()
+                .any(|t| t.id == id && !t.archived && !t.done)
+            {
+                return Some(id);
+            }
+        }
+        if let Some(id) = self.done_selected {
+            if self
+                .state
+                .tasks
+                .iter()
+                .any(|t| t.id == id && !t.archived && t.done)
+            {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn plan_day_rows(&self, date: chrono::NaiveDate) -> Vec<u64> {
+        let key = plan::day_key(date);
+        let mut open = Vec::new();
+        let mut done = Vec::new();
+        for task in &self.state.tasks {
+            if task.archived || task.due.as_deref() != Some(key.as_str()) {
+                continue;
+            }
+            if task.done {
+                done.push(task.id);
+            } else {
+                open.push(task.id);
+            }
+        }
+        open.extend(done);
+        open
+    }
+
+    /// Display order for keyboard navigation in Plan: overdue (when open),
+    /// Mon..Sun, then unscheduled (always included because the wide layout
+    /// always shows the unscheduled tray).
+    fn visible_plan_rows(&self, now: i64) -> Vec<u64> {
+        let today = crate::schedule::local_date(now);
+        let today_key = plan::day_key(today);
+        let monday = plan::week_monday(today, self.plan_week_offset);
+        let mut rows = Vec::new();
+        if self.plan_overdue_open {
+            for task in &self.state.tasks {
+                if !task.done
+                    && !task.archived
+                    && task.due.as_deref().is_some_and(|d| d < today_key.as_str())
+                {
+                    rows.push(task.id);
+                }
+            }
+        }
+        for i in 0..7u64 {
+            if let Some(date) = monday.checked_add_days(chrono::Days::new(i)) {
+                for id in self.plan_day_rows(date) {
+                    if !rows.contains(&id) {
+                        rows.push(id);
+                    }
+                }
+            }
+        }
+        for task in &self.state.tasks {
+            if !task.done && !task.archived && task.due.is_none() {
+                rows.push(task.id);
+            }
+        }
+        rows
+    }
+
+    fn select_plan_task(&mut self, id: u64) {
+        if let Some(task) = self.state.tasks.iter().find(|t| t.id == id) {
+            if task.done {
+                self.done_selected = Some(id);
+                self.selected = None;
+            } else {
+                self.selected = Some(id);
+                self.done_selected = None;
+            }
+        }
+    }
+
+    fn ensure_plan_selection(&mut self, now: i64) {
+        let rows = self.visible_plan_rows(now);
+        if self
+            .plan_active_task_id()
+            .is_some_and(|id| rows.contains(&id))
+        {
+            return;
+        }
+        if let Some(&first) = rows.first() {
+            self.select_plan_task(first);
+        }
+    }
+
+    fn move_plan_selection(&mut self, delta: i32, now: i64) {
+        let rows = self.visible_plan_rows(now);
+        if rows.is_empty() {
+            return;
+        }
+        self.notice = None;
+        let index = self
+            .plan_active_task_id()
+            .and_then(|id| rows.iter().position(|&x| x == id));
+        let next = match index {
+            Some(i) => (i as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize,
+            None if delta >= 0 => 0,
+            None => rows.len() - 1,
+        };
+        self.select_plan_task(rows[next]);
+    }
+
+    fn jump_plan_day(&mut self, delta: i32, now: i64) {
+        let today = crate::schedule::local_date(now);
+        let monday = plan::week_monday(today, self.plan_week_offset);
+        let days: Vec<chrono::NaiveDate> = (0..7u64)
+            .filter_map(|i| monday.checked_add_days(chrono::Days::new(i)))
+            .collect();
+        if days.len() != 7 {
+            return;
+        }
+        let current_due = self
+            .plan_active_task_id()
+            .and_then(|id| self.state.tasks.iter().find(|t| t.id == id))
+            .and_then(|t| t.due.as_deref());
+        let current_col =
+            current_due.and_then(|due| days.iter().position(|d| plan::day_key(*d) == due));
+        let start_col = match current_col {
+            Some(col) => {
+                let next = col as i32 + delta;
+                if !(0..7).contains(&next) {
+                    return;
+                }
+                next
+            }
+            None => {
+                let today_col = days.iter().position(|d| *d == today).unwrap_or(0);
+                if let Some(&first) = self.plan_day_rows(days[today_col]).first() {
+                    self.select_plan_task(first);
+                    return;
+                }
+                today_col as i32 + delta
+            }
+        };
+        let mut col = start_col;
+        while (0..7).contains(&col) {
+            if let Some(&first) = self.plan_day_rows(days[col as usize]).first() {
+                self.select_plan_task(first);
+                return;
+            }
+            col += delta;
+        }
+    }
+
+    fn plan_reschedule_selected(&mut self, delta_days: i32, now: i64) {
+        let Some(id) = self.plan_active_task_id() else {
+            return;
+        };
+        let today = crate::schedule::local_date(now);
+        let base = self
+            .state
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.due.as_deref())
+            .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .unwrap_or(today);
+        let new_date = if delta_days >= 0 {
+            base.checked_add_days(chrono::Days::new(delta_days as u64))
+        } else {
+            base.checked_sub_days(chrono::Days::new((-delta_days) as u64))
+        };
+        if let Some(date) = new_date {
+            self.move_task_to_plan(id, PlanTarget::Day(date));
+        }
     }
 }
 
@@ -3676,6 +4650,265 @@ mod tests {
             !press(app, Key::Tab, modifiers, now),
             "Tab should be consumed"
         );
+    }
+
+    #[test]
+    fn plan_add_defaults_due_and_overrides_and_recovers_remind() {
+        let (store, root) = temp_store("plan-add");
+        let mut app = App::new(store, T0);
+        let today = crate::schedule::local_date(T0);
+        let tomorrow = today.checked_add_days(chrono::Days::new(1)).unwrap();
+
+        app.plan_add_target = Some(PlanTarget::Day(today));
+        app.plan_add_text = "   ".to_owned();
+        assert!(!app.add_plan_task(T0));
+
+        app.plan_add_text = "Write report !09:30".to_owned();
+        assert!(app.add_plan_task(T0));
+        assert!(app.plan_add_text.is_empty());
+        assert_eq!(app.plan_add_target, Some(PlanTarget::Day(today)));
+        assert_eq!(
+            app.state.tasks[0].due.as_deref(),
+            Some(plan::day_key(today).as_str())
+        );
+        assert!(app.state.tasks[0].remind_mins.is_some());
+
+        app.plan_add_text = "Call mom @tomorrow".to_owned();
+        assert!(app.add_plan_task(T0));
+        assert_eq!(
+            app.state.tasks[0].due.as_deref(),
+            Some(plan::day_key(tomorrow).as_str())
+        );
+        cleanup(&root);
+    }
+
+    #[test]
+    fn plan_move_task_updates_due_unschedules_and_respects_timer() {
+        let (store, root) = temp_store("plan-move");
+        let mut app = App::new(store, T0);
+        let today = crate::schedule::local_date(T0);
+        let tomorrow = today.checked_add_days(chrono::Days::new(1)).unwrap();
+
+        app.plan_add_target = Some(PlanTarget::Day(today));
+        app.plan_add_text = "Plan item !09:30".to_owned();
+        assert!(app.add_plan_task(T0));
+        let id = app.state.tasks[0].id;
+        app.state.tasks[0].reminded_for = Some(plan::day_key(today));
+        app.state.tasks[0].snoozed_until = Some(T0 + 600);
+
+        assert!(!app.move_task_to_plan(id, PlanTarget::Day(today)));
+        assert!(app.move_task_to_plan(id, PlanTarget::Day(tomorrow)));
+        assert_eq!(
+            app.state.tasks[0].due.as_deref(),
+            Some(plan::day_key(tomorrow).as_str())
+        );
+        assert!(app.state.tasks[0].reminded_for.is_none());
+
+        assert!(app.move_task_to_plan(id, PlanTarget::Unscheduled));
+        assert!(app.state.tasks[0].due.is_none());
+        assert!(app.state.tasks[0].remind_mins.is_none());
+        assert!(app.state.tasks[0].snoozed_until.is_none());
+
+        app.state.timer.status = Status::Running;
+        assert!(!app.move_task_to_plan(id, PlanTarget::Day(today)));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn plan_carry_over_moves_overdue_preserves_fields_undoes_and_respects_timer() {
+        use chrono::Datelike;
+
+        let (store, root) = temp_store("plan-carry-over");
+        let mut app = App::new(store, T0);
+        // Pick a day guaranteed not to be Monday so yesterday sits inside the displayed week.
+        let now = if crate::schedule::local_date(T0).weekday() == chrono::Weekday::Mon {
+            T0 + 86_400 * 2
+        } else {
+            T0
+        };
+        let today = crate::schedule::local_date(now);
+        let yesterday = today.checked_sub_days(chrono::Days::new(1)).unwrap();
+        let last_week = today.checked_sub_days(chrono::Days::new(8)).unwrap();
+        let tomorrow = today.checked_add_days(chrono::Days::new(1)).unwrap();
+        let today_key = plan::day_key(today);
+        let yesterday_key = plan::day_key(yesterday);
+        let last_week_key = plan::day_key(last_week);
+        let tomorrow_key = plan::day_key(tomorrow);
+
+        // Empty carry-over is a no-op with no undo slot.
+        assert_eq!(app.carry_over_overdue(now), 0);
+        assert!(app.undo.is_none());
+
+        let add = |app: &mut App, target: PlanTarget, text: &str| -> u64 {
+            app.plan_add_target = Some(target);
+            app.plan_add_text = text.to_owned();
+            assert!(app.add_plan_task(now));
+            app.state.tasks[0].id
+        };
+
+        let in_week_id = add(&mut app, PlanTarget::Day(yesterday), "In-week past !09:30");
+        let old_id = add(&mut app, PlanTarget::Day(last_week), "Last week task");
+        let done_id = add(&mut app, PlanTarget::Day(last_week), "Done old task");
+        let archived_id = add(&mut app, PlanTarget::Day(last_week), "Archived old task");
+        let future_id = add(&mut app, PlanTarget::Day(tomorrow), "Future task");
+        let unscheduled_id = add(&mut app, PlanTarget::Unscheduled, "Unscheduled task");
+
+        fn by_id(app: &App, id: u64) -> &Task {
+            app.state.tasks.iter().find(|t| t.id == id).unwrap()
+        }
+        fn by_id_mut(app: &mut App, id: u64) -> &mut Task {
+            app.state.tasks.iter_mut().find(|t| t.id == id).unwrap()
+        }
+
+        {
+            let t = by_id_mut(&mut app, in_week_id);
+            t.reminded_for = Some(yesterday_key.clone());
+            t.estimate_mins = Some(45);
+            t.tags = vec!["ops".to_owned()];
+            t.notes = "keep note".to_owned();
+        }
+        let repeat_before = by_id(&app, in_week_id).repeat;
+        let remind_before = by_id(&app, in_week_id).remind_mins;
+        let checklist_before = by_id(&app, in_week_id).checklist.clone();
+
+        by_id_mut(&mut app, old_id).reminded_for = Some(last_week_key.clone());
+        by_id_mut(&mut app, done_id).done = true;
+        by_id_mut(&mut app, archived_id).archived = true;
+
+        // Timer active blocks carry-over completely.
+        app.state.timer.status = Status::Running;
+        assert_eq!(app.carry_over_overdue(now), 0);
+        assert!(app.undo.is_none());
+        assert_eq!(
+            by_id(&app, in_week_id).due.as_deref(),
+            Some(yesterday_key.as_str())
+        );
+        app.state.timer.status = Status::Idle;
+
+        // Confirm yesterday is in the displayed week (not in week.overdue).
+        let monday = plan::week_monday(today, 0);
+        let wp = plan::group_week(&app.state.tasks, monday, today);
+        assert!(wp.overdue.contains(&old_id));
+        assert!(!wp.overdue.contains(&in_week_id));
+
+        app.focus = Focus::PlanCarryOver;
+        assert_eq!(app.carry_over_overdue(now), 2);
+        assert_eq!(app.focus, Focus::PlanRow);
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Moved 2 tasks to today")
+        );
+
+        assert_eq!(
+            by_id(&app, in_week_id).due.as_deref(),
+            Some(today_key.as_str())
+        );
+        assert!(by_id(&app, in_week_id).reminded_for.is_none());
+        assert_eq!(by_id(&app, in_week_id).repeat, repeat_before);
+        assert_eq!(by_id(&app, in_week_id).remind_mins, remind_before);
+        assert_eq!(by_id(&app, in_week_id).estimate_mins, Some(45));
+        assert_eq!(by_id(&app, in_week_id).tags, vec!["ops".to_owned()]);
+        assert_eq!(by_id(&app, in_week_id).notes, "keep note");
+        assert_eq!(by_id(&app, in_week_id).checklist, checklist_before);
+
+        assert_eq!(by_id(&app, old_id).due.as_deref(), Some(today_key.as_str()));
+        assert!(by_id(&app, old_id).reminded_for.is_none());
+
+        // Done, archived, future, and unscheduled stay untouched.
+        assert_eq!(
+            by_id(&app, done_id).due.as_deref(),
+            Some(last_week_key.as_str())
+        );
+        assert_eq!(
+            by_id(&app, archived_id).due.as_deref(),
+            Some(last_week_key.as_str())
+        );
+        assert_eq!(
+            by_id(&app, future_id).due.as_deref(),
+            Some(tomorrow_key.as_str())
+        );
+        assert!(by_id(&app, unscheduled_id).due.is_none());
+
+        // Undo restores previous dues and reminded_for.
+        app.undo_last();
+        assert_eq!(
+            by_id(&app, in_week_id).due.as_deref(),
+            Some(yesterday_key.as_str())
+        );
+        assert_eq!(
+            by_id(&app, in_week_id).reminded_for.as_deref(),
+            Some(yesterday_key.as_str())
+        );
+        assert_eq!(
+            by_id(&app, old_id).due.as_deref(),
+            Some(last_week_key.as_str())
+        );
+        assert_eq!(
+            by_id(&app, old_id).reminded_for.as_deref(),
+            Some(last_week_key.as_str())
+        );
+
+        // Singular banner text when moving 1 task.
+        app.state.tasks.retain(|t| t.id != old_id);
+        assert_eq!(app.carry_over_overdue(now), 1);
+        assert_eq!(
+            app.undo_banner_text().as_deref(),
+            Some("Moved 1 task to today")
+        );
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn plan_shift_week_clamps_and_open_close_preserve_offset() {
+        let (store, root) = temp_store("plan-open-close");
+        let mut app = App::new(store, T0);
+        app.plan_shift_week(600);
+        assert_eq!(app.plan_week_offset, 520);
+        app.plan_shift_week(-2000);
+        assert_eq!(app.plan_week_offset, -520);
+        app.plan_shift_week(522);
+        assert_eq!(app.plan_week_offset, 2);
+
+        app.search_open = true;
+        app.search_query = "filter".to_owned();
+        app.open_plan(T0);
+        assert_eq!(app.view, View::Plan);
+        assert_eq!(app.focus, Focus::PlanToday);
+        assert_eq!(app.plan_week_offset, 2);
+        assert!(!app.search_open);
+        assert!(app.search_query.is_empty());
+
+        app.plan_drag = Some(1);
+        app.plan_add_target = Some(PlanTarget::Unscheduled);
+        app.plan_add_text = "draft".to_owned();
+        app.close_plan();
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::PlanNav);
+        assert!(app.plan_drag.is_none());
+        assert!(app.plan_add_target.is_none());
+        assert!(app.plan_add_text.is_empty());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn plan_details_round_trip_and_escape_drag() {
+        let (mut app, root) = app_with_task("plan-details");
+        app.open_plan(T0);
+        assert!(app.open_task_details(T0));
+        assert_eq!(app.view, View::TaskDetails);
+        app.close_task_details();
+        assert_eq!(app.view, View::Plan);
+        assert_eq!(app.focus, Focus::PlanRow);
+
+        app.plan_drag = Some(app.state.tasks[0].id);
+        key(&mut app, Key::Escape, T0);
+        assert!(app.plan_drag.is_none());
+        assert_eq!(app.view, View::Plan);
+        key(&mut app, Key::Escape, T0);
+        assert_eq!(app.view, View::Main);
+        assert_eq!(app.focus, Focus::PlanNav);
+        cleanup(&root);
     }
 
     #[test]
@@ -4435,6 +5668,8 @@ mod tests {
 
         // Tab closes the text-focus mode but keeps the open box and query.
         press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::TodaySummary);
+        press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::Row);
         assert!(app.search_open);
         assert_eq!(app.search_query, "sec");
@@ -4518,13 +5753,15 @@ mod tests {
             vec![
                 Focus::Add,
                 Focus::Search,
+                Focus::TodaySummary,
                 Focus::ArchiveFold,
                 Focus::ArchiveRow,
                 Focus::Mode,
                 Focus::Primary,
+                Focus::FocusView,
                 Focus::MainNav,
+                Focus::PlanNav,
                 Focus::StatsNav,
-                Focus::FocusNav,
                 Focus::Settings,
             ]
         );
@@ -5791,7 +7028,7 @@ mod tests {
     fn tab_cycle_matches_focus_order_and_filters_conditions() {
         let (mut app, root) = app_with_open_and_done("cycle");
         let mut seen = Vec::new();
-        for _ in 0..9 {
+        for _ in 0..11 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -5799,13 +7036,15 @@ mod tests {
             seen,
             vec![
                 Focus::Add,
+                Focus::TodaySummary,
                 Focus::Row,
                 Focus::DoneFold,
                 Focus::Mode,
                 Focus::Primary,
+                Focus::FocusView,
                 Focus::MainNav,
+                Focus::PlanNav,
                 Focus::StatsNav,
-                Focus::FocusNav,
                 Focus::Settings
             ]
         );
@@ -5814,11 +7053,13 @@ mod tests {
         press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::Settings);
         press_tab(&mut app, true);
-        assert_eq!(app.focus, Focus::FocusNav);
-        press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::StatsNav);
         press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::PlanNav);
+        press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::MainNav);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::FocusView);
 
         app.focus = Focus::None;
         app.reveal_pending = true;
@@ -5829,7 +7070,7 @@ mod tests {
         app.set_mode(Mode::Countdown);
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..12 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -5837,14 +7078,16 @@ mod tests {
             seen,
             vec![
                 Focus::Add,
+                Focus::TodaySummary,
                 Focus::Row,
                 Focus::DoneFold,
                 Focus::Mode,
                 Focus::Stepper,
                 Focus::Primary,
+                Focus::FocusView,
                 Focus::MainNav,
+                Focus::PlanNav,
                 Focus::StatsNav,
-                Focus::FocusNav,
                 Focus::Settings
             ]
         );
@@ -5854,7 +7097,7 @@ mod tests {
         assert!(app.timer_active());
         app.focus = Focus::None;
         let mut seen = Vec::new();
-        for _ in 0..9 {
+        for _ in 0..11 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -5862,13 +7105,15 @@ mod tests {
             seen,
             vec![
                 Focus::Add,
+                Focus::TodaySummary,
                 Focus::Row,
                 Focus::DoneFold,
                 Focus::Primary,
                 Focus::Secondary,
+                Focus::FocusView,
                 Focus::MainNav,
+                Focus::PlanNav,
                 Focus::StatsNav,
-                Focus::FocusNav,
                 Focus::Settings
             ]
         );
@@ -5882,12 +7127,18 @@ mod tests {
         press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::Add);
         press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::TodaySummary);
+        press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::Mode);
+        press_tab(&mut app, true);
+        assert_eq!(app.focus, Focus::TodaySummary);
         press_tab(&mut app, true);
         assert_eq!(app.focus, Focus::Add);
 
         app.add_text = "One".to_owned();
         app.add_task(T0);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::TodaySummary);
         press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::Row);
         assert_eq!(app.selected, Some(1));
@@ -6048,6 +7299,8 @@ mod tests {
         let (mut app, root) = app_with_tasks("global-keys");
         key(&mut app, Key::A, T0);
         assert_eq!(app.focus, Focus::Add);
+        press_tab(&mut app, false);
+        assert_eq!(app.focus, Focus::TodaySummary);
         press_tab(&mut app, false);
         assert_eq!(app.focus, Focus::Row);
         key(&mut app, Key::Escape, T0);
@@ -6471,7 +7724,7 @@ mod tests {
         assert_eq!(app.focus, Focus::SettingsBack);
 
         let mut seen = Vec::new();
-        for _ in 0..20 {
+        for _ in 0..23 {
             press_tab(&mut app, false);
             seen.push(app.focus);
         }
@@ -6479,10 +7732,10 @@ mod tests {
             seen,
             vec![
                 Focus::SettingsTheme,
+                Focus::SettingsScale,
+                Focus::SettingsFont,
+                Focus::SettingsTimerDesign,
                 Focus::SettingsMotion,
-                Focus::SettingsSound,
-                Focus::SettingsNotifications,
-                Focus::SettingsIdle,
                 Focus::SettingsGoal,
                 Focus::SettingsWork,
                 Focus::SettingsShortBreak,
@@ -6490,6 +7743,9 @@ mod tests {
                 Focus::SettingsCycle,
                 Focus::SettingsAutoBreaks,
                 Focus::SettingsAutoFocus,
+                Focus::SettingsSound,
+                Focus::SettingsNotifications,
+                Focus::SettingsIdle,
                 Focus::SettingsCloseToTray,
                 Focus::SettingsAutostart,
                 Focus::SettingsAutoUpdate,
@@ -6964,6 +8220,69 @@ mod tests {
     }
 
     #[test]
+    fn set_timer_design_clears_notice_and_persists() {
+        let (mut app, root) = app_with_task("timer-design-persist");
+        assert_eq!(app.state.settings.timer_design, TimerDesign::Segmented);
+        app.notice = Some(Notice::CountdownFinished);
+        app.set_timer_design(TimerDesign::HairlineArc);
+        assert_eq!(app.notice, None);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::HairlineArc);
+        match app.store.load() {
+            LoadOutcome::Loaded(state) => {
+                assert_eq!(state.settings.timer_design, TimerDesign::HairlineArc);
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+
+        // Calling with the current design is a no-op and preserves notice.
+        app.notice = Some(Notice::CountdownFinished);
+        app.set_timer_design(TimerDesign::HairlineArc);
+        assert_eq!(app.notice, Some(Notice::CountdownFinished));
+        assert_eq!(app.state.settings.timer_design, TimerDesign::HairlineArc);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn settings_timer_design_keys_wrap_and_keep_focus() {
+        let (mut app, root) = app_with_task("timer-design-keys");
+        app.open_settings(T0);
+        app.focus = Focus::SettingsTimerDesign;
+        assert_eq!(app.state.settings.timer_design, TimerDesign::Segmented);
+
+        key(&mut app, Key::ArrowRight, T0 + 1);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::HairlineArc);
+        assert_eq!(app.focus, Focus::SettingsTimerDesign);
+
+        key(&mut app, Key::ArrowDown, T0 + 2);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::LinearScale);
+        assert_eq!(app.focus, Focus::SettingsTimerDesign);
+
+        key(&mut app, Key::Enter, T0 + 3);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::EditorialRule);
+        assert_eq!(app.focus, Focus::SettingsTimerDesign);
+
+        key(&mut app, Key::Space, T0 + 4);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::Segmented);
+        assert_eq!(app.focus, Focus::SettingsTimerDesign);
+
+        key(&mut app, Key::ArrowLeft, T0 + 5);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::EditorialRule);
+        assert_eq!(app.focus, Focus::SettingsTimerDesign);
+
+        key(&mut app, Key::ArrowUp, T0 + 6);
+        assert_eq!(app.state.settings.timer_design, TimerDesign::LinearScale);
+        assert_eq!(app.focus, Focus::SettingsTimerDesign);
+
+        match app.store.load() {
+            LoadOutcome::Loaded(state) => {
+                assert_eq!(state.settings.timer_design, TimerDesign::LinearScale);
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        cleanup(&root);
+    }
+
+    #[test]
     fn settings_ignores_global_shortcuts_and_timer_keeps_running() {
         let (mut app, root) = app_with_task("settings-shortcuts");
         app.toggle_primary(T0);
@@ -7068,7 +8387,7 @@ mod tests {
         app.reveal_pending = false;
         app.close_focus_view();
         assert_eq!(app.view, View::Main);
-        assert_eq!(app.focus, Focus::FocusNav);
+        assert_eq!(app.focus, Focus::FocusView);
         assert_eq!(app.copied_until, None);
         assert!(app.reveal_pending);
         cleanup(&root);
@@ -7189,13 +8508,13 @@ mod tests {
         assert_eq!(app.view, View::Main);
         assert_eq!(app.focus, Focus::StatsNav);
 
-        app.focus = Focus::FocusNav;
+        app.focus = Focus::FocusView;
         key(&mut app, Key::Space, T0 + 3);
         assert_eq!(app.view, View::FocusMode);
         assert_eq!(app.focus, Focus::FocusModePrimary);
         key(&mut app, Key::Escape, T0 + 4);
         assert_eq!(app.view, View::Main);
-        assert_eq!(app.focus, Focus::FocusNav);
+        assert_eq!(app.focus, Focus::FocusView);
 
         app.focus = Focus::MainNav;
         app.reveal_pending = false;
@@ -7214,7 +8533,7 @@ mod tests {
         assert_eq!(app.focus, Focus::FocusModePrimary);
         key(&mut app, Key::Escape, T0 + 1);
         assert_eq!(app.view, View::Main);
-        assert_eq!(app.focus, Focus::FocusNav);
+        assert_eq!(app.focus, Focus::FocusView);
 
         app.focus = Focus::None;
         assert!(press(&mut app, Key::F, Modifiers::SHIFT, T0 + 2));
@@ -7408,7 +8727,7 @@ mod tests {
         app.focus = Focus::FocusModeExit;
         key(&mut app, Key::Enter, T0 + 30);
         assert_eq!(app.view, View::Main);
-        assert_eq!(app.focus, Focus::FocusNav);
+        assert_eq!(app.focus, Focus::FocusView);
         cleanup(&root);
     }
 

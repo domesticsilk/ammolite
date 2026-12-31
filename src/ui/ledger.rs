@@ -15,11 +15,14 @@ use crate::schedule;
 use crate::tags;
 use crate::theme::{font, mono, Palette, Weight};
 use crate::timer::fmt_total;
+use crate::today;
 use crate::ui::widgets;
 
 const TOOLTIP: &str = "Stop the timer to change tasks";
 const ROW_HEIGHT: f32 = 48.0;
 const HEADER_HEIGHT: f32 = 44.0;
+const TODAY_SUMMARY_HEIGHT: f32 = 44.0;
+const TODAY_SUMMARY_PAD_X: f32 = 8.0;
 const COMPOSER_HEIGHT: f32 = 48.0;
 const SEARCH_HEIGHT: f32 = 48.0;
 const PLUS_WIDTH: f32 = 44.0;
@@ -202,6 +205,8 @@ pub fn ledger(ui: &mut Ui, app: &mut App, now: i64, p: &Palette) {
         search_field(ui, app, width, p);
         ui.add_space(12.0);
     }
+
+    today_summary_row(ui, app, now, width, p);
 
     let open_ids = app.visible_open();
     let done_ids = app.visible_done();
@@ -388,6 +393,105 @@ fn tasks_header(ui: &mut Ui, app: &mut App, now: i64, open_count: usize, width: 
         let opening = !app.search_open;
         app.toggle_search();
         app.reveal_pending = opening;
+    }
+}
+
+fn today_summary_row(ui: &mut Ui, app: &mut App, now: i64, width: f32, p: &Palette) {
+    let ctx = ui.ctx().clone();
+    let today = schedule::local_date(now);
+    let summary = today::summarize(&app.state.tasks, today);
+    let main_text = today::summary_main_text(summary);
+    let overdue_text = today::summary_overdue_text(summary);
+
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(width, TODAY_SUMMARY_HEIGHT), Sense::click());
+    let (hover_t, press_t) = widgets::state_times(
+        &ctx,
+        resp.id,
+        resp.hovered(),
+        resp.is_pointer_button_down_on(),
+    );
+    let fill_t = hover_t.max(press_t);
+    let painter = ui.painter();
+    if fill_t > 0.0 {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(widgets::CORNER),
+            widgets::overlay(p.surface, fill_t),
+        );
+    }
+    let y = rect.bottom() - 0.5;
+    painter.line_segment(
+        [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+        Stroke::new(1.0, p.line),
+    );
+    if app.focus == Focus::TodaySummary {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(widgets::CORNER),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Inside,
+        );
+        app.reveal_focus(ui, rect);
+    }
+
+    let plan_color = motion::mix_state(p.ink_muted, p.ink, p.ink, hover_t, press_t);
+    let plan_galley =
+        painter.layout_no_wrap("Plan".to_owned(), font(Weight::Medium, 12.5), plan_color);
+    let plan_x = rect.right() - TODAY_SUMMARY_PAD_X - plan_galley.size().x;
+    painter.galley(
+        Pos2::new(plan_x, rect.center().y - plan_galley.size().y / 2.0),
+        plan_galley,
+        plan_color,
+    );
+
+    let mut job = LayoutJob::default();
+    job.append(
+        &main_text,
+        0.0,
+        TextFormat {
+            font_id: font(Weight::Medium, 12.5),
+            color: p.ink_muted,
+            ..Default::default()
+        },
+    );
+    if let Some(overdue) = overdue_text {
+        job.append(
+            " · ",
+            0.0,
+            TextFormat {
+                font_id: font(Weight::Medium, 12.5),
+                color: p.ink_muted,
+                ..Default::default()
+            },
+        );
+        job.append(
+            &overdue,
+            0.0,
+            TextFormat {
+                font_id: font(Weight::Medium, 12.5),
+                color: p.accent,
+                ..Default::default()
+            },
+        );
+    }
+    let left_x = rect.left() + TODAY_SUMMARY_PAD_X;
+    let left_clip = ui.clip_rect().intersect(Rect::from_min_max(
+        Pos2::new(left_x, rect.top()),
+        Pos2::new((plan_x - 8.0).max(left_x), rect.bottom()),
+    ));
+    let left_galley = painter.layout_job(job);
+    painter.with_clip_rect(left_clip).galley(
+        Pos2::new(left_x, rect.center().y - left_galley.size().y / 2.0),
+        left_galley,
+        p.ink_muted,
+    );
+
+    resp.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, true, today::summary_access_label(summary))
+    });
+    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        app.open_plan_today(now);
     }
 }
 
@@ -1934,7 +2038,7 @@ mod tests {
             ..task
         };
         let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         task.due = Some("2026-12-20".into());
         let job = meta_job(&task, today, 48.0, &p).unwrap();
         let mut laid_out = None;
@@ -1978,7 +2082,7 @@ mod tests {
         width: f32,
     ) -> Vec<(String, Pos2, Vec2, usize)> {
         let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         crate::motion::set_reduced(&ctx, true);
         let p = crate::theme::palette(app.state.settings.theme);
         let mut texts = Vec::new();

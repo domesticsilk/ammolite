@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn tabular_clock_cells_keep_clock_width_stable() {
         let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
+        crate::theme::install_fonts(&ctx, crate::model::AppFont::InstrumentSans);
         let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
             egui::Area::new(egui::Id::unique("clock-test")).show(ctx, |ui| {
                 let a = TabularClock::layout(ui.painter(), "11:11", 112.0, Color32::WHITE);

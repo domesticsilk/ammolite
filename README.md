@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/main-wide.png" width="860" alt="Ammolite wide layout in light theme: a timer dial on the right and the task ledger on the left, with Main, Stats, Focus, and Settings tabs">
+  <img src="docs/readme/main-wide.png" width="860" alt="Ammolite wide layout in light theme: a timer dial on the right and the task ledger on the left, with Main, Plan, Stats, and Settings tabs">
 </p>
 
 <p align="center"><sub>The Main view: a segmented focus dial, a task ledger, and today's focus against your daily goal.</sub></p>
@@ -40,12 +40,13 @@
 
 Ammolite keeps the timer and the work in one quiet window. Built with Rust and egui/eframe, it runs as a borderless desktop app and feels closer to a precision desk timer than a productivity dashboard. Everything you record stays in one local JSON file.
 
-- **Focus timer built around one dial.** Pomodoro, Flowtime, and Countdown share a 60-block ring where each block is a countable unit. The mode track collapses while a session runs. Focus view enlarges the clock, and mini mode stays on top at a default 340 x 220 and resizes down to 260 x 180.
-- **A task ledger that stays out of the way.** Add tasks with inline syntax for tags, estimates, due dates, repetition, and reminders. Notes and checklists, search, Done and Archived folds, inline editing, and ten-second undo live in the same view.
-- **Stats from real sessions.** Today, 7 days, 30 days, and All time ranges total focus time and sessions, with comparisons, streaks, Top tasks, estimate accuracy, and a Focus log for correcting recorded time. Weekly task towers, tag rows, and a trailing-year heatmap sit alongside them.
+- **Focus timer built around one dial.** Pomodoro, Flowtime, and Countdown share a fixed slot with four selectable Main console designs in Settings: `Segmented ring` (the default 60-block ring), `Hairline arc`, `Linear scale`, and `Editorial rule`. The console tracks logged progress against the selected task's estimate and offers `Up next` or `Start with` for due-today work. The mode track collapses while a session runs. Open Focus view from the `Focus view` button in the Main console header (or `F`) for an enlarged clock; mini mode stays on top at a default 340 x 220 and resizes down to 260 x 180. Both Focus view and mini mode stay unchanged regardless of the selected face.
+- **A task ledger that stays out of the way.** Add tasks with inline syntax for tags, estimates, due dates, repetition, and reminders. A today summary row shows what is due, planned, and overdue and jumps straight to the current week in Plan, while notes and checklists, search, Done and Archived folds, inline editing, and ten-second undo live in the same view.
+- **A weekly Plan view without a second database.** A Monday-first calendar week reads directly from task due dates, showing daily capacity against your daily goal, Overdue and Unscheduled sections, drag-and-drop rescheduling, one-click carry-over of overdue tasks to today with undo, inline task entry, and JSON export/import of the displayed week plus open overdue tasks. Narrow windows switch to a seven-cell week strip and stacked day sections.
+- **Stats from real sessions.** Today, 7 days, 30 days, and All time ranges total focus time and sessions, with comparisons, streaks, Top tasks, estimate accuracy, and a Focus log for correcting recorded time. Weekly task towers, plan-vs-actual columns from recorded daily snapshots, tag rows, and a trailing-year heatmap sit alongside them.
 - **Desktop-native details.** System tray with a live clock title, close-to-tray, launch at login, reminders with a 10-minute snooze, synthesized chimes, native notifications, idle pause, and a compact always-on-top mini player.
 - **Private by construction.** Atomic local saves, a recovery backup for unreadable state, one-file JSON export and import with a timestamped backup before replacing data, and no account. The only network calls check and download updates from GitHub, and automatic checks can be turned off in Settings.
-- **Visually yours.** 124 built-in themes (44 light, 80 dark) with a searchable picker, warm-paper and dim-room base palettes, rectilinear hairline controls, and a two-pixel corner language around the circular dial.
+- **Visually yours.** 124 built-in themes (44 light, 80 dark) with a searchable picker, four interface typefaces (Instrument Sans, Vazirmatn, Atkinson Hyperlegible, Spline Sans Mono), an 80 to 140 percent interface scale with Ctrl + / - / 0 shortcuts, warm-paper and dim-room base palettes, rectilinear hairline controls, and a two-pixel corner language around the circular dial.
 
 ## A closer look
 
@@ -158,7 +159,7 @@ Limits: titles cap at 120 characters, notes at 2000 characters, and checklists a
 
 ## Keyboard shortcuts
 
-Shortcuts work from neutral focus on the Main view and require no modifiers. Press `Esc` on any focused control to return to neutral focus. Stats, Focus, Settings, Task details, and mini mode each have their own focus cycle and keys.
+Shortcuts work from neutral focus on the Main view and require no modifiers. Press `Esc` on any focused control to return to neutral focus. Plan, Stats, Focus, Settings, Task details, and mini mode each have their own focus cycle and keys.
 
 | Key | Action |
 | :--- | :--- |
@@ -171,11 +172,14 @@ Shortcuts work from neutral focus on the Main view and require no modifiers. Pre
 | `Enter` / `Space` | Start, pause, or resume the selected task |
 | `S` | Stop the timer, or skip a break |
 | `1` / `2` / `3` | Switch to Pomodoro, Flowtime, or Countdown (idle only) |
+| `P` | Open the Plan view |
 | `F` | Open the Focus view |
 | `M` | Enter or exit mini mode |
 | `T` | Toggle light and dark theme |
 | `Ctrl+Z` | Undo the last task or session deletion within 10 seconds |
 | `Esc` | Close search and clear the query, or return to neutral focus |
+
+In **Plan**, `[` and `]` shift weeks, `A` opens the inline composer, `Up`/`Down` move selection, `Left`/`Right` jump days (or shift weeks on week-nav controls), `Alt+Left`/`Alt+Right` reschedule by a day, `Alt+0` or `Alt+Backspace` unschedules, `D` toggles done, `N` opens Task details, `Ctrl/Cmd+Z` undoes, and `Esc` cancels a drag, closes the composer, or returns to Main.
 
 `Tab` and `Shift+Tab` move through the visible controls. The complete key map for every view is in the [keyboard reference](docs/reference.md#keyboard-reference).
 
@@ -190,11 +194,11 @@ Ammolite stores everything in one local JSON file and makes no network calls exc
 
 `state.json` is written atomically through `state.json.tmp` and a rename. If the file is unreadable or has an unsupported version, it is moved to `state.json.bak`, the app starts fresh, and a recovery banner explains what happened. A failed save keeps the app usable and retries on the next change.
 
-Export writes the complete state to one JSON file through the native save dialog. Import validates a file and previews its contents before changing anything; confirming backs up the current data as `state-before-import-YYYYMMDD-HHMMSS.json`, then replaces it. Import is a restore, not a merge, and resets the timer to idle.
+In Settings, Export writes the complete state to one JSON file through the native save dialog; Import validates a file and previews its contents before changing anything, backs up the current data as `state-before-import-YYYYMMDD-HHMMSS.json`, then replaces it as a full restore (resetting the timer to idle). In Plan, Export writes a `weekly-plan` JSON file (`ammolite-plan-YYYY-MM-DD.json`) containing the displayed week (open and done) plus open overdue tasks without focus history or reminder state; Import merges immediately with exact `(title, due, estimate_mins)` deduplication instead of replacing data, requires the timer stopped, and refuses overwriting `state.json`.
 
 ## Design
 
-Ammolite's direction is a warm-paper desk instrument: in light, `#F2EDE4` paper, `#FAF7F0` surfaces, `#1E1C18` ink, a single `#C94518` signal orange for focus, and moss `#586B54` for rest; dark uses the same roles on `#171512` dim-room ground with `#E26A36` signal orange and `#8FA487` moss. All 124 built-in palettes are checked for AA contrast. Controls use 2 px corners and hairline rules instead of shadows; the timer dial stays circular. Instrument Sans carries the interface and Spline Sans Mono carries clocks and numeric readouts. Reduced motion makes every transition instant.
+Ammolite's direction is a warm-paper desk instrument: in light, `#F2EDE4` paper, `#FAF7F0` surfaces, `#1E1C18` ink, a single `#C94518` signal orange for focus, and moss `#586B54` for rest; dark uses the same roles on `#171512` dim-room ground with `#E26A36` signal orange and `#8FA487` moss. All 124 built-in palettes are checked for AA contrast. Controls use 2 px corners and hairline rules instead of shadows; the default `Segmented ring` and `Hairline arc` faces stay circular while `Linear scale` and `Editorial rule` use the same slot for horizontal instrument scales. Instrument Sans carries the interface by default (Vazirmatn, Atkinson Hyperlegible, and Spline Sans Mono are selectable in Settings) and Spline Sans Mono always carries clocks and numeric readouts. Reduced motion makes every transition instant.
 
 The full token table, layout rules, motion constants, and accessibility notes are in [DESIGN.md](DESIGN.md).
 
