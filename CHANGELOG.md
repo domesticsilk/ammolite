@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 (2026-12-31)
+
+- Weekly towers by tag: Stats towers now segment each day by task tag instead of task title. A session counts once, under the first tag on its task that is not hidden (a deleted task's sessions use the tags recorded on the session); sessions with no visible tag land in `No tag`, and session-less day-log time stays hatched `Older focus`. Under the towers, `Tags in towers` lists every tag with a checkbox; unchecking a tag leaves it out of the segmentation, so hiding grouping tags such as `main` and `extra` leaves subject towers. The choice persists as `Settings.hidden_tower_tags` (serde default empty, so old state files load unchanged and nothing is hidden until unchecked). Keyboard: Tab to the list, arrows move, Enter or Space toggles.
+
 ## 0.7.0 (2026-12-31)
 
 - Settings redesign: five sections (Appearance with Theme, Interface scale, App font, Timer design, and Motion together; Timer with Daily goal, Intervals, and auto-start; Alerts; System; Data), one row grammar with a shared 216 px control column and hairlines between rows, shortened descriptions, and no Persian text in app UI copy (font sample is English only; Vazirmatn remains a font option with glyph fallback for user task titles).

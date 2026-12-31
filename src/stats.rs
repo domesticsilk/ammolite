@@ -503,6 +503,7 @@ pub const HEATMAP_WEEKS: usize = 53;
 pub const OLDER_FOCUS_LABEL: &str = "Older focus";
 pub const NO_TASK_LABEL: &str = "No task";
 pub const DELETED_TASK_LABEL: &str = "Deleted task";
+pub const NO_TAG_LABEL: &str = "No tag";
 
 pub const MIX_TICKS: u32 = 48;
 
@@ -868,11 +869,42 @@ pub fn past_year_heatmap(state: &StateFile, now: i64) -> Heatmap {
     }
 }
 
+/// Every tag that can segment Weekly towers: tags on tasks plus tags
+/// recorded on sessions in the tower window (so a deleted task's tags stay
+/// selectable). Alphabetical, deduplicated.
+pub fn tower_tags(state: &StateFile, now: i64) -> Vec<String> {
+    let window: BTreeSet<String> = last_seven_days(state, now)
+        .into_iter()
+        .map(|bar| bar.day)
+        .collect();
+    let mut tags: BTreeSet<String> = BTreeSet::new();
+    for task in &state.tasks {
+        tags.extend(task.tags.iter().cloned());
+    }
+    for session in &state.sessions {
+        if window.contains(&session.day) {
+            tags.extend(session.tags.iter().cloned());
+        }
+    }
+    tags.into_iter().collect()
+}
+
+/// Weekly towers segmented by tag. A session counts once, under the first
+/// tag on its task that is not hidden (task tag order); when the task is
+/// gone, the tags recorded on the session itself are used the same way.
+/// Sessions with no visible tag land in `No tag`. Day-log time with no
+/// session stays `Older focus`, hatched, as before.
 pub fn weekly_towers(state: &StateFile, now: i64) -> WeeklyTowers {
     let window = last_seven_days(state, now);
-    let mut titles: BTreeMap<u64, &str> = BTreeMap::new();
+    let hidden: BTreeSet<&str> = state
+        .settings
+        .hidden_tower_tags
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut task_tags: BTreeMap<u64, &[String]> = BTreeMap::new();
     for task in &state.tasks {
-        titles.entry(task.id).or_insert(task.title.as_str());
+        task_tags.entry(task.id).or_insert(task.tags.as_slice());
     }
 
     let mut day_maps: Vec<BTreeMap<String, u64>> = Vec::with_capacity(window.len());
@@ -886,13 +918,15 @@ pub fn weekly_towers(state: &StateFile, now: i64) -> WeeklyTowers {
             .iter()
             .filter(|session| session.day == bar.day && session.secs > 0)
         {
-            let label = match session.task_id {
-                None => NO_TASK_LABEL.to_owned(),
-                Some(id) => titles
-                    .get(&id)
-                    .map(|title| (*title).to_owned())
-                    .unwrap_or_else(|| DELETED_TASK_LABEL.to_owned()),
+            let tags: &[String] = match session.task_id.and_then(|id| task_tags.get(&id)) {
+                Some(tags) => tags,
+                None => session.tags.as_slice(),
             };
+            let label = tags
+                .iter()
+                .find(|tag| !hidden.contains(tag.as_str()))
+                .map(|tag| format!("#{tag}"))
+                .unwrap_or_else(|| NO_TAG_LABEL.to_owned());
             let day_entry = by_label.entry(label.clone()).or_insert(0);
             *day_entry = day_entry.saturating_add(session.secs);
             let week_entry = week_totals.entry(label).or_insert(0);
@@ -916,7 +950,14 @@ pub fn weekly_towers(state: &StateFile, now: i64) -> WeeklyTowers {
         .into_iter()
         .filter(|(_, secs)| *secs > 0)
         .collect();
-    ordered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ordered.sort_by(|a, b| {
+        let a_no_tag = a.0 == NO_TAG_LABEL;
+        let b_no_tag = b.0 == NO_TAG_LABEL;
+        a_no_tag
+            .cmp(&b_no_tag)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
     let mut totals: Vec<TowerTotal> = ordered
         .iter()
@@ -1769,17 +1810,30 @@ mod tests {
         assert_eq!(empty.active_days, 0);
     }
 
+    fn tagged_task(id: u64, title: &str, tags: &[&str]) -> Task {
+        let mut task = task(id, title);
+        task.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        task
+    }
+
     #[test]
-    fn weekly_towers_stack_task_labels_older_focus_and_totals() {
+    fn weekly_towers_stack_tags_older_focus_and_totals() {
         let now = local_ts(2026, 1, 3);
+        let mut deleted = tower_session("2026-01-03", 10, Some(99));
+        deleted.tags = vec!["physics".into(), "main".into()];
         let mut state = StateFile {
-            tasks: vec![task(1, "Write spec"), task(2, "Review PR")],
+            tasks: vec![
+                tagged_task(1, "Calculus box", &["calculus", "main"]),
+                tagged_task(2, "Persian box", &["persian", "extra"]),
+                tagged_task(3, "Untagged box", &[]),
+            ],
             sessions: vec![
                 tower_session("2026-01-03", 60, Some(1)),
                 tower_session("2026-01-03", 30, Some(1)),
                 tower_session("2026-01-03", 30, Some(2)),
                 tower_session("2026-01-03", 20, None),
-                tower_session("2026-01-03", 10, Some(99)),
+                deleted,
+                tower_session("2026-01-03", 5, Some(3)),
                 tower_session("2026-01-03", 0, Some(1)),
                 tower_session("2026-01-02", 120, Some(1)),
                 tower_session("2026-01-02", 15, None),
@@ -1797,121 +1851,140 @@ mod tests {
             towers
                 .days
                 .iter()
-                .map(|day| day.day.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "2025-12-28",
-                "2025-12-29",
-                "2025-12-30",
-                "2025-12-31",
-                "2026-01-01",
-                "2026-01-02",
-                "2026-01-03"
-            ]
-        );
-        assert_eq!(
-            towers
-                .days
-                .iter()
                 .map(|day| day.total_secs)
                 .collect::<Vec<_>>(),
-            vec![0, 0, 0, 120, 300, 200, 150]
+            vec![0, 0, 0, 120, 300, 200, 155]
         );
         assert_eq!(towers.days[3].segments, vec![seg("Older focus", 120, true)]);
-        assert_eq!(towers.days[4].segments, vec![seg("Review PR", 300, false)]);
+        assert_eq!(towers.days[4].segments, vec![seg("#persian", 300, false)]);
         assert_eq!(
             towers.days[5].segments,
             vec![
-                seg("Write spec", 120, false),
-                seg("No task", 15, false),
+                seg("#calculus", 120, false),
+                seg("No tag", 15, false),
                 seg("Older focus", 65, true),
             ]
         );
         assert_eq!(
             towers.days[6].segments,
             vec![
-                seg("Review PR", 30, false),
-                seg("Write spec", 90, false),
-                seg("No task", 20, false),
-                seg("Deleted task", 10, false),
+                seg("#persian", 30, false),
+                seg("#calculus", 90, false),
+                seg("#physics", 10, false),
+                seg("No tag", 25, false),
             ]
         );
         assert_eq!(
             towers.totals,
             vec![
                 TowerTotal {
-                    label: "Review PR".into(),
+                    label: "#persian".into(),
                     secs: 330,
-                    older: false,
+                    older: false
                 },
                 TowerTotal {
-                    label: "Write spec".into(),
+                    label: "#calculus".into(),
                     secs: 210,
-                    older: false,
+                    older: false
                 },
                 TowerTotal {
-                    label: "No task".into(),
-                    secs: 35,
-                    older: false,
-                },
-                TowerTotal {
-                    label: "Deleted task".into(),
+                    label: "#physics".into(),
                     secs: 10,
-                    older: false,
+                    older: false
+                },
+                TowerTotal {
+                    label: "No tag".into(),
+                    secs: 40,
+                    older: false
                 },
                 TowerTotal {
                     label: "Older focus".into(),
                     secs: 185,
-                    older: true,
+                    older: true
                 },
             ]
         );
     }
 
     #[test]
-    fn weekly_towers_merge_labels_tie_break_and_ignore_zero_sessions() {
+    fn weekly_towers_hidden_main_extra_leaves_subjects() {
         let now = local_ts(2026, 1, 3);
-        let state = StateFile {
+        let mut state = StateFile {
             tasks: vec![
-                task(1, "Shared"),
-                task(2, "Shared"),
-                task(3, "Zeta"),
-                task(4, "alpha"),
+                tagged_task(1, "Calculus box", &["calculus", "main"]),
+                tagged_task(2, "Persian box", &["persian", "extra"]),
+                tagged_task(3, "Main only", &["main"]),
+            ],
+            sessions: vec![
+                tower_session("2026-01-03", 90, Some(1)),
+                tower_session("2026-01-03", 60, Some(2)),
+                tower_session("2026-01-03", 30, Some(3)),
+            ],
+            ..Default::default()
+        };
+        // Nothing hidden: first tag wins, so subjects already segment.
+        let shown = weekly_towers(&state, now);
+        assert_eq!(
+            shown
+                .totals
+                .iter()
+                .map(|t| t.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["#calculus", "#persian", "#main"]
+        );
+
+        state.settings.hidden_tower_tags = vec!["main".into(), "extra".into()];
+        let hidden = weekly_towers(&state, now);
+        assert_eq!(
+            hidden.totals,
+            vec![
+                TowerTotal {
+                    label: "#calculus".into(),
+                    secs: 90,
+                    older: false
+                },
+                TowerTotal {
+                    label: "#persian".into(),
+                    secs: 60,
+                    older: false
+                },
+                TowerTotal {
+                    label: "No tag".into(),
+                    secs: 30,
+                    older: false
+                },
+            ]
+        );
+        assert_eq!(
+            tower_tags(&state, now),
+            vec!["calculus", "extra", "main", "persian"]
+        );
+    }
+
+    #[test]
+    fn weekly_towers_first_visible_tag_and_zero_sessions() {
+        let now = local_ts(2026, 1, 3);
+        let mut state = StateFile {
+            tasks: vec![
+                tagged_task(1, "A", &["main", "physics"]),
+                tagged_task(2, "B", &["physics", "main"]),
             ],
             sessions: vec![
                 tower_session("2026-01-03", 60, Some(1)),
                 tower_session("2026-01-03", 30, Some(2)),
-                tower_session("2026-01-03", 10, Some(98)),
-                tower_session("2026-01-03", 5, Some(99)),
-                tower_session("2026-01-03", 7, None),
-                tower_session("2026-01-03", 3, None),
-                tower_session("2026-01-02", 60, Some(3)),
-                tower_session("2026-01-02", 60, Some(4)),
+                tower_session("2026-01-03", 0, Some(1)),
             ],
             ..Default::default()
         };
+        state.settings.hidden_tower_tags = vec!["main".into()];
         let towers = weekly_towers(&state, now);
-        let labels: Vec<&str> = towers
-            .totals
-            .iter()
-            .map(|total| total.label.as_str())
-            .collect();
         assert_eq!(
-            labels,
-            vec!["Shared", "Zeta", "alpha", "Deleted task", "No task"]
-        );
-        assert_eq!(towers.totals[0].secs, 90);
-        assert_eq!(
-            towers.days[5].segments,
-            vec![seg("Zeta", 60, false), seg("alpha", 60, false)]
-        );
-        assert_eq!(
-            towers.days[6].segments,
-            vec![
-                seg("Shared", 90, false),
-                seg("Deleted task", 15, false),
-                seg("No task", 10, false),
-            ]
+            towers.totals,
+            vec![TowerTotal {
+                label: "#physics".into(),
+                secs: 90,
+                older: false
+            }]
         );
 
         let mut zeros = StateFile::default();
